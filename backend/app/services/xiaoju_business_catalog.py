@@ -28,6 +28,7 @@ MODULES = {
     "receivables": ("开票与收款", "/receivables"),
     "collections": ("经营回款与跟进", "/collections"),
     "market": ("重点项目、市场情报与复盘", "/market"), "opportunities": ("商机管理", "/opportunities"),
+    "competitor_projects": ("竞争对手项目台账", "/tender-projects?view=competitors"),
     "performance": ("业绩与运营", "/performance"), "clean": ("数据清洗导入", "/clean"),
     "hr": ("人事考勤与招聘", "/hr"), "service": ("客服工单", "/service"),
     "technical_orders": ("技术部工单", "/technical-orders"),
@@ -77,6 +78,11 @@ ROUTE_EXCLUSIONS = {
     "source_checks.verify_source", "source_checks.robot_state", "source_checks.save_robot",
 }
 LABELS = {
+    "list_competitor_projects": "查询学校、对手与合同到期情况",
+    "competitor_project_detail": "读取对手合同与历次动态",
+    "create_competitor_project": "登记竞争对手项目",
+    "edit_competitor_project": "修改对手项目基本信息",
+    "append_competitor_update": "追加竞争对手项目动态",
     "monthly_orders": "查询项目工单月度汇总、接单与完成时间",
     "key_project_options": "查询重点项目负责人选项", "create_key_project": "新建重点项目与准备完成计划",
     "key_project_detail": "读取重点项目任务、阶段节点、进展风险与开票回款", "edit_key_project": "调整重点项目资料与准备完成日期",
@@ -291,7 +297,7 @@ def resolve(schema, components, seen=()):
 def _effect(module, method, path, name):
     if method == "GET": return "query"
     if method == "DELETE": return "confirm"
-    if module == "record_followups": return "confirm"
+    if module in {"record_followups", "competitor_projects"}: return "confirm"
     if module == "business_workbook" and name == "save_collection_reminder": return "confirm"
     if module == "operations":
         return "query" if name in {"draft_feedback", "draft_proposal"} else "confirm"

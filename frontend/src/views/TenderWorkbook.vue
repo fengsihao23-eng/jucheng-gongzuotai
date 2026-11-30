@@ -35,16 +35,16 @@
     </div>
   </div>
   <div v-else class="jc-page tender-page">
-    <PageHeader eyebrow="项目管理" title="招标与在建" desc="按项目查看招标进度和已建设或已中标待签的项目。">
+    <PageHeader eyebrow="项目管理" title="招标与在建"
+      :desc="viewingCompetitors ? '按学校跟进对手合同与最新动态。' : '按项目查看招标进度和已建设或已中标待签的项目。'">
       <WecomAuthorizationAction v-if="canSync" :source="data?.source" compact />
       <el-button v-if="canSync && data.source.url" tag="a" :href="data.source.url" target="_blank" rel="noopener noreferrer">打开企微原表</el-button>
       <el-button v-if="canSync" :loading="syncing" @click="syncNow">检查表格更新</el-button>
-      <el-button :loading="loading" @click="load()">刷新页面</el-button>
+      <el-button :loading="viewingCompetitors ? competitorPanel?.loading : loading" @click="refreshPage">刷新页面</el-button>
     </PageHeader>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="mb-16" />
-    <template v-if="data?.active">
-      <div v-if="canSync" class="jc-card sync-status mb-16">
+    <el-alert v-if="error && !viewingCompetitors" :title="error" type="error" :closable="false" show-icon class="mb-16" />
+    <div v-if="data?.active && canSync" class="jc-card sync-status mb-16">
         <div class="jc-row wrap"><b>{{ data.source.title }}</b><span>版本 {{ data.source.revision }}</span>
           <StatusPill :text="data.source.stale ? '需检查同步' : '自动同步中'" :tone="data.source.stale ? 'warn' : 'up'" />
         </div>
@@ -52,11 +52,13 @@
         <el-alert v-if="data.source.stale" :title="data.source.last_error || '当前显示最近一次完整数据。'" type="warning" :closable="false">
           <WecomAuthorizationAction v-if="data.source.authorization_required" :source="data.source" urgent show-retry :loading="syncing" @retry="syncNow" />
         </el-alert>
-      </div>
+    </div>
 
-      <div class="jc-grid c2 project-modules" role="group" aria-label="项目分类">
+    <div v-if="data?.active || canViewCompetitors" class="jc-grid project-modules" :class="canViewCompetitors ? 'c3' : 'c2'"
+         role="group" aria-label="项目分类">
         <button v-for="mod in modules" :key="mod.key" type="button" class="jc-card project-module"
-          :aria-pressed="activeModule?.key === mod.key" :disabled="!mod.sheet" aria-controls="tender-project-list" @click="chooseModule(mod)">
+          :aria-pressed="!viewingCompetitors && activeModule?.key === mod.key" :disabled="!mod.sheet"
+          aria-controls="tender-project-list" @click="chooseModule(mod)">
           <span class="module-label">{{ mod.label }}</span>
           <span class="jc-num module-value">{{ mod.sheet?.summary.groups ?? '—' }}<small> 个</small></span>
           <span class="module-meta jc-small jc-muted">{{ mod.sheet ? moduleCaption(mod) : '暂无来源子表' }}</span>
@@ -64,9 +66,22 @@
             {{ compact(mod.sheet.summary.amount.label) }}：<b class="jc-num">{{ moneyText(mod.sheet.summary.amount.value) }} 元</b>
           </span>
         </button>
-      </div>
+        <button v-if="canViewCompetitors" type="button" class="jc-card project-module competitor-module"
+          :aria-pressed="viewingCompetitors" aria-controls="tender-competitor-list" @click="showCompetitors">
+          <span class="module-label">竞争对手</span>
+          <span class="jc-num module-value">{{ competitorSummary?.records ?? '—' }}<small> 条</small></span>
+          <span v-if="competitorSummary" class="module-meta jc-small jc-muted">
+            {{ competitorSummary.schools }} 所学校 · {{ competitorSummary.competitors }} 家对手
+          </span>
+          <span v-if="competitorSummary" class="module-meta jc-small jc-muted">
+            30 天内到期 <b>{{ competitorSummary.expiring }} 条</b>
+          </span>
+        </button>
+    </div>
 
-      <section id="tender-project-list" class="mt-16" aria-label="项目列表">
+    <CompetitorProjects v-if="viewingCompetitors" id="tender-competitor-list" ref="competitorPanel"
+                        class="mt-16" @changed="loadCompetitorSummary" />
+    <section v-else-if="data?.active" id="tender-project-list" class="mt-16" aria-label="项目列表">
         <el-alert v-if="data.sheet?.warning" :title="data.sheet.warning" type="warning" :closable="false" show-icon class="mb-16" />
         <Panel v-if="activeModule" class="project-list" :title="activeModule.label" :sub="`共 ${filtered.length} 个项目`" :padding="false" :loading="loading">
           <template #extra>
@@ -130,8 +145,7 @@
           </div>
         </Panel>
         <el-empty v-else description="暂无可用的项目数据" />
-      </section>
-    </template>
+    </section>
     <el-skeleton v-else-if="loading" :rows="7" animated />
     <el-empty v-else-if="data" description="暂无已同步的项目数据" />
 
@@ -143,6 +157,7 @@
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import WorkbookArchiveFilter from '@/components/WorkbookArchiveFilter.vue'
 import WorkbookFeedbackDialog from '@/components/WorkbookFeedbackDialog.vue'
+import CompetitorProjects from './tender/CompetitorProjects.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -165,11 +180,14 @@ const data = ref(null), loading = ref(false), syncing = ref(false), error = ref(
 const feedbackDialog = ref(null)
 const keyword = ref(''), progress = ref(''), year = ref(''), archiveCategory = ref(''), page = ref(1)
 const detailLoading = ref(false), detailError = ref(''), detail = ref(null)
-const canSync = computed(() => auth.profile?.is_admin === true && data.value?.source?.can_sync === true)
+const competitorPanel = ref(null), competitorSummary = ref(null)
+const canViewCompetitors = computed(() => auth.hasMenu('projects') && auth.hasMenu('intel'))
+const viewingCompetitors = computed(() => canViewCompetitors.value && route.query.view === 'competitors')
+const canSync = computed(() => !viewingCompetitors.value && auth.profile?.is_admin === true && data.value?.source?.can_sync === true)
 const modules = computed(() => categories.map(mod => ({ ...mod, sheet: data.value?.sheets?.find(s => s.profile === mod.key) })))
 const activeModule = computed(() => modules.value.find(mod => mod.sheet?.id && mod.sheet.id === data.value?.sheet?.id))
 const isTender = computed(() => activeModule.value?.key === 'tender')
-let request = 0, detailRequest = 0
+let request = 0, detailRequest = 0, summaryRequest = 0
 
 function moduleCaption(mod) {
   return mod.key === 'tender' ? `${mod.sheet.summary.count} 条标段明细` : '已建设或已中标待签'
@@ -195,6 +213,7 @@ const projects = computed(() => {
   })
 })
 const selected = computed(() => {
+  if (viewingCompetitors.value) return null
   const { row, sheet, revision } = route.query
   if (typeof row !== 'string' || !/^[1-9]\d*$/.test(row)) return null
   if (sheet && sheet !== 'all' && sheet !== data.value?.sheet?.id) return null
@@ -220,8 +239,33 @@ watch([keyword, progress, year, archiveCategory], () => { page.value = 1 })
 watch(() => filtered.value.length, count => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count / perPage))) })
 
 function chooseModule(mod) {
-  if (!mod.sheet || (activeModule.value?.key === mod.key && !loading.value)) return
+  if (!mod.sheet || (!viewingCompetitors.value && activeModule.value?.key === mod.key && !loading.value)) return
   return router.push({ name: 'tender-projects', query: { sheet: mod.sheet.id } })
+}
+function showCompetitors() {
+  if (!viewingCompetitors.value) {
+    return router.push({ name: 'tender-projects', query: { sheet: route.query.sheet, view: 'competitors' } })
+  }
+}
+async function loadCompetitorSummary() {
+  const id = ++summaryRequest
+  if (!canViewCompetitors.value) {
+    competitorSummary.value = null
+    return
+  }
+  try {
+    const summary = await api.get('/competitor-projects', { page_size: 1 }, { silent: true })
+    if (id === summaryRequest) competitorSummary.value = summary.stats
+  } catch {
+    if (id === summaryRequest) competitorSummary.value = null
+  }
+}
+function refreshPage() {
+  if (viewingCompetitors.value) {
+    loadCompetitorSummary()
+    return competitorPanel.value?.load()
+  }
+  return load()
 }
 function visibleFields(cells) { return cells.filter(cell => cell.text != null || cell.links?.length) }
 function fieldLabel(label) { return /^[A-Z]+$/.test(label) ? '其他说明' : label }
@@ -300,8 +344,9 @@ watch(() => route.query.sheet, () => {
   load()
 }, { immediate: true })
 watch([() => selected.value?.group, () => data.value?.sheet?.id, () => data.value?.source?.revision], loadDetail)
+watch(canViewCompetitors, loadCompetitorSummary, { immediate: true })
 useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.value && !syncing.value && data.value?.active })
-onBeforeUnmount(() => { request++; detailRequest++ })
+onBeforeUnmount(() => { request++; detailRequest++; summaryRequest++ })
 </script>
 
 <style scoped>
@@ -348,6 +393,7 @@ onBeforeUnmount(() => { request++; detailRequest++ })
 }
 @media (max-width: 560px) {
   .project-modules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .competitor-module { grid-column: 1 / -1; }
   .project-module { padding: 12px; }
   .module-value { font-size: 24px; }
   .project-search { width: 100%; }

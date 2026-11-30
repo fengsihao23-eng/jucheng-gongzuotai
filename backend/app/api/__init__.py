@@ -21,7 +21,7 @@ MODULES = [
     # 财务
     "expenses", "flows", "journal", "finance_data", "reports", "receivables", "collections", "source_checks", "finance_ledgers",
     # 市场 / 项目
-    "projects", "market", "operations",
+    "projects", "market", "operations", "competitor_projects",
     # 营销管控
     "opportunities", "performance", "clean",
     # 人事 / 客服 / 产品 / 知识库

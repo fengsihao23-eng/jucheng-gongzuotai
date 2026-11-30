@@ -29,4 +29,5 @@ from app.models.ext_feedback_attachments import FeedbackAttachment  # noqa: F401
 from app.models.ext_finance_ledgers import FinLedgerEntry, FinLedgerImport  # noqa: F401
 from app.models.ext_sporadic_collections import SporadicCollectionProject  # noqa: F401
 from app.models.ext_operations_competitors import OpsCompetitor  # noqa: F401
+from app.models.ext_competitor_projects import MktCompetitorProject, MktCompetitorUpdate  # noqa: F401
 from app.models.ext_deletion import BusinessRecordDeletion, SystemDeletePassword  # noqa: F401
