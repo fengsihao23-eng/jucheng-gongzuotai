@@ -31,7 +31,7 @@
     <Panel v-if="report?.after_sales" class="mt-16" title="售后人员月度汇总"
            :sub="`${report.after_sales.headcount} 位在职售后工程师 · 当月实际完成 ${report.after_sales.completed} 张，含 ${report.after_sales.carryover_completed} 张跨月工单`"
            :padding="false" :loading="loading">
-      <el-table :data="report.after_sales.people" :row-key="row => row.owner_id" empty-text="通讯录暂无在职售后工程师">
+      <el-table :data="afterSalesPeople" :row-key="row => row.owner_id" empty-text="通讯录暂无在职售后工程师">
         <el-table-column label="售后人员" min-width="104" fixed>
           <template #default="{ row }">
             <button v-if="report.owners.some(owner => owner.id === row.owner_id)"
@@ -61,6 +61,27 @@
         </el-table-column>
         <el-table-column label="达部门人均工单率" min-width="130" align="right">
           <template #default="{ row }">{{ rate(row.average_rate) }}</template>
+        </el-table-column>
+        <el-table-column label="绩效得分" min-width="100" align="right" fixed="right">
+          <template #default="{ row }">
+            <el-popover v-if="row.performance" title="绩效得分明细" trigger="click" placement="left" :width="284">
+              <template #reference>
+                <button type="button" class="text-button score-value jc-num"
+                        :aria-label="`${row.owner_name}绩效得分 ${row.performance.total} 分，查看计算明细`">
+                  {{ row.performance.total }}
+                </button>
+              </template>
+              <dl class="score-breakdown">
+                <div v-for="item in row.performance.breakdown" :key="item.key">
+                  <dt>{{ item.label }} <small>{{ item.rate }} × {{ item.weight }} 分</small></dt>
+                  <dd>{{ item.points }} 分</dd>
+                </div>
+                <div class="score-total"><dt>合计</dt><dd>{{ row.performance.total }} 分</dd></div>
+              </dl>
+              <p class="score-rule jc-muted jc-small">处理量按最高 150% 计。单项得分截取两位小数后相加。</p>
+            </el-popover>
+            <span v-else title="有指标缺少统计数据，暂无法计算">—</span>
+          </template>
         </el-table-column>
       </el-table>
     </Panel>
@@ -157,6 +178,7 @@ import { Refresh } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
+import { formatWorkOrderRate as rate, workOrderPerformance } from './technicalOrderPerformance'
 
 const timeZone = 'Asia/Shanghai'
 const monthFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit' })
@@ -166,11 +188,9 @@ const compactFormatter = new Intl.DateTimeFormat('en-US', {
 const fullFormatter = new Intl.DateTimeFormat('sv-SE', {
   timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
-const percentFormatter = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
 const decimalFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
 const timestamp = value => value ? compactFormatter.format(new Date(value)).replace(',', '') : '—'
 const fullTimestamp = value => value ? fullFormatter.format(new Date(value)) : '—'
-const rate = value => value == null ? '—' : percentFormatter.format(value)
 const decimal = value => value == null ? '—' : decimalFormatter.format(value)
 
 const timeColumns = [
@@ -201,6 +221,9 @@ const loading = ref(false)
 const error = ref('')
 const selected = ref(null)
 const details = ref(null)
+const afterSalesPeople = computed(() => (report.value?.after_sales?.people || []).map(row => ({
+  ...row, performance: workOrderPerformance(row),
+})))
 const detailReport = computed(() => report.value?.basis === basis.value ? report.value : null)
 const detailSummary = computed(() => {
   const count = `共 ${detailReport.value?.total ?? 0} 张`
@@ -299,6 +322,13 @@ useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.
 .filter-control { width: 150px; }
 .text-button { font: inherit; background: none; border: 0; padding: 0; color: var(--jc-brand); cursor: pointer; }
 .text-button:hover { text-decoration: underline; }
+.score-value, .score-total { font-weight: 600; }
+.score-breakdown { margin: 0; }
+.score-breakdown > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 5px 0; }
+.score-breakdown small { display: block; color: var(--jc-ink-3); }
+.score-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.score-total { border-top: 1px solid var(--jc-line); margin-top: 4px; }
+.score-rule { margin: 6px 0 0; line-height: 1.55; }
 .pagination { display: flex; justify-content: flex-end; padding: 12px 16px; }
 .rules { margin: 0; padding-left: 18px; line-height: 1.65; }
 .rules li + li { margin-top: 6px; }
