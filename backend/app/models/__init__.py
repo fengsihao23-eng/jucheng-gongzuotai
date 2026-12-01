@@ -31,3 +31,4 @@ from app.models.ext_sporadic_collections import SporadicCollectionProject  # noq
 from app.models.ext_operations_competitors import OpsCompetitor  # noqa: F401
 from app.models.ext_competitor_projects import MktCompetitorProject, MktCompetitorUpdate  # noqa: F401
 from app.models.ext_deletion import BusinessRecordDeletion, SystemDeletePassword  # noqa: F401
+from app.models.ext_wecom_sync import WecomSyncRecord, WecomSyncRun, WecomSyncSource  # noqa: F401

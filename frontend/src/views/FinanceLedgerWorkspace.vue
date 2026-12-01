@@ -247,6 +247,14 @@ onMounted(async () => {
     schema.value = data.ledgers
     canAllocate.value = data.can_allocate
     if (route.query.ledger === 'history' && tabs.value.length) openHistory()
+    const draft = route.query.wecom_draft
+    if (typeof draft === 'string' && /^[0-9a-f]{32}$/.test(draft) && activeLedger.value?.can_import) {
+      importKind.value = activeKind.value
+      resumeId.value = draft
+      importOpen.value = true
+      const { wecom_draft, ...query } = route.query
+      router.replace({ query })
+    }
   } catch { /* API client reports the error. */ }
   finally { loadingSchema.value = false }
 })

@@ -40,6 +40,7 @@ MODULES = {
     "wecom_approval": ("企业微信审批", "/expenses"),
     "wecom_external": ("企业微信客户联系", "/opportunities"),
     "wecom_console": ("企业微信接口中心", "/admin/wecom-api"),
+    "wecom_sync": ("企业微信模块同步", "/wecom-sync"),
     "imports": ("资料导入与处理进度", "/imports"),
     "record_followups": ("业务留言与进展跟进", "/notifications"),
 }
@@ -76,6 +77,10 @@ ROUTE_EXCLUSIONS = {
     "finance_ledgers.delete_entry", "finance_ledgers.revoke_preview", "finance_ledgers.revoke_import",
     "source_checks.finance_sources", "source_checks.save_source", "source_checks.start_read", "source_checks.read_status",
     "source_checks.verify_source", "source_checks.robot_state", "source_checks.save_robot",
+    # Source access, model-assisted mapping and publication require the dedicated reviewed workflow.
+    "wecom_sync.detail", "wecom_sync.search", "wecom_sync.inspect", "wecom_sync.create",
+    "wecom_sync.edit_mapping", "wecom_sync.settings", "wecom_sync.start", "wecom_sync.runs",
+    "wecom_sync.run", "wecom_sync.finance_draft",
 }
 LABELS = {
     "list_competitor_projects": "查询学校、对手与合同到期情况",

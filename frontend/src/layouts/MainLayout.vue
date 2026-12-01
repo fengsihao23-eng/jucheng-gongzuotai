@@ -1,5 +1,5 @@
 <template>
-  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders' }">
+  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync' }">
     <aside class="side jc-noprint">
       <router-link to="/" class="brand"><JcLogo :size="30" /></router-link>
       <nav>
@@ -27,7 +27,8 @@
         </div>
         <div class="jc-spacer" />
         <span class="jc-muted jc-small today">{{ today }}</span>
-        <el-button text @click="router.push('/account')">修改密码</el-button>
+        <el-button v-if="syncModule" text class="sync-entry" :icon="Connection" @click="router.push({ name: 'wecom-sync', params: { module: syncModule } })">企微同步</el-button>
+        <el-button text class="password-entry" @click="router.push('/account')">修改密码</el-button>
         <el-button class="assistant-entry" @click="assistant.open()">小聚</el-button>
         <el-popover placement="bottom-end" :width="360" trigger="click" @show="loadNotify">
           <template #reference>
@@ -79,6 +80,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
+import { Connection } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { MENU_GROUPS, canSeeMenu } from '@/config/menu'
@@ -91,6 +93,16 @@ const router = useRouter()
 const projectLayout = computed(() => route.path.startsWith('/market') ||
   ['general-projects', 'general-project-detail', 'project-detail', 'receivables'].includes(route.name))
 const auth = useAuth()
+const syncModule = computed(() => {
+  if (route.name === 'wecom-sync') return ''
+  if (route.name === 'tender-projects') {
+    return route.query.view === 'competitors' || !auth.hasMenu('tender_projects') ? 'competitor_projects' : 'tender_projects'
+  }
+  if (route.name === 'approvals') return 'approvals'
+  if (route.meta.workbookView === 'collections') return 'collections'
+  if (route.meta.keyProjects) return 'market'
+  return route.meta.menu || ''
+})
 const assistant = useAssistant()
 const profile = computed(() => auth.profile)
 const mode = ref('mock')
@@ -194,7 +206,11 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
 .np-more { display: block; text-align: center; padding-top: 10px; font-size: 13px; }
 @media (max-width: 900px) { .side { display: none; } .today { display: none; } .top { padding: 0 16px; } }
 @media (max-width: 560px) {
-  :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .top { gap: 8px; }
+  .top { gap: 8px; }
+  .top .password-entry { display: none; }
+  .top .sync-entry { padding-inline: 5px; }
+  .sync-layout .me-t, .sync-layout .top .jc-spacer { display: none; }
+  .sync-layout .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .me-t, :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .top .jc-spacer { display: none; }
   :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

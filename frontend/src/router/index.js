@@ -50,6 +50,7 @@ const pages = [
   { path: 'admin', name: 'admin', component: () => import('@/views/Admin.vue'), meta: { menu: 'admin', title: '系统管理' } },
   { path: 'operation-records', name: 'operation-records', component: () => import('@/views/OperationRecords.vue'), meta: { menu: 'operation_records', title: '操作记录', workbookView: 'audit' } },
   { path: 'admin/wecom-api', name: 'wecom-api', component: () => import('@/views/WecomApi.vue'), meta: { menu: 'admin', title: '企业微信接口', permissionGroup: '公共' } },
+  { path: 'wecom-sync/:module?', name: 'wecom-sync', component: () => import('@/views/WecomSync.vue'), meta: { title: '企业微信同步' } },
   { path: 'notifications', name: 'notifications', component: () => import('@/views/Notifications.vue'), meta: { title: '消息通知', permissionGroup: '公共' } },
   { path: 'record-followups/:id', name: 'linked-record', component: { render: () => null }, meta: { title: '业务跟进', feedbackOverlay: true, permissionGroup: '报表与记录' } },
   { path: 'account', name: 'account', component: () => import('@/views/Account.vue'), meta: { title: '个人中心', permissionGroup: '公共' } },

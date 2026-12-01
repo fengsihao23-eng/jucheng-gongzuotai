@@ -25,7 +25,7 @@ def require_access(principal, kind, *, write=False):
         raise forbidden("没有此台账的导入权限" if write else "没有此台账的查看权限")
 
 
-def build_draft(db, principal, filename, content, preferred, use_xiaoju, ip):
+def build_draft(db, principal, filename, content, preferred, use_xiaoju, ip, *, prune_expired=True):
     require_access(principal, preferred, write=True)
     allowed = eligible(principal)
     groups = source.read_source(content, filename)
@@ -55,8 +55,9 @@ def build_draft(db, principal, filename, content, preferred, use_xiaoju, ip):
             group.update(plan)
             group["account"], group["period"] = source.title_defaults(
                 group["kind"], group["name"], filename, group["source"], group["header"])
-    db.execute(delete(FinLedgerImport).where(FinLedgerImport.owner_id == principal.id, FinLedgerImport.result.is_(None),
-                                            FinLedgerImport.updated_at < utcnow() - DRAFT_TTL))
+    if prune_expired:
+        db.execute(delete(FinLedgerImport).where(FinLedgerImport.owner_id == principal.id, FinLedgerImport.result.is_(None),
+                                                FinLedgerImport.updated_at < utcnow() - DRAFT_TTL))
     batch = FinLedgerImport(token=uuid4().hex, owner_id=principal.id, filename=filename,
                             draft={"groups": groups, "edits": {}, "notice": notice, "skipped": skipped})
     db.add(batch)

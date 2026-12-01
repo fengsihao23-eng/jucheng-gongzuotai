@@ -246,7 +246,7 @@ def _images(data: bytes) -> Extracted:
     return Extracted(text, "vision", len(frames), len(frames), note)
 
 
-def _pdf(data: bytes) -> Extracted:
+def _pdf(data: bytes, *, allow_vision: bool = True) -> Extracted:
     """文字层按页读取；无文字层的页渲染成图片交给大模型，混合型 PDF 也逐页判断。"""
     import pymupdf
 
@@ -280,6 +280,8 @@ def _pdf(data: bytes) -> Extracted:
 
     if not jobs:
         return Extracted("\n".join(t for t in page_text.values() if t), "text", total, 0)
+    if not allow_vision:
+        raise bad_request("自动同步仅接收可核对的文字层 PDF，请先转换扫描件")
     if len(jobs) > settings.llm_vision_max_pages:
         raise bad_request(f"这份 PDF 有 {len(jobs)} 页需要图像识别，超过单次上限 "
                           f"{settings.llm_vision_max_pages} 页；请拆分后上传，或先转成带文字层的 PDF")
@@ -320,7 +322,7 @@ def vision_available() -> bool:
     return llm.vision_enabled()
 
 
-def extract_document(data: bytes, filename: str) -> Extracted:
+def extract_document(data: bytes, filename: str, *, allow_vision: bool = True) -> Extracted:
     """返回正文及识别方式；不支持、无文字或识别失败时抛 bad_request（文案直接给上传人看）。"""
     if len(data) > MAX_BYTES:
         raise bad_request("文件超过 50MB，请拆分后再上传")
@@ -330,11 +332,13 @@ def extract_document(data: bytes, filename: str) -> Extracted:
         raise bad_request(f"暂不支持旧版 {ext} 格式，请用 Office/WPS 另存为 {LEGACY[ext]} 后再上传")
     try:
         if ext in IMAGE_EXTS:
+            if not allow_vision:
+                raise bad_request("自动同步仅接收带文字的文档")
             result = _images(data)
         elif ext == ".docx":
             result = Extracted(_docx(data), "text")
         elif ext == ".pdf":
-            result = _pdf(data)
+            result = _pdf(data, allow_vision=allow_vision)
         elif ext == ".pptx":
             result = Extracted(_pptx(data), "text")
         elif ext in (".xlsx", ".xlsm"):

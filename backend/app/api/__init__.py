@@ -9,7 +9,7 @@ MODULES = [
     # 平台（认证/管理/文件/企微回调/通知/Mock）
     "auth", "admin", "files", "wecom", "notify", "dev", "operation_records", "record_followups", "record_deletions",
     # 企业微信个人连接与个人数据同步（按账号隔离）
-    "wecom_personal",
+    "wecom_personal", "wecom_sync",
     # 企业微信接口中心（官方全量接口目录、凭证与在线调用，仅管理员）
     "wecom_console",
     # 企业微信审批提交（按模板控件发起报销/合同审批）

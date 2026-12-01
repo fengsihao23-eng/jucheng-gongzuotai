@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     wecom_doc_secret: str = ""       # 文档/微盘
     wecom_webhook_key: str = ""      # 群机器人 webhook key（独立于应用凭证）
     wecom_api_base: str = "https://qyapi.weixin.qq.com"
+    wecom_sync_reader_userid: str = "SZGLY"
 
     # 柠檬云
     lemoncloud_app_id: str = ""
