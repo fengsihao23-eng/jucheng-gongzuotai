@@ -45,7 +45,7 @@ def has_project_menu(p):
 def standard_scope(p, *, overview=False, is_key=True):
     if p is None:
         return true()
-    menu = p.has_menu("projects") if not is_key else p.has_menu("market") if overview else has_project_menu(p)
+    menu = p.has_menu("general_projects") if not is_key else p.has_menu("market") if overview else has_project_menu(p)
     if not menu:
         return false()
     scope = ps.visible_filter(p)
@@ -76,7 +76,10 @@ def is_member(db, p, row):
 
 
 def standard_access(db, p, row):
-    menu = has_project_menu(p) if row.is_key else p.has_menu("projects")
+    if row.is_key:
+        menu = has_project_menu(p)
+    else:
+        menu = p.has_menu("projects") or (row.in_general_workspace and row.status != 5 and p.has_menu("general_projects"))
     return menu and ps.can_view(db, p, row)
 
 
@@ -100,7 +103,7 @@ def can_feedback_task(db, p, row, item, *, manageable=None):
 
 
 def require_overview(db, p, *, is_key=True):
-    if not p.has_menu("market" if is_key else "projects") and not has_team(db, p, is_key=is_key):
+    if not p.has_menu("market" if is_key else "general_projects") and not has_team(db, p, is_key=is_key):
         raise forbidden()
 
 
@@ -113,7 +116,7 @@ def user(db, user_id, *, is_key=True):
     if not u or u.status != 1 or u.is_deleted:
         raise bad_request("请选择在职的项目负责人")
     owner = build_principal(u)
-    if not (has_project_menu(owner) if is_key else owner.has_menu("projects")):
+    if not (has_project_menu(owner) if is_key else owner.has_menu("general_projects") or owner.has_menu("projects")):
         raise bad_request("负责人须有项目访问权限")
     return u
 
@@ -170,7 +173,7 @@ def options(db, p, code=None, include_team=False, *, is_key=True):
     # Keep the employee directory scoped to people managing this project or opening the create form.
     if row and not can_manage(db, p, row):
         raise forbidden()
-    create = p.has_menu("market" if is_key else "projects") and can_create(p, is_key=is_key)
+    create = p.has_menu("market" if is_key else "general_projects") and can_create(p, is_key=is_key)
     if not row and ((include_team or not is_key) and not create):
         raise forbidden()
     people = list(available_people(db))
@@ -180,7 +183,7 @@ def options(db, p, code=None, include_team=False, *, is_key=True):
     elif is_key:
         users = [person_info(u) for u in people if has_project_menu(build_principal(u))]
     else:
-        users = [person_info(u) for u in people if build_principal(u).has_menu("projects") and within_owner_scope(p, u)]
+        users = [person_info(u) for u in people if build_principal(u).has_menu("general_projects") and within_owner_scope(p, u)]
     result = {"users": users, "can_create": can_create(p, is_key=is_key), "today": today()}
     if include_team:
         result["team_users"] = [person_info(u) for u in people]

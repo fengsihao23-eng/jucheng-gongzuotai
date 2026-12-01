@@ -2,7 +2,7 @@
   <div class="jc-page">
     <PageHeader eyebrow="项目管理" :title="pageTitle"
       :desc="scopeDesc">
-      <el-button v-if="hasLedgerMenu && (auth.can('project:weekly') || auth.hasMenu('market'))" @click="exportWeekly">导出周进度</el-button>
+      <el-button v-if="auth.hasMenu('projects') && (auth.can('project:weekly') || auth.hasMenu('market'))" @click="exportWeekly">导出周进度</el-button>
       <el-button v-if="canCreate && projectMode !== 'history'" type="primary" @click="openCreate()">新建项目</el-button>
     </PageHeader>
 
@@ -55,7 +55,7 @@
           <div class="jc-divider" />
           <div class="jc-row between jc-small jc-muted">
             <span>项目经理 {{ p.owner_name || '—' }}</span>
-            <span v-if="hasLedgerMenu">回款 {{ percent(p.payment_rate) }}</span>
+            <span v-if="showFinancials">回款 {{ percent(p.payment_rate) }}</span>
           </div>
         </div>
         <el-empty v-if="!items.length && !loading" description="暂无项目" style="grid-column: 1 / -1" />
@@ -77,8 +77,8 @@
         </el-table-column>
         <el-table-column label="当前节点" width="110"><template #default="{ row }"><span :class="{ 'jc-down': row.current_node_delayed }">{{ row.current_node || '—' }}</span></template></el-table-column>
         <el-table-column label="延期" width="70" align="center"><template #default="{ row }"><b v-if="row.delayed_nodes" class="jc-down jc-num">{{ row.delayed_nodes }}</b><span v-else class="jc-muted">0</span></template></el-table-column>
-        <el-table-column v-if="hasLedgerMenu" label="合同额" width="110" align="right"><template #default="{ row }"><span class="jc-num">{{ wan(row.contract_total) }}</span></template></el-table-column>
-        <el-table-column v-if="hasLedgerMenu" label="回款率" width="80" align="right"><template #default="{ row }"><span class="jc-num">{{ percent(row.payment_rate) }}</span></template></el-table-column>
+        <el-table-column v-if="showFinancials" label="合同额" width="110" align="right"><template #default="{ row }"><span class="jc-num">{{ wan(row.contract_total) }}</span></template></el-table-column>
+        <el-table-column v-if="showFinancials" label="回款率" width="80" align="right"><template #default="{ row }"><span class="jc-num">{{ percent(row.payment_rate) }}</span></template></el-table-column>
       </el-table>
     </Panel>
 
@@ -139,9 +139,8 @@ import { useAuth } from '@/store/auth'
 import { BUSINESS_LINES, PROJECT_STATUS, percent, wan } from '@/utils/format'
 
 const auth = useAuth()
-const hasLedgerMenu = computed(() => auth.hasMenu('projects'))
 const projectRemoval = row => {
-  if (!hasLedgerMenu.value) return
+  if (!auth.hasMenu('projects')) return
   const admin = auth.profile?.is_admin
   const allowed = row.is_key ? admin || auth.canDelete('project:key')
     : admin || auth.canDelete('milestone:write') || row.owner_id === auth.profile?.id
@@ -156,6 +155,7 @@ const view = ref(localStorage.getItem('jc_projects_view') || 'card')
 const canCreate = ref(false)
 const scope = ref('all')
 const projectMode = computed(() => route.meta.projectMode || 'all')
+const showFinancials = computed(() => auth.hasMenu(projectMode.value === 'history' ? 'history_projects' : 'projects'))
 const pageTitle = computed(() => ({ all: '项目台账', pipeline: '招标与在建', general: '一般项目', history: '历史项目' })[projectMode.value])
 const listStatuses = computed(() => Object.fromEntries(Object.entries(PROJECT_STATUS).filter(([k]) =>
   projectMode.value === 'pipeline' ? [1, 2].includes(Number(k)) : projectMode.value === 'history' ? Number(k) === 5 : projectMode.value !== 'general' || Number(k) !== 5)))
@@ -194,7 +194,8 @@ async function load() {
 }
 watch(view, (v) => localStorage.setItem('jc_projects_view', v))
 watch(projectMode, () => { q.status = null; q.is_key = false; load() })
-const go = (p) => router.push({ name: 'project-detail', params: { code: p.project_code }, query: { back: route.fullPath } })
+const go = (p) => router.push({ name: projectMode.value === 'history' ? 'history-project-detail' : 'project-detail',
+  params: { code: p.project_code }, query: { back: route.fullPath } })
 
 const exportWeekly = () => api.download('/projects/weekly/export')
 

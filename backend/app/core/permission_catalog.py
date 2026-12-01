@@ -14,7 +14,7 @@ MENU_SECTIONS = {"operations": OPERATION_SECTIONS}
 BUTTON_MENUS = {
     "portal": ["record:manage", "record:delete"],
     "operations": ["operations:manage", "operations:archive", "operations:approve"],
-    "market": ["project:key"], "projects": ["milestone:write", "feedback:write", "project:weekly"],
+    "market": ["project:key"],
     "reviews": ["review:write"], "intel": ["intel:write"],
     "contracts": ["contracts:write", "contracts:export", "contracts:archive"],
     "receivables": ["collections:request", "receivables:invoice", "receivables:receipt", "receivables:correct", "receivables:source"],
@@ -27,13 +27,19 @@ BUTTON_MENUS = {
     "technical_orders": ["technical_orders:team"],
     "competitor_projects": ["competitor_projects:write", "competitor_projects:feedback", "competitor_projects:delete"],
 }
+PROJECT_ACTIONS = ("milestone:write", "feedback:write", "project:weekly")
 
 
 def permission_groups(menus, buttons):
-    assigned = {button for items in BUTTON_MENUS.values() for button in items} | {"operations:view_all"}
-    return [{"key": key, "label": label, "sections": MENU_SECTIONS.get(key, {}),
-             "buttons": {button: buttons[button] for button in BUTTON_MENUS.get(key, []) if button in buttons}}
-            for key, label in menus.items()] + (
-        [{"key": None, "label": "其他操作", "sections": {},
-          "buttons": {key: label for key, label in buttons.items() if key not in assigned and key != "*"}}]
-        if set(buttons) - assigned - {"*"} else [])
+    assigned = {button for items in BUTTON_MENUS.values() for button in items} | {"operations:view_all", *PROJECT_ACTIONS}
+    groups = [{"key": key, "label": label, "sections": MENU_SECTIONS.get(key, {}),
+               "buttons": {button: buttons[button] for button in BUTTON_MENUS.get(key, []) if button in buttons}}
+              for key, label in menus.items()]
+    project = {key: buttons[key] for key in PROJECT_ACTIONS if key in buttons}
+    if project:
+        groups.append({"key": None, "id": "project-actions", "label": "项目流程操作", "sections": {}, "buttons": project,
+                       "hint": "可在已授权的项目流程中执行以下操作。"})
+    other = {key: label for key, label in buttons.items() if key not in assigned and key != "*"}
+    if other:
+        groups.append({"key": None, "id": "other-actions", "label": "其他操作", "sections": {}, "buttons": other})
+    return groups

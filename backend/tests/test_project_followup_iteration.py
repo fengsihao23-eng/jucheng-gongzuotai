@@ -58,7 +58,7 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
 
     member = db.scalar(select(SysUser).where(SysUser.wecom_userid == "xiekai"))
     viewer = build_principal(member)
-    viewer.menus.add("opportunities" if view == "opportunities" else "projects")
+    viewer.menus.add("opportunities" if view == "opportunities" else "tender_projects")
     viewer.buttons.clear()
     wb.config = {**wb.config, "view_user_ids": [member.id]}
     db.commit()
@@ -114,7 +114,7 @@ def test_tracking_follows_moved_project_and_rejects_stale_or_read_only_writes(cl
         assert data(client.get(child, headers=admin, params={"revision": wb.revision}))["items"] == [added]
     # Same authorized source, with module read permissions but no write button.
     viewer = build_principal(member)
-    viewer.menus.add("projects" if view == "tender" else "opportunities")
+    viewer.menus.add("tender_projects" if view == "tender" else "opportunities")
     viewer.buttons.clear()
     wb.config = {**wb.config, "view_user_ids": [member.id]}
     db.commit()

@@ -1,5 +1,5 @@
 <template>
-  <KeyProjectDetail v-if="!auth.hasMenu('projects')" general ledger />
+  <KeyProjectDetail v-if="!history && !ledgerAccess" general ledger />
   <div v-else class="jc-page" v-loading="loading">
     <template v-if="d">
       <PageHeader :eyebrow="`${d.project_code} · ${BUSINESS_LINES[d.business_line]}`" :title="d.name">
@@ -16,7 +16,7 @@
         </template>
         <el-button @click="returnToList(router, backTarget)">返回列表</el-button>
         <el-button v-if="taskProject?.can_manage && !taskProject.paused && taskProject.status !== 5" type="primary" @click="taskBoard?.editTask()">安排任务</el-button>
-        <el-button @click="exportWeekly">导出周进度</el-button>
+        <el-button v-if="ledgerAccess" @click="exportWeekly">导出周进度</el-button>
         <el-button v-if="d.can_key" @click="toggleKey">{{ d.is_key ? '取消重点' : '标记重点' }}</el-button>
         <el-dropdown v-if="d.can_edit" trigger="click" @command="setStatus">
           <el-button>变更状态</el-button>
@@ -26,7 +26,7 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <RecordFeedbackButton :target="{ kind: 'project', id: d.project_code }" :heading="d.name"
+        <RecordFeedbackButton v-if="ledgerAccess" :target="{ kind: 'project', id: d.project_code }" :heading="d.name"
           progress-hint="说明项目目前推进到哪一步、需要协调什么。" />
       </PageHeader>
 
@@ -103,7 +103,7 @@
 
         <div class="jc-stack">
           <Panel title="项目跟踪反馈" sub="每日进展 / 重点事件 / 风险">
-            <div v-if="auth.can('feedback:write')" class="fb-form">
+            <div v-if="ledgerAccess && auth.can('feedback:write')" class="fb-form">
               <el-input v-model="fb.content" type="textarea" :rows="2" placeholder="填写今日进展、重点事件或风险" />
               <el-input v-model="fb.problems" class="mt-8" placeholder="存在问题（可选）" maxlength="2000" aria-label="项目存在问题" />
               <el-input v-model="fb.next_step" class="mt-8" placeholder="下一步安排（可选）" maxlength="2000" aria-label="项目下一步安排" />
@@ -215,11 +215,13 @@ import KeyTaskBoard from './market/KeyTaskBoard.vue'
 
 const route = useRoute(), router = useRouter()
 const auth = useAuth()
+const history = computed(() => route.name === 'history-project-detail')
+const ledgerAccess = computed(() => auth.hasMenu('projects'))
 const contractMenu = rowDeletion(row => auth.hasMenu('contracts') && auth.canDelete('contracts:write') &&
   recordRemoval('contract', row.id, row.name, load, { title: '删除合同' }))
 const code = route.params.code
 const d = ref(null)
-const backTarget = computed(() => detailBackTarget(route.query.back, '/projects',
+const backTarget = computed(() => detailBackTarget(route.query.back, history.value ? '/history-projects' : '/projects',
   ['/projects', '/general-projects', '/history-projects']))
 const loading = ref(false)
 const users = ref([])
@@ -248,7 +250,7 @@ const tone = (m) => (m.is_delayed ? 'down' : m.status === 3 ? 'up' : m.status ==
 let taskRequest = 0
 async function loadTasks(quiet = false) {
   const request = ++taskRequest
-  if (!d.value || d.value.is_key) {
+  if (!ledgerAccess.value || !d.value || d.value.is_key) {
     taskProject.value = null
     return
   }
@@ -269,7 +271,7 @@ async function loadTasks(quiet = false) {
 async function load() {
   loading.value = true
   try {
-    d.value = await api.get(`/projects/${code}`)
+    d.value = await api.get(`/projects/${code}`, { scope: history.value ? 'history' : undefined })
     await loadTasks()
   } catch (error) {
     if (!d.value || [40301, 40401].includes(error.code)) {
@@ -322,7 +324,7 @@ async function move(m, direction) {
   d.value.milestones = await api.post(`/projects/${code}/milestones/${m.id}/move`, { direction })
   load()
 }
-const nodeRemoval = row => !plannedTasks.value.has(row.id) && (d.value?.can_edit || auth.hasDeleteGrant) && {
+const nodeRemoval = row => ledgerAccess.value && !plannedTasks.value.has(row.id) && (d.value?.can_edit || auth.hasDeleteGrant) && {
   endpoint: `/projects/${code}/milestones/${row.id}`, name: row.node_name, title: '删除节点', onDeleted: load,
 }
 const remove = row => deleteRecord(nodeRemoval(row))
@@ -362,9 +364,8 @@ async function setStatus(s) {
 const exportWeekly = () => api.download(`/projects/${code}/weekly`)
 
 onMounted(() => {
-  if (!auth.hasMenu('projects')) return
-  load()
-  ensureUsers()
+  if (history.value || ledgerAccess.value) load()
+  if (ledgerAccess.value) ensureUsers()
 })
 </script>
 

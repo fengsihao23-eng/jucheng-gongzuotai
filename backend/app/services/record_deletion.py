@@ -209,7 +209,7 @@ def _delete_project(db, p, ident, ip):
 
 
 def _delete_project_task(db, p, ident, ip):
-    records.menu(p, "market", "projects")
+    records.menu(p, "market", "projects", "general_projects")
     item = db.get(m.BizProjectMilestone, records.number(ident))
     if not item:
         raise not_found("项目任务")

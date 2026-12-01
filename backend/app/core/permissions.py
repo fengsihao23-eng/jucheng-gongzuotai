@@ -6,7 +6,8 @@ portal：门户卡片方案键，见 sys_dict(portal_cards)。
 
 SYSTEM_MANAGEMENT_ROLE = "SYS-MGMT"
 RECORD_DELETE_BUTTON = "record:delete"
-PROJECT_MENUS = {"operations", "market", "projects"}
+PROJECT_PAGE_MENUS = ("projects", "general_projects", "history_projects", "tender_projects")
+PROJECT_MENUS = {"operations", "market", *PROJECT_PAGE_MENUS}
 PROJECT_PRIVILEGED_ACCOUNTS = {"SZGLY", "ken", "ZhuDanDan", "FengSiHao"}
 TECHNICAL_DEPARTMENT = "技术服务部"
 
@@ -15,6 +16,7 @@ MENUS = {
     "contracts": "合同台账", "opportunities": "商机信息", "performance": "业绩与运营",
     "expenses": "报销归集", "flows": "流水核对", "journal": "出纳日记账", "finance_data": "财务数据",
     "profit": "项目利润", "receivables": "开票回款", "submissions": "汇报提交", "projects": "项目台账", "market": "重点项目",
+    "general_projects": "一般项目", "history_projects": "历史项目", "tender_projects": "招标与在建",
     "operations": "运营项目", "intel": "竞品情报", "reviews": "项目复盘", "hr": "人事中心", "service": "客服工单",
     "technical_orders": "技术部工单", "competitor_projects": "对手信息",
     "tender": "标书助手", "kb": "知识库", "imports": "资料导入", "clean": "数据清洗", "mcp": "WorkBuddy 接入",
@@ -52,11 +54,11 @@ LEDGER_MENUS = ["contracts", "opportunities", "performance"]
 
 ROLE_DEFS: dict[str, dict] = {
     "ZB-01": {"name": "董事长/总经理", "dept": "ZB", "portal": "exec", "data_scope": "all",
-              "menus": ["board", "reports", "receivables", *LEDGER_MENUS, *FINANCE_MENUS, "submissions", "projects", "market",
+              "menus": ["board", "reports", "receivables", *LEDGER_MENUS, *FINANCE_MENUS, "submissions", *PROJECT_PAGE_MENUS, "market",
                         "intel", "competitor_projects", "reviews", "hr", "service", "tender"],
               "buttons": ["board:target", "contracts:export", "report:generate", "operations:manage", "operations:approve", "collections:request"]},
     "ZB-02": {"name": "总经办专员", "dept": "ZB", "portal": "exec_staff", "data_scope": "all",
-              "menus": ["board", "reports", "contracts", "opportunities", "performance", "submissions", "projects", "market"],
+              "menus": ["board", "reports", "contracts", "opportunities", "performance", "submissions", *PROJECT_PAGE_MENUS, "market"],
               "buttons": ["board:target", "submissions:remind", "report:generate", "contracts:export"]},
     "CW-01": {"name": "财务经理", "dept": "CW", "portal": "finance", "data_scope": "all",
               "menus": [*FINANCE_MENUS, "contracts", "board", "receivables"],
@@ -70,25 +72,25 @@ ROLE_DEFS: dict[str, dict] = {
               "menus": [*FINANCE_MENUS, "contracts", "receivables"],
               "buttons": ["expense:allocate", "finance:sync", "tax:upload", "cost:write", "report:generate", "receivables:invoice"]},
     "SC-01": {"name": "市场经理", "dept": "SC", "portal": "market", "data_scope": "all",
-              "menus": ["market", "projects", "intel", "competitor_projects", "reviews", "reports", "contracts", "opportunities", "submissions"],
+              "menus": ["market", *PROJECT_PAGE_MENUS, "intel", "competitor_projects", "reviews", "reports", "contracts", "opportunities", "submissions"],
               "buttons": ["intel:write", "competitor_projects:write", "competitor_projects:feedback",
                           "review:write", "feedback:write", "report:generate", "project:key", "operations:manage", "collections:request"]},
     "SC-02": {"name": "市场专员", "dept": "SC", "portal": "market", "data_scope": "all",
-              "menus": ["market", "projects", "intel", "competitor_projects", "reviews", "reports", "opportunities"],
+              "menus": ["market", *PROJECT_PAGE_MENUS, "intel", "competitor_projects", "reviews", "reports", "opportunities"],
               "buttons": ["intel:write", "competitor_projects:write", "competitor_projects:feedback",
                           "feedback:write", "review:write"]},
     "YX-01": {"name": "营销管控专员", "dept": "YX", "portal": "marketing", "data_scope": "all",
-              "menus": [*LEDGER_MENUS, "clean", "reports", "projects"],
+              "menus": [*LEDGER_MENUS, "clean", "reports", *PROJECT_PAGE_MENUS],
               "buttons": ["contracts:write", "contracts:export", "contracts:archive", "opp:write", "clean:import",
                           "imports:handle"]},
     "CP-01": {"name": "售前工程师/方案经理", "dept": "CP", "portal": "product", "data_scope": "dept",
-              "menus": ["tender", "projects"], "buttons": ["tender:write"]},
+              "menus": ["tender", *PROJECT_PAGE_MENUS], "buttons": ["tender:write"]},
     "RS-01": {"name": "HR", "dept": "RS", "portal": "hr", "data_scope": "all",
               "menus": ["hr", "submissions"], "buttons": ["hr:write", "hr:attendance", "submissions:remind"]},
     "XM-01": {"name": "项目经理", "dept": "XM", "portal": "pm", "data_scope": "self",
-              "menus": ["projects"], "buttons": ["milestone:write", "feedback:write", "project:weekly"]},
+              "menus": [*PROJECT_PAGE_MENUS], "buttons": ["milestone:write", "feedback:write", "project:weekly"]},
     "XM-02": {"name": "项目工程师", "dept": "XM", "portal": "pm", "data_scope": "self",
-              "menus": ["projects"], "buttons": ["feedback:write"]},
+              "menus": [*PROJECT_PAGE_MENUS], "buttons": ["feedback:write"]},
     "KF-01": {"name": "客服专员", "dept": "KF", "portal": "service", "data_scope": "dept",
               "menus": ["service"], "buttons": ["ticket:write"]},
     "EMP": {"name": "普通员工", "dept": "*", "portal": "employee", "data_scope": "self", "menus": [], "buttons": []},

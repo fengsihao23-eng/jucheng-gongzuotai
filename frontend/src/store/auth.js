@@ -10,7 +10,7 @@ export const useAuth = defineStore('auth', {
     menus: (s) => new Set(s.profile?.menus || []),
     hasDeleteGrant: (s) => s.profile?.buttons?.includes('record:delete') === true,
     canAccessKeyProjects: (s) => s.profile?.menus?.includes('market') || s.profile?.key_project_team === true,
-    canAccessGeneralProjects: (s) => s.profile?.menus?.includes('projects') || s.profile?.general_project_team === true,
+    canAccessGeneralProjects: (s) => s.profile?.menus?.includes('general_projects') || s.profile?.general_project_team === true,
     canAccessProjectLedger: (s) => s.profile?.menus?.includes('projects') || s.profile?.ledger_project_team === true,
   },
   actions: {
@@ -56,6 +56,14 @@ export const useAuth = defineStore('auth', {
     },
     hasMenu(key) {
       return this.menus.has(key)
+    },
+    canOpenRoute({ meta, name }) {
+      if (this.profile?.workbench_enabled === false && name !== 'forbidden') return false
+      if (meta.adminOnly && !this.profile?.is_admin) return false
+      if (meta.keyProjects && !this.canAccessKeyProjects && !(name === 'key-project-detail' && this.hasMenu('projects'))) return false
+      if (meta.anyMenu && !meta.anyMenu.some(key => this.hasMenu(key))) return false
+      return !meta.menu || this.hasMenu(meta.menu) || (meta.generalProjects && this.canAccessGeneralProjects) ||
+        (meta.projectLedger && this.canAccessProjectLedger) || (meta.legacyLedgerLink && this.profile?.ledger_project_team === true)
     },
     hasSection(menu, section) {
       return this.hasMenu(menu) && (!this.profile?.sections?.[menu] || this.profile.sections[menu].includes(section))

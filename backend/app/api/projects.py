@@ -23,6 +23,8 @@ from app.services import project_service as ps
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 Menu = Depends(require_menu("projects"))
+TaskMenu = Depends(require_menu("projects", "general_projects"))
+LIST_MENUS = {"all": "projects", "pipeline": "tender_projects", "general": "general_projects", "history": "history_projects"}
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -36,13 +38,13 @@ def list_projects(status: int | None = None, business_line: str | None = None, i
                   owner_id: int | None = None, keyword: str | None = None, mine: bool = False,
                   scope: Literal["all", "pipeline", "general", "history"] = "all",
                   p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    ledger_team_only = not p.has_menu("projects")
+    ledger_team_only = not p.has_menu(LIST_MENUS[scope])
     if ledger_team_only and (scope != "all" or not key_projects.has_team(db, p, is_key=False, ledger=True)):
         raise forbidden()
     items = ps.list_projects(db, p, status=status, business_line=business_line, is_key=is_key, owner_id=owner_id,
                              keyword=keyword, mine=mine, scope=scope, ledger_team_only=ledger_team_only)
     return ok({"items": items, "total": len(items), "data_scope": "team" if ledger_team_only else p.data_scope,
-               "can_create": not ledger_team_only and (p.is_admin or p.can("milestone:write") or p.can("project:key"))})
+               "can_create": p.has_menu("projects") and (p.is_admin or p.can("milestone:write") or p.can("project:key"))})
 
 
 @router.get("/options")
@@ -149,9 +151,16 @@ def generate_weekly(codes: str | None = Body(None, embed=True), week: str | None
 
 
 @router.get("/{code}")
-def detail(code: str, p: Principal = Menu, db: Session = Depends(get_db)):
+def detail(code: str, scope: Literal["all", "history"] = "all", p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    if not p.has_menu(LIST_MENUS[scope]):
+        raise forbidden()
     proj = ps.get_project(db, code, p)
-    return ok(ps.project_detail(db, proj, p))
+    if scope == "history" and proj.status != 5:
+        raise not_found("历史项目")
+    result = ps.project_detail(db, proj, p)
+    if not p.has_menu("projects"):
+        result.update(can_edit=False, can_key=False)
+    return ok(result)
 
 
 @router.get("/{code}/tasks")
@@ -161,7 +170,7 @@ def project_tasks(code: str, p: Principal = Depends(get_principal), db: Session 
 
 
 @router.get("/{code}/tasks/options")
-def project_task_options(code: str, p: Principal = Menu, db: Session = Depends(get_db)):
+def project_task_options(code: str, p: Principal = TaskMenu, db: Session = Depends(get_db)):
     row = key_projects.project(db, p, code, is_key=False)
     return ok(key_projects.general_task_options(db, p, row))
 
@@ -183,7 +192,7 @@ def _commit_task(db, background, result, notices, *, uploads=None):
 
 
 @router.post("/{code}/tasks")
-def create_project_task(code: str, body: KeyTaskIn, background: BackgroundTasks, p: Principal = Menu, db: Session = Depends(get_db)):
+def create_project_task(code: str, body: KeyTaskIn, background: BackgroundTasks, p: Principal = TaskMenu, db: Session = Depends(get_db)):
     notices = []
     result = key_projects.save_task(db, p, code, body, notice_ids=notices, is_key=False)
     return _commit_task(db, background, result, notices)
@@ -191,7 +200,7 @@ def create_project_task(code: str, body: KeyTaskIn, background: BackgroundTasks,
 
 @router.put("/{code}/tasks/{task_id}")
 def update_project_task(code: str, task_id: int, body: KeyTaskIn, background: BackgroundTasks,
-                        p: Principal = Menu, db: Session = Depends(get_db)):
+                        p: Principal = TaskMenu, db: Session = Depends(get_db)):
     notices = []
     result = key_projects.save_task(db, p, code, body, task_id, notice_ids=notices, is_key=False)
     return _commit_task(db, background, result, notices)

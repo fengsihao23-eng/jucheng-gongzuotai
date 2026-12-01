@@ -92,7 +92,7 @@ try {
     await shot(admin, 'permission-groups-desktop')
   })
 
-  await step('ACCESS-menu-parity', '个人配置覆盖侧栏与页面入口，共用权限保存后与实际可见入口一致', async () => {
+  await step('ACCESS-menu-parity', '个人配置覆盖侧栏与页面入口，项目模块权限可独立保存', async () => {
     const checkbox = name => permissions.getByRole('checkbox', { name, exact: true })
     const labels = async locator => (await locator.allTextContents()).map(label => label.trim())
     const configuredEntries = permissions.locator('.group-heading > .el-checkbox:first-child .el-checkbox__label')
@@ -121,10 +121,14 @@ try {
     assert.equal(await checkbox('导出合同').isChecked(), false)
     await setChecked(approvals, true)
 
-    await setChecked(projectGroup[2], false)
-    for (const box of projectGroup) assert.equal(await box.isChecked(), false)
+    for (const box of projectGroup) await setChecked(box, false)
     await setChecked(projectGroup[1], true)
-    for (const box of projectGroup) assert.equal(await box.isChecked(), true)
+    await setChecked(projectGroup[2], true)
+    await setChecked(projectGroup[1], false)
+    assert.deepEqual(await Promise.all(projectGroup.map(box => box.isChecked())), [false, false, true, false])
+    await setChecked(projectGroup[2], false)
+    await setChecked(projectGroup[1], true)
+    assert.deepEqual(await Promise.all(projectGroup.map(box => box.isChecked())), [false, true, false, false])
 
     const profile = `/admin/users/${worker.id}/effective-permissions`
     const saved = admin.waitForResponse(response => response.request().method() === 'PUT' &&
@@ -133,8 +137,8 @@ try {
     assert.ok((await saved).ok())
     await permissions.getByRole('status').filter({ hasText: '已保存' }).waitFor()
     const actual = await call('admin', 'GET', profile)
-    assert.ok(actual.menu_keys.includes('contracts') && actual.menu_keys.includes('projects'))
-    assert.ok(!actual.menu_keys.includes('receivables'))
+    assert.ok(actual.menu_keys.includes('contracts') && actual.menu_keys.includes('general_projects'))
+    for (const key of ['receivables', 'projects', 'history_projects', 'tender_projects']) assert.ok(!actual.menu_keys.includes(key))
     await member.goto(WEB + '/')
     await member.locator('.side a.item').filter({ hasText: '经营业绩' }).waitFor()
     assert.deepEqual(await labels(permissions.locator('.effective-saved .jc-pill')), await labels(member.locator('.side a.item')))

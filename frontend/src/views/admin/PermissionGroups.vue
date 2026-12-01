@@ -3,7 +3,7 @@
     <div v-for="section in sections" :key="section.title" class="permission-section">
       <h5 v-if="section.title">{{ section.title }}</h5>
       <div class="permission-grid">
-        <section v-for="group in section.items" :key="group.path || group.key || 'other'" class="permission-group">
+        <section v-for="group in section.items" :key="group.path || group.key || group.id || 'other'" class="permission-group">
           <div class="group-heading">
             <el-checkbox v-if="group.key || group.anyMenu || group.account" :model-value="menuChecked(group)"
                          :disabled="menuLocked(group)"
@@ -68,9 +68,10 @@ for (const { items } of navigationGroups) {
 const menuLabel = key => entriesByKey.get(key)?.[0].label || catalog.value.get(key)?.label || key
 const quoted = label => `「${label}」`
 const sections = computed(() => {
+  const projectActions = props.groups.find(group => group.id === 'project-actions')
   const navigation = navigationGroups.map(({ title, items }) => ({
     title,
-    items: items.map(item => {
+    items: [...items.map(item => {
       const siblings = entriesByKey.get(item.key) || []
       const ownsControls = siblings[0] === item
       const config = ownsControls ? catalog.value.get(item.key) : null
@@ -83,9 +84,9 @@ const sections = computed(() => {
       else if (linked.length) hint = `与${linked.join('、')}共用查看权限。`
       else if (item.key === 'market') hint = '项目团队成员还可查看本人参与的重点项目。'
       return { ...item, sections: config?.sections || {}, buttons: config?.buttons || {}, hint }
-    }),
+    }), ...(title === '市场与项目' && projectActions ? [projectActions] : [])],
   }))
-  const extra = props.groups.filter(group => !entriesByKey.has(group.key))
+  const extra = props.groups.filter(group => group !== projectActions && !entriesByKey.has(group.key))
   if (extra.length) navigation.push({ title: '其他权限', items: extra })
   return navigation
 })

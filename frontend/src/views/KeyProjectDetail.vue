@@ -6,7 +6,7 @@
         <el-button v-if="project.can_manage" @click="projectForm=true">编辑项目</el-button><el-button v-if="editable" type="primary" @click="taskBoard?.editTask()">安排任务</el-button>
         <KeyProjectPauseButton :project="project" @changed="load()" />
         <el-button v-if="projectRemoval" plain type="danger" @click="deleteRecord(projectRemoval)">删除项目</el-button>
-        <el-button v-if="general && !ledger && project.money" @click="router.push({ name: 'project-detail', params: { code: project.project_code }, query: { back: '/general-projects' } })">项目台账</el-button>
+        <el-button v-if="general && !ledger && project.money && auth.canAccessProjectLedger" @click="router.push({ name: 'project-detail', params: { code: project.project_code }, query: { back: '/general-projects' } })">项目台账</el-button>
         <RecordFeedbackButton :target="{ kind: general ? 'project' : 'key-project', id: project.project_code }" :heading="project.name"
           progress-hint="说明关键事项、节点进展或需要协调的问题。" />
       </PageHeader>

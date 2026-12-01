@@ -36,7 +36,7 @@ VIEWS = {
 }
 MENUS = {"contracts": ("contracts",), "collections": ("contracts", "receivables"),
          "performance": ("performance",), "opportunities": ("opportunities",),
-         "tender": ("projects",), "board": ("board",)}
+         "tender": ("tender_projects",), "board": ("board",)}
 DEFAULTS = {"tender": "tender"}
 # Only literal source columns. Amounts in merged cells are counted at their
 # anchor once, even when several contracts share the same receipts cell.

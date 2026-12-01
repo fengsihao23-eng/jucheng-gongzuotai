@@ -32,13 +32,14 @@ router = APIRouter(prefix="/market", tags=["market"])
 Market = Depends(require_menu("market"))
 Intel = Depends(require_menu("intel"))
 Reviews = Depends(require_menu("reviews"))
-MarketOrProject = Depends(require_menu("market", "projects"))
+MarketOrLedger = Depends(require_menu("market", "projects"))
+MarketOrProject = Depends(require_menu("market", "projects", "general_projects"))
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 Workspace = Literal["key", "general"]
 
 
 def _workspace_menu(p, scope):
-    if not p.has_menu("market" if scope == "key" else "projects"):
+    if not p.has_menu("market" if scope == "key" else "general_projects"):
         raise forbidden()
 
 
@@ -54,7 +55,7 @@ def board(include_all: bool = False, include_paused: bool = False, scope: Worksp
     is_key = scope == "key"
     keys.require_overview(db, p, is_key=is_key)
     if not is_key:
-        include_all = include_all and p.has_menu("projects") and p.has_menu("market")
+        include_all = include_all and p.has_menu("general_projects") and p.has_menu("market")
     d = ms.key_board(db, p, include_all, include_paused, is_key=is_key)
     d["events"] = ms.key_events(db, p, days=60)[:30] if is_key and p.has_menu("market") else []
     return ok(d)
@@ -172,7 +173,7 @@ def pause_follow(project_code: str, body: PauseIn, scope: Workspace = "key",
 
 
 @router.get("/events")
-def events(days: int = 60, kind: str | None = None, project_code: str | None = None, p: Principal = MarketOrProject,
+def events(days: int = 60, kind: str | None = None, project_code: str | None = None, p: Principal = MarketOrLedger,
            db: Session = Depends(get_db)):
     kinds = [kind] if kind else ["event", "risk"]
     pid = ps.get_project(db, project_code, p).id if project_code else None
@@ -197,7 +198,7 @@ def add_feedback(background: BackgroundTasks, p: Principal = MarketOrProject, db
     if not p.can("feedback:write"):
         raise forbidden("无进展反馈权限")
     body = submission.body
-    proj = ps.get_project(db, body.project_code, p)
+    proj = keys.project(db, p, body.project_code, is_key=None)
     notices = []
     f = ms.add_feedback(db, proj, body.model_dump(), p.id, notice_ids=notices)
     attachments = submission.uploads.save(db, p, f)
@@ -210,7 +211,7 @@ def add_feedback(background: BackgroundTasks, p: Principal = MarketOrProject, db
 
 @router.get("/feedback")
 def list_feedback(project_code: str, p: Principal = MarketOrProject, db: Session = Depends(get_db)):
-    proj = ps.get_project(db, project_code, p)
+    proj = keys.project(db, p, project_code, is_key=None)
     return ok(ps.project_detail(db, proj, p)["feedbacks"])
 
 

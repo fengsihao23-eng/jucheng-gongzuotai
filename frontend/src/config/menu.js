@@ -7,7 +7,7 @@ export const MENU_GROUPS = [
       { key: 'contracts', path: '/contracts', label: '经营业绩' },
       { key: 'contracts', anyMenu: ['contracts', 'receivables'], path: '/collections', label: '回款情况' },
       { key: 'opportunities', path: '/opportunities', label: '商机信息' },
-      { key: 'projects', anyMenu: ['projects', 'competitor_projects'], path: '/tender-projects', label: '招标与在建' },
+      { key: 'tender_projects', path: '/tender-projects', label: '招标与在建', hint: '控制「招标项目」和「在建项目」页签。对手信息可单独授权。' },
       { key: 'competitor_projects', label: '对手信息', permissionOnly: true, hint: '在「招标与在建」页打开。' },
       { key: 'board', path: '/board', label: '经营看板' },
     ],
@@ -28,9 +28,9 @@ export const MENU_GROUPS = [
     items: [
       { key: 'operations', path: '/operations', label: '运营项目' },
       { key: 'market', path: '/market', label: '重点项目' },
-      { key: 'projects', path: '/general-projects', label: '一般项目' },
-      { key: 'projects', path: '/projects', label: '项目台账' },
-      { key: 'projects', path: '/history-projects', label: '历史项目' },
+      { key: 'general_projects', path: '/general-projects', label: '一般项目', hint: '项目成员可访问自己参与的一般项目。' },
+      { key: 'projects', path: '/projects', label: '项目台账', hint: '项目成员可访问自己参与的台账项目。' },
+      { key: 'history_projects', path: '/history-projects', label: '历史项目' },
       { key: 'intel', path: '/intel', label: '竞品情报' },
       { key: 'reviews', path: '/reviews', label: '项目复盘' },
     ],
@@ -69,6 +69,8 @@ export const MENU_GROUPS = [
 export function canSeeMenu(item, hasMenu, isAdmin) {
   return (!item.adminOnly || isAdmin) && (item.anyMenu || [item.key]).some(hasMenu)
 }
+
+export const PROJECT_MENUS = ['operations', 'market', 'projects', 'general_projects', 'history_projects', 'tender_projects']
 
 export function visibleMenuLabels(keys, isAdmin) {
   const granted = new Set(keys)

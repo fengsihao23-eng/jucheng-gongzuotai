@@ -383,7 +383,9 @@ def can_read_project_report(db, p, report, *, team_only=False):
     if not p.workbench_enabled or report.report_type not in TEAM_SCOPED_REPORT_TYPES:
         return False
     if report.report_type in PROJECT_REPORT_TYPES:
-        if not p.has_menu("market" if report.report_type in KEY_REPORT_TYPES else "projects"):
+        menu = ("market" if report.report_type in KEY_REPORT_TYPES else
+                "general_projects" if report.report_type in GENERAL_REPORT_TYPES else "projects")
+        if not p.has_menu(menu):
             return False
     else:
         from app.services.report_service import allowed

@@ -105,7 +105,7 @@
               <el-checkbox v-model="allProjectAccess" :disabled="saving || stale" aria-label="允许查看所有项目">
                 允许查看所有项目
               </el-checkbox>
-              <p class="jc-muted jc-small">开启后可跨团队查看运营、重点、一般及历史项目。</p>
+              <p class="jc-muted jc-small">{{ mode === 'personal' ? '开启后可跨团队查看已勾选的项目模块。' : '沿用角色时，开启后可跨团队查看所有项目模块。' }}</p>
             </div>
 
             <el-form v-if="mode === 'personal'" :model="permissionDraft" label-position="top" :disabled="saving || stale" class="personal-settings">
@@ -132,7 +132,7 @@
           <section v-if="effective.active" class="effective-saved">
             <h4>已保存并生效的权限</h4>
             <p v-if="changed" class="jc-small jc-muted">上方选择尚未保存；这里显示账号当前实际生效的权限。</p>
-            <p class="jc-small jc-muted">{{ effective.all_project_access ? '可查看所有项目' : '项目按团队授权查看' }}</p>
+            <p class="jc-small jc-muted">{{ effective.all_project_access ? '可跨团队查看已授权模块中的项目' : '项目按团队授权查看' }}</p>
             <div class="role-tags"><span v-for="label in effectiveMenuLabels" :key="label" class="jc-pill">{{ label }}</span></div>
             <p class="jc-small jc-muted">可执行操作：{{ effective.buttons.map(key => privileges[key] || key).join('、') || '基础查看操作' }}</p>
             <p v-for="(selected, menu) in effective.sections || {}" :key="menu" class="jc-small jc-muted">{{ menus[menu] }}功能：{{ sectionLabels(menu, selected).join('、') || '未授权任何小项' }}</p>
@@ -199,7 +199,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { visibleMenuLabels } from '@/config/menu'
+import { PROJECT_MENUS, visibleMenuLabels } from '@/config/menu'
 import { datetime } from '@/utils/format'
 import { useAuth } from '@/store/auth'
 import { announcePermissionChange } from '@/composables/usePermissionRefresh'
@@ -271,7 +271,11 @@ function copyRoleDefaults() {
   const value = roleDefaults.value
   Object.assign(permissionDraft, { menus: [...value.menus], buttons: value.buttons.filter(key => key !== '*'), data_scope: value.data_scope, sections: null })
 }
-function changeMode(value) { if (value === 'personal') copyRoleDefaults() }
+function changeMode(value) {
+  if (value !== 'personal') return
+  copyRoleDefaults()
+  if (allProjectAccess.value) permissionDraft.menus = [...new Set([...permissionDraft.menus, ...PROJECT_MENUS])]
+}
 
 function invalidate() {
   clearTimeout(searchTimer)

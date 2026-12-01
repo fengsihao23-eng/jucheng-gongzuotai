@@ -65,7 +65,7 @@ TARGETS = {
                      (("统计期间", "period"), ("版本", "version"))),
     "market-report": Target("market", "市场报告详情", m.RptReport, "title", ("created_by",), ("report:generate",),
                             (("统计期间", "period"), ("版本", "version"))),
-    "general-report": Target("projects", "一般项目报告详情", m.RptReport, "title", ("created_by",), ("report:generate",),
+    "general-report": Target("general_projects", "一般项目报告详情", m.RptReport, "title", ("created_by",), ("report:generate",),
                              (("统计期间", "period"), ("版本", "version"))),
     "service-report": Target("service", "工单归因报告", m.RptReport, "title", ("created_by",), ("ticket:write",),
                              (("统计期间", "period"), ("版本", "version"))),
@@ -230,7 +230,8 @@ def resolve(db, p, kind, ref, *, lock=False):
             standard = key_projects.standard_access(db, p, row)
         else:
             row = project_service.get_project(db, ident, lock=lock)
-            standard = p.has_menu("projects") and project_service.can_view(db, p, row)
+            standard = (p.has_menu("projects") and project_service.can_view(db, p, row)) or (
+                not row.is_key and key_projects.standard_access(db, p, row))
             if not standard and (row.is_key or not key_projects.is_member(db, p, row)):
                 raise forbidden()
         writers = standard and (project_service.can_edit(p, row) or p.can("feedback:write") or p.can("project:key"))
