@@ -258,6 +258,7 @@ def test_pi_task_reads_headers_checks_all_rows_and_prepares_only_a_draft(remote,
 
     def fake_pi(*, execute, specs, **_):
         assert {tool["name"] for tool in specs} == {"read_source", "inspect_headers", "check_mapping", "finish"}
+        assert execute("check_session_scope", {}) == {"ok": True}
         assert not execute("finish", {"use_draft": True})["ok"]
         found = execute("read_source", {})
         assert found["tables"][0]["id"] == "data"
@@ -269,6 +270,7 @@ def test_pi_task_reads_headers_checks_all_rows_and_prepares_only_a_draft(remote,
         assert result["total"] == 4 and result["eligible"] == 1 and result["review"] == 3
         assert "私有备注测试样例" not in str(result)
         assert execute("finish", {"use_draft": True})["status"] == "ready"
+        assert execute("check_session_scope", {}) == {"ok": True}
         return {"engine": "pi-coding-agent"}
 
     monkeypatch.setattr(pi_bridge, "run", fake_pi)

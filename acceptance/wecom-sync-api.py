@@ -61,6 +61,7 @@ pi_bridge.available = lambda: True
 
 
 def run_pi(*, execute, **kwargs):
+    assert execute("check_session_scope", {})["ok"]
     assert execute("read_source", {})["ok"]
     assert execute("inspect_headers", {"sheet_id": "acceptance"})["ok"]
     assert execute("check_mapping", {"sheet_id": "acceptance", "header_row": 1,

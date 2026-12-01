@@ -260,6 +260,13 @@ class Planner:
         return {"status": self.final, "_active_tools": []}, "草案可供人工核对" if self.final == "ready" else "需人工确认子表或唯一键"
 
     def execute(self, name, args):
+        if name == "check_session_scope":
+            try:
+                self.principal()
+            except BizError as exc:
+                self.fatal = exc
+                raise
+            return {"ok": True}
         if name not in VALIDATORS or not VALIDATORS[name].is_valid(args):
             raise bad_request("分析工具收到无法校验的参数")
         if self.final or self.fatal or len(self.state["steps"]) >= 12:
@@ -311,7 +318,8 @@ def execute(user_id, module, ident):
             state["message"] = "需人工确认合适的子表、表头或唯一键，可打开原资料核对。"
             if planner.last_check is not None:
                 state["result"] = {"report": planner.last_check}
-    except BizError as exc:
+    except BizError as error:
+        exc = planner.fatal or error
         state.update(status="failed", message=exc.message)
         data = exc.data if isinstance(exc.data, dict) else {}
         state.update({key: data[key] for key in ("authorization_url", "authorization_label") if data.get(key)})
