@@ -29,7 +29,7 @@
               :title="`${report.unverified_count} 张本月工单的审批节点时间待核对，详见工单明细。`" />
 
     <Panel v-if="report?.after_sales" class="mt-16" title="售后人员月度汇总"
-           :sub="`${report.after_sales.headcount} 位在职售后工程师 · 当月实际完成 ${report.after_sales.completed} 张，含 ${report.after_sales.carryover_completed} 张跨月工单`"
+           :sub="`${report.after_sales.headcount} 位在职售后工程师 · 本月工单 ${report.after_sales.order_count} 张`"
            :padding="false" :loading="loading">
       <el-table :data="afterSalesPeople" :row-key="row => row.owner_id" empty-text="通讯录暂无在职售后工程师">
         <el-table-column label="售后人员" min-width="104" fixed>
@@ -54,7 +54,7 @@
         </el-table-column>
         <el-table-column prop="completed_count" label="当月实际完成" min-width="105" align="right" />
         <el-table-column label="售后部门月工单总数" min-width="133" align="right">
-          <template #default>{{ report.after_sales.completed }}</template>
+          <template #default>{{ report.after_sales.order_count }}</template>
         </el-table-column>
         <el-table-column label="人均工单" min-width="86" align="right">
           <template #default>{{ decimal(report.after_sales.average) }}</template>
@@ -95,7 +95,8 @@
             <li>工单按审批编号去重，归到表单负责人。接单与完成时间取企业微信的办理与完成节点。</li>
             <li>从提交到办理或负责人转交，累计 3 小时内为按时响应。每日 18:00 至次日 08:30 暂停响应计时。</li>
             <li>从接单到完成节点同意，24 小时内为按时完成。完成率的分母为本月派单中已完成或已到完成时限的工单。</li>
-            <li>当月实际完成按节点完成时间归月，包含以前月份提交的工单。售后人均按在职售后工程师计算，包含零单人员。</li>
+            <li>售后部门月工单总数为在职售后工程师的「月工单数量」之和。人均工单为该总数除以在职售后工程师人数，包含零单人员。</li>
+            <li>当月实际完成按节点完成时间归月，包含以前月份提交的工单。达部门人均工单率为个人当月实际完成量除以人均工单。</li>
           </ul>
         </el-popover>
       </template>

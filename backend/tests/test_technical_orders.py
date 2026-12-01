@@ -108,9 +108,9 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
     assert transfer["response"] == transfer["completion"] == "on_time"
     assert next(row for row in october["items"] if row["sp_no"] == "TECH-TEST-overdue")["completion"] == "overdue"
     after_sales = october["after_sales"]
-    assert (after_sales["headcount"], after_sales["completed"], after_sales["average"]) == (2, 2, 1)
+    assert (after_sales["headcount"], after_sales["order_count"], after_sales["completed"], after_sales["average"]) == (2, 5, 2, 2.5)
     person = next(item for item in after_sales["people"] if item["owner_id"] == first.wecom_userid)
-    assert (person["response_rate"], person["completion_rate"], person["average_rate"]) == (3 / 5, 2 / 4, 2)
+    assert (person["response_rate"], person["completion_rate"], person["average_rate"]) == (3 / 5, 2 / 4, 2 / 2.5)
     params = {"month": "2026-11", "stage": "completed"}
     submitted_november = data(client.get(endpoint, params=params, headers=login("admin")))
     assert submitted_november["total"] == 0 and submitted_november["totals"]["submitted_completed_count"] == 0
@@ -118,6 +118,8 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
     assert november["totals"]["order_count"] == 0
     assert november["totals"]["completed_count"] == november["after_sales"]["completed"] == november["total"] == 1
     assert november["totals"]["carryover_completed_count"] == november["after_sales"]["carryover_completed"] == 1
+    assert november["after_sales"]["order_count"] == november["after_sales"]["average"] == 0
+    assert all(item["average_rate"] is None for item in november["after_sales"]["people"])
     assert november["items"][0]["sp_no"] == source["sp_no"]
     assert data(client.get(endpoint, params={"month": "2026-11", "basis": "either", "sp_no": source["sp_no"]},
                            headers=login("admin")))["total"] == 1
@@ -128,6 +130,7 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
                                                "page_size": 2, "page": 2},
                                headers=login("admin")))
     assert filtered["total"] == 6 and len(filtered["items"]) == 2
+    assert filtered["after_sales"] == after_sales
     own = data(client.get(endpoint, params={"month": "2026-10", "scope": "all"}, headers=login(first.wecom_userid)))
     assert own["scope"] == "mine" and own["total"] == 5 and own["after_sales"] is None
     blocked = data(client.get(endpoint, params={"month": "2026-10", "owner": first.wecom_userid},

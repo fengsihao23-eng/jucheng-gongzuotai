@@ -154,16 +154,18 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     assigned = [item for rows in submitted.values() for item in rows]
     after_sales = None
     if team_view:
-        group_total = sum(completed[u.wecom_userid] for u in roster)
-        average = group_total / len(roster) if roster else None
+        headcount = len(roster)
+        order_count = sum(len(submitted[u.wecom_userid]) for u in roster)
+        average = order_count / headcount if headcount else None
         people = []
         for user in roster:
-            count = completed[user.wecom_userid]
+            completed_count = completed[user.wecom_userid]
             people.append({"owner_id": user.wecom_userid, "owner_name": user.name,
-                           **_totals(submitted[user.wecom_userid], count, carryover[user.wecom_userid]),
-                           "average_rate": count / average if average else None})
-        after_sales = {"headcount": len(roster), "completed": group_total, "average": average, "people": people,
-                       "carryover_completed": sum(carryover[u.wecom_userid] for u in roster)}
+                           **_totals(submitted[user.wecom_userid], completed_count, carryover[user.wecom_userid]),
+                           "average_rate": completed_count / average if average else None})
+        after_sales = {"headcount": headcount, "order_count": order_count, "average": average, "people": people,
+                       "completed": sum(person["completed_count"] for person in people),
+                       "carryover_completed": sum(person["carryover_completed_count"] for person in people)}
 
     term = (keyword or "").strip().casefold()
     if basis == "completed":
