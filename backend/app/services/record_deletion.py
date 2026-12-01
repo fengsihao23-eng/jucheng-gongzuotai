@@ -10,7 +10,7 @@ from app.core.response import conflict, forbidden, not_found
 from app.services import (
     business_workbook, collection_service, key_projects, operations_competitors,
     operations_policy, operations_scope, operations_service, payment_service, project_service,
-    record_followup_targets as records, record_removals, receivables_service,
+    record_followup_targets as records, record_removals, receivables_service, technical_order_source, technical_orders,
 )
 
 
@@ -274,6 +274,55 @@ def _delete_payment(db, p, ident, ip):
     payment_service.rebuild_plan_receipts(db, contract)
 
 
+def _delete_competitor(db, p, kind, ident, ip):
+    records.menu(p, "competitor_projects")
+    _need(p, "competitor_projects:delete")
+    if kind == "competitor-project":
+        row = _by_id(db, m.MktCompetitorProject, ident, "竞争对手项目")
+        _mark(db, p, row, f"{row.school_name} · {row.competitor_name}", ip)
+        return
+    if kind == "competitor-discussion":
+        entry = db.get(m.RecordFollowup, records.number(ident))
+        if not entry or entry.target_kind != "competitor-project" or entry.action == "progress":
+            raise not_found("对手留言")
+        project = records.resolve(db, p, entry.target_kind, entry.reference, lock=True)
+        if project.key != entry.target_key:
+            raise not_found("对手留言")
+        entry = _by_id(db, m.RecordFollowup, ident, "对手留言")
+        if entry.action == "request":
+            reply = db.scalar(select(m.RecordFollowup).where(m.RecordFollowup.reply_to_id == entry.id).with_for_update())
+            if reply is not None:
+                _mark(db, p, reply, "对手跟进回复", ip)
+        _mark(db, p, entry, "对手留言", ip)
+        return
+    update = db.get(m.MktCompetitorUpdate, records.number(ident))
+    if update is None:
+        raise not_found("对手动态")
+    project = _by_id(db, m.MktCompetitorProject, str(update.project_id), "竞争对手项目")
+    if record_removals.is_removed(db, project):
+        raise not_found("竞争对手项目")
+    update = _by_id(db, m.MktCompetitorUpdate, ident, "对手动态")
+    mirror = db.scalar(select(m.RecordFollowup).where(
+        m.RecordFollowup.target_kind == "competitor-project", m.RecordFollowup.target_key == records.record_key(str(project.id)),
+        m.RecordFollowup.legacy_key == f"competitor-{update.id}",
+    ).with_for_update())
+    if mirror is not None:
+        _mark(db, p, mirror, "对手动态", ip)
+    _mark(db, p, update, f"{project.school_name} · {project.competitor_name} · 动态", ip)
+
+
+def _delete_technical_order(db, p, ident, ip):
+    records.menu(p, "technical_orders")
+    if not (p.is_admin or p.has_delete_grant):
+        raise forbidden("无权删除工单")
+    approval = m.SyncWecomApproval
+    row = _row(db, approval, (approval.sp_no == ident) & (approval.sp_name == technical_order_source.TEMPLATE_NAME)
+               & approval.status.in_(technical_order_source.ACTIVE_STATUSES), "项目工单")
+    if not technical_orders.can_view_team(p) and technical_orders.order_owner(row) != p.user.wecom_userid:
+        raise not_found("项目工单")
+    _mark(db, p, row, row.sp_no, ip)
+
+
 def _delete_other(db, p, kind, ident, ip):
     if kind == "receipt":
         records.menu(p, "receivables")
@@ -376,6 +425,10 @@ def delete(db, p, kind, reference, ip=None):
         _delete_opportunity(db, p, ident, ip)
     elif kind == "contract-payment":
         _delete_payment(db, p, ident, ip)
+    elif kind in {"competitor-project", "competitor-update", "competitor-discussion"}:
+        _delete_competitor(db, p, kind, ident, ip)
+    elif kind == "technical-order":
+        _delete_technical_order(db, p, ident, ip)
     elif kind == "operation-task":
         operations_policy.archive(db, p, records.number(ident), "人工确认删除任务")
     else:

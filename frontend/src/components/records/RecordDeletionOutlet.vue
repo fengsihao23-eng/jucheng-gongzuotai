@@ -26,7 +26,7 @@ import { deletionMenu, deletionRequest, closeDeleteMenu, deleteRecord, submitDel
 const open = ref(false)
 const menuButton = ref(null)
 const route = useRoute()
-watch(() => route.path, () => { deletionMenu.value = null })
+watch(() => route.fullPath, () => { deletionMenu.value = null })
 watch(deletionMenu, async menu => { if (menu) { await nextTick(); menuButton.value?.focus() } })
 watch(deletionRequest, request => { if (request) open.value = true })
 function perform(password) { return submitDeletion(deletionRequest.value, password) }

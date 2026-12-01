@@ -24,7 +24,7 @@
             <div class="financial-period"><el-date-picker v-model="period" type="month" value-format="YYYY-MM" :clearable="false" aria-label="项目开票回款月份" @change="load()" /><span class="jc-small jc-muted">{{ project.financials.note }}</span></div>
             <div class="jc-grid c2"><Kpi :label="period===currentMonth?'当月开票':`${period} 开票`" :value="money(project.financials.invoiced)" unit="元" /><Kpi :label="period===currentMonth?'当月到账':`${period} 到账`" :value="money(project.financials.received)" unit="元" /></div>
             <h3 class="mt-16">开票清单</h3><el-table :data="project.financials.invoices" empty-text="此月份没有已确认的开票记录"><el-table-column prop="invoice_no" label="发票号码" min-width="150" /><el-table-column prop="issued_on" label="开票日期" width="115" /><el-table-column prop="contract_no" label="合同编号" min-width="145" /><el-table-column prop="customer" label="客户" min-width="160" /><el-table-column label="有效开票金额（元）" min-width="150" align="right"><template #default="{row}">{{ money(row.amount) }}</template></el-table-column></el-table>
-            <h3 class="mt-16">到账清单</h3><el-table :data="project.financials.payments" empty-text="此月份没有已确认的到账记录"><el-table-column prop="payment_date" label="到账日期" width="120" /><el-table-column prop="contract_no" label="合同编号" min-width="145" /><el-table-column label="到账金额（元）" min-width="140" align="right"><template #default="{row}">{{ money(row.amount) }}</template></el-table-column></el-table>
+            <h3 class="mt-16">到账清单</h3><el-table :data="project.financials.payments" empty-text="此月份没有已确认的到账记录" @row-contextmenu="paymentMenu"><el-table-column prop="payment_date" label="到账日期" width="120" /><el-table-column prop="contract_no" label="合同编号" min-width="145" /><el-table-column label="到账金额（元）" min-width="140" align="right"><template #default="{row}">{{ money(row.amount) }}</template></el-table-column></el-table>
           </el-tab-pane>
           <el-tab-pane label="跟进记录" name="history"><article v-for="f in project.feedbacks" :key="f.id" class="feedback-record"><small class="jc-muted">{{ f.feedback_date }} · {{ f.reporter_name }}</small><p :class="f.kind==='risk'?'jc-down':''">{{ f.content }}</p></article><el-empty v-if="!project.feedbacks.length" description="尚无跟进记录" /></el-tab-pane>
         </el-tabs>
@@ -34,7 +34,7 @@
   </div>
 </template>
 <script setup>
-import { deleteRecord } from '@/composables/useRecordDeletion'
+import { deleteRecord, recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
@@ -49,6 +49,9 @@ import KeyProjectPauseButton from './market/KeyProjectPauseButton.vue'
 import KeyProjectTeam from './market/KeyProjectTeam.vue'
 import KeyTaskBoard from './market/KeyTaskBoard.vue'
 const route = useRoute(), router = useRouter(), auth = useAuth()
+const paymentMenu = rowDeletion(row => (auth.hasMenu('contracts') || auth.hasMenu('receivables')) &&
+  auth.canDelete('contracts:write', 'receivables:correct') &&
+  recordRemoval('contract-payment', row.id, `${row.contract_no} · ${row.payment_date}`, load, { title: '删除合同回款' }))
 const props = defineProps({ general: Boolean, ledger: Boolean })
 const label = computed(() => props.ledger ? '项目台账' : props.general ? '一般项目' : '重点项目')
 const backTarget = computed(() => {

@@ -197,6 +197,19 @@ def resolve(db, p, kind, ref, *, lock=False):
     if not p.workbench_enabled:
         raise forbidden()
     ident = ref["id"]
+    if kind == "competitor-project":
+        from app.services.record_removals import is_removed
+
+        menu(p, "competitor_projects")
+        row = db.get(m.MktCompetitorProject, number(ident), with_for_update=lock, populate_existing=lock)
+        if row is None or (lock and is_removed(db, row)):
+            raise not_found("对手信息")
+        values = [{"label": "学校名", "value": row.school_name},
+                  {"label": "签订合同时间", "value": row.signed_on or "—"},
+                  {"label": "到期时间", "value": row.expires_on or "—"}]
+        return Record(kind, str(row.id), "对手信息", row.competitor_name, "竞争对手", owners(row.created_by),
+                      writer=p.can("competitor_projects:feedback"), manager=p.can("competitor_projects:write"),
+                      facts=values, path="/tender-projects?view=competitors", legacy=("competitor", row.id))
     if kind in {"workbook-contracts", "workbook-collections", "workbook-opportunities", "workbook-tender"}:
         return workbook_record(db, p, kind, ref)
     if kind in {"project", "key-project", "project-profit"}:

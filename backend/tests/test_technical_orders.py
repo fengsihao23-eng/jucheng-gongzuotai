@@ -11,7 +11,7 @@ from app.integration.wecom.mock import put_approval
 from app.models import SyncWecomApproval, SysDepartment, SysUser, SysUserPermission
 from app.services import dispatch_service, technical_orders
 from app.services.technical_order_source import DETAIL_KEY
-from conftest import data
+from conftest import data, deletion_body
 
 
 def _time(day, hour, minute=0, month=10):
@@ -137,6 +137,16 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
                               headers=login(second.wecom_userid)))
     assert blocked["total"] == 0 and blocked["after_sales"] is None
     assert client.get(endpoint, headers=login("songjia")).status_code == 403
+    remove = "/api/v1/record-deletions/technical-order/TECH-TEST-waiting"
+    assert client.request("DELETE", remove, headers=login(first.wecom_userid), json=deletion_body()).status_code == 403
+    db.add(SysUserPermission(user_id=first.id, menus=["technical_orders"], buttons=["record:delete"], data_scope="self"))
+    db.commit()
+    assert client.request("DELETE", "/api/v1/record-deletions/technical-order/TECH-TEST-outside-team",
+                          headers=login(first.wecom_userid), json=deletion_body()).status_code == 404
+    assert data(client.request("DELETE", remove, headers=login(first.wecom_userid), json=deletion_body()))["deleted"]
+    _deliver(client, sources[3])
+    refreshed = data(client.get(endpoint, params={"month": "2026-10"}, headers=login("admin")))
+    assert refreshed["after_sales"]["order_count"] == 4 and refreshed["totals"]["order_count"] == 4
 
 
 def test_reconcile_refreshes_existing_work_orders_and_preserves_missing_node(db, monkeypatch):

@@ -9,13 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db, get_or_404
 from app.core.deps import Principal, require_button, require_menu
-from app.core.response import bad_request, conflict, not_found, ok, page_data
-from app.core.timeutil import today, utcnow
+from app.core.response import bad_request, conflict, forbidden, not_found, ok, page_data
+from app.core.timeutil import now, today, utcnow
 from app.models import MktCompetitorProject, MktCompetitorUpdate, SysUser
+from app.services.record_removals import is_removed
 
-router = APIRouter(prefix="/competitor-projects", tags=["竞争对手"], dependencies=[Depends(require_menu("projects"))])
-Reader = Depends(require_menu("intel"))
-Editor = Depends(require_button("intel:write"))
+router = APIRouter(prefix="/competitor-projects", tags=["竞争对手"])
+Reader = Depends(require_menu("competitor_projects"))
+Editor = Depends(require_button("competitor_projects:write"))
+Feedback = Depends(require_button("competitor_projects:feedback"))
 Name = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 
 
@@ -65,7 +67,7 @@ def _fields(row: MktCompetitorProject) -> dict:
 
 def _locked_project(db: Session, project_id: int) -> MktCompetitorProject:
     row = db.get(MktCompetitorProject, project_id, with_for_update=True)
-    if row is None:
+    if row is None or is_removed(db, row):
         raise not_found("竞争对手项目")
     return row
 
@@ -111,11 +113,13 @@ def list_competitor_projects(filters: Annotated[Filters, Query()], p: Principal 
 
 @router.post("", dependencies=[Editor])
 def create_competitor_project(body: ProjectCreate, p: Principal = Reader, db: Session = Depends(get_db)):
+    if body.initial_update and not p.can("competitor_projects:feedback"):
+        raise forbidden("无权追加对手动态")
     row = MktCompetitorProject(**body.model_dump(exclude={"initial_update"}), created_by=p.id)
     db.add(row)
     db.flush()
     if body.initial_update:
-        db.add(MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.initial_update))
+        db.add(MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.initial_update, created_at=now()))
     db.commit()
     return ok(_fields(row))
 
@@ -144,11 +148,11 @@ def edit_competitor_project(project_id: int, body: ProjectEdit, p: Principal = R
     return ok(_fields(row))
 
 
-@router.post("/{project_id}/updates", dependencies=[Editor])
+@router.post("/{project_id}/updates", dependencies=[Feedback])
 def append_competitor_update(project_id: int, body: UpdateCreate, p: Principal = Reader, db: Session = Depends(get_db)):
     row = _locked_project(db, project_id)
     row.updated_at = utcnow()
-    update = MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.content)
+    update = MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.content, created_at=now())
     db.add(update)
     db.commit()
     return ok({"id": update.id, "content": update.content, "author": p.user.name, "created_at": update.created_at})

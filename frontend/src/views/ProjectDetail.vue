@@ -134,7 +134,7 @@
           </Panel>
 
           <Panel title="合同与回款" :padding="false">
-            <el-table :data="d.money.contracts" size="small" max-height="260">
+          <el-table :data="d.money.contracts" size="small" max-height="260" @row-contextmenu="contractMenu">
               <el-table-column prop="contract_no" label="合同号" width="120" />
               <el-table-column label="金额" align="right"><template #default="{ row }"><span class="jc-num">{{ wan(row.amount) }}</span></template></el-table-column>
               <el-table-column label="已回款" align="right"><template #default="{ row }"><span class="jc-num">{{ wan(row.received) }}</span></template></el-table-column>
@@ -206,6 +206,7 @@ import FeedbackAttachmentList from '@/components/records/FeedbackAttachmentList.
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
 import RecordFeedbackButton from '@/components/records/RecordFeedbackButton.vue'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
 import { detailBackTarget, returnToList } from '@/utils/detail-navigation'
 import { BUSINESS_LINES, MILESTONE_STATUS, PROJECT_STATUS, date, datetime, percent, wan, wanNum } from '@/utils/format'
@@ -214,6 +215,8 @@ import KeyTaskBoard from './market/KeyTaskBoard.vue'
 
 const route = useRoute(), router = useRouter()
 const auth = useAuth()
+const contractMenu = rowDeletion(row => auth.hasMenu('contracts') && auth.canDelete('contracts:write') &&
+  recordRemoval('contract', row.id, row.name, load, { title: '删除合同' }))
 const code = route.params.code
 const d = ref(null)
 const backTarget = computed(() => detailBackTarget(route.query.back, '/projects',

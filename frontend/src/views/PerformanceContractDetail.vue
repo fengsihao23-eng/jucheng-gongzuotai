@@ -93,7 +93,7 @@
       <Panel v-if="!isCollections" title="已登记回款记录" class="mt-16" :padding="false">
         <el-alert v-if="detail.related.payment_difference != null && Number(detail.related.payment_difference) !== 0"
                   :title="`当前已回款 ${money(contract.received)}；登记记录合计 ${money(detail.related.registered_received)}，两者存在差异。`" type="info" :closable="false" />
-        <el-table :data="detail.related.payments" empty-text="暂无已登记回款记录">
+        <el-table :data="detail.related.payments" empty-text="暂无已登记回款记录" @row-contextmenu="paymentMenu">
           <el-table-column prop="payment_date" label="到账日期" min-width="130" />
           <el-table-column label="金额" min-width="155" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
           <el-table-column prop="source_name" label="登记来源" min-width="130" />
@@ -112,11 +112,16 @@ import {useRoute,useRouter} from 'vue-router'
 import api from '@/api/client'
 import CollectionFollowups from '@/components/CollectionFollowups.vue'
 import RecordFeedbackButton from '@/components/records/RecordFeedbackButton.vue'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { useAuth } from '@/store/auth'
 import {detailBackTarget,returnToList} from '@/utils/detail-navigation'
 import {datetime,money,percent} from '@/utils/format'
 
 const route=useRoute(),router=useRouter(),detail=ref(null),loading=ref(false),error=ref('')
 const contract=computed(()=>detail.value?.contract)
+const auth = useAuth()
+const paymentMenu = rowDeletion(row => auth.canDelete('contracts:write', 'receivables:correct') &&
+  recordRemoval('contract-payment', row.id, `${contract.value.contract_no} · ${row.payment_date}`, load, { title: '删除合同回款' }))
 const isCollections=computed(()=>route.meta.workbookView==='collections')
 const sectionTitle=computed(()=>isCollections.value?'回款情况':'经营业绩')
 const listPath=computed(()=>isCollections.value?'/collections':'/contracts')

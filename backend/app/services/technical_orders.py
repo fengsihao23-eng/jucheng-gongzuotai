@@ -39,6 +39,16 @@ def _timing(at: datetime | None, due: datetime, as_of: datetime) -> str:
     return "overdue" if as_of > due else "pending"
 
 
+def order_owner(row: SyncWecomApproval) -> str:
+    payload = row.detail or {}
+    owner = (payload.get("fields") or {}).get("工单负责人") or ""
+    return (payload.get(DETAIL_KEY) or {}).get("owner_id") or owner.partition(",")[0].strip()
+
+
+def can_view_team(p: Principal) -> bool:
+    return p.is_admin or p.can("technical_orders:team")
+
+
 def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dict:
     payload = row.detail or {}
     detail = payload.get(DETAIL_KEY) or {}
@@ -50,7 +60,7 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
     responded = min((at for at in (accepted, transferred) if at), default=None)
     response_due = response_deadline(submitted)
     completion_due = accepted + COMPLETION_LIMIT if accepted else None
-    owner = detail.get("owner_id") or (fields.get("工单负责人") or "").partition(",")[0].strip()
+    owner = order_owner(row)
     if completed:
         stage = "completed"
     elif detail.get("has_handling") and detail.get("has_closing") and row.status == 1:
@@ -113,7 +123,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         end = datetime.combine(last + timedelta(days=1), time.min, TZ)
     except (ValueError, OverflowError):
         raise bad_request("请选择有效的统计月份") from None
-    team_view = principal.is_admin or principal.can("technical_orders:team")
+    team_view = can_view_team(principal)
     scope = scope if team_view else "mine"
     approval = SyncWecomApproval
     completed_at = approval.detail[DETAIL_KEY]["completed_at"].as_integer()

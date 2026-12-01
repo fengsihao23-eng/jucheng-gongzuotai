@@ -75,7 +75,7 @@ const sections = computed(() => {
       const ownsControls = siblings[0] === item
       const config = ownsControls ? catalog.value.get(item.key) : null
       const linked = siblings.filter(peer => peer !== item).map(peer => quoted(peer.label))
-      let hint = ''
+      let hint = item.hint || ''
       if (item.key === 'admin') hint = '由「系统管理授权」角色开通。'
       else if (item.account) hint = '账号启用工作台后可使用。'
       else if (item.recordScope) hint = '按业务记录权限及参与人范围开放。'

@@ -1,7 +1,7 @@
 <template>
   <div>
     <OutreachGoals v-if="mode === 'outreach' && can('tasks')" :project="project" @saved="emit('saved')" @open-task="t => emit('open-task',t)" />
-    <IncomeOverview v-if="mode === 'income'" :project="project" @open-school="id => selectedId=id" />
+    <IncomeOverview v-if="mode === 'income'" :project="project" @open-school="id => selectedId=id" @saved="emit('saved')" />
     <div class="jc-grid c3">
       <Kpi label="项目学校" :value="project.schools.length" unit="所" :hint="can('outreach') ? `高意向 ${project.schools.filter(s => s.potential === 'high' && !['lost', 'operating', 'won'].includes(s.stage)).length} 所` : ''" />
       <Kpi v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')" label="已登记投入" :value="money(project.financials.total_investment)" unit="元" :hint="`建设清单 + 人工 + 其他 · ${project.financials.unpriced_count || 0} 条未标价`" />

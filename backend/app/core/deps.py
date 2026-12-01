@@ -97,7 +97,7 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
         scope = individual.data_scope
         sections = individual.sections
     if "ADMIN-01" in codes:
-        menus.update(("operation_records", "technical_orders"))
+        menus.update(("operation_records", "technical_orders", "competitor_projects"))
     if SYSTEM_MANAGEMENT_ROLE in codes:
         menus.add("admin")
     else:

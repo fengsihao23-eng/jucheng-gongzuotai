@@ -11,7 +11,7 @@ from app.core.audit import log_op
 from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found
 from app.core.timeutil import now
-from app.models import (BizProject, BizProjectFeedback, ContractWorkbook, KeyProjectTaskUpdate,
+from app.models import (BizProject, BizProjectFeedback, ContractWorkbook, KeyProjectTaskUpdate, MktCompetitorProject, MktCompetitorUpdate,
                         RecordFollowup as Entry, RptReport, SysNotify, SysUser, WorkbookProjectFeedback)
 from app.services import feedback_attachments, notify_service, operations_scope, record_followup_targets as targets, workbook_project_feedback as workbook_feedback
 
@@ -58,7 +58,12 @@ def _entries(record):
 
 
 def _can_request(p, record):
-    return p.is_admin or "ZB-01" in p.role_codes or p.can("record:manage") or record.manager or p.id in record.owner_ids
+    return _can_discuss(record) and (
+        p.is_admin or "ZB-01" in p.role_codes or p.can("record:manage") or record.manager or p.id in record.owner_ids)
+
+
+def _can_discuss(record):
+    return record.kind != "competitor-project" or record.writer
 
 
 def _assigned(db, p, record):
@@ -66,6 +71,8 @@ def _assigned(db, p, record):
 
 
 def _can_feedback(db, p, record):
+    if record.kind == "competitor-project":
+        return record.writer
     return record.writer or _can_request(p, record) or _assigned(db, p, record)
 
 
@@ -78,19 +85,24 @@ def _legacy_rows(db, record):
     if record.legacy is None:
         return []
     kind, ident = record.legacy
-    if kind == "workbook":
+    if kind == "competitor":
+        model = MktCompetitorUpdate
+        q = select(model, SysUser.name).outerjoin(SysUser, SysUser.id == model.author_id).where(model.project_id == ident)
+        fields = lambda row: ("doing", "", "", None)
+    elif kind == "workbook":
+        model = WorkbookProjectFeedback
         q = select(WorkbookProjectFeedback, SysUser.name).outerjoin(SysUser, SysUser.id == WorkbookProjectFeedback.author_id)
         q = q.where(WorkbookProjectFeedback.workbook_id == record.workbook,
                     WorkbookProjectFeedback.sheet_id == record.sheet, WorkbookProjectFeedback.row_key == ident)
         fields = lambda row: (row.status, row.problems, row.next_step, row.next_due_on)
     else:
+        model = BizProjectFeedback
         q = select(BizProjectFeedback, SysUser.name).outerjoin(SysUser, SysUser.id == BizProjectFeedback.reporter_id)
         if kind == "key-task":
             q = q.join(KeyProjectTaskUpdate, KeyProjectTaskUpdate.feedback_id == BizProjectFeedback.id).where(KeyProjectTaskUpdate.milestone_id == ident)
         else:
             q = q.where(BizProjectFeedback.project_id == ident)
         fields = lambda row: ("blocked" if row.risk_level >= 2 else "doing", "", "", None)
-    model = WorkbookProjectFeedback if kind == "workbook" else BizProjectFeedback
     mirrored = {key for key in db.scalars(_entries(record).with_only_columns(Entry.legacy_key).where(Entry.legacy_key.is_not(None)))}
     rows = [(row, name) for row, name in db.execute(q.order_by(model.id.desc()).limit(100)) if f"{kind}-{row.id}" not in mirrored]
     attachments = feedback_attachments.by_record(db, model, (row.id for row, _ in rows))
@@ -112,6 +124,7 @@ def _latest_progress(db, record, legacy):
 
 def _out(row, author=None, recipient=None, replied=False, viewer=None):
     return {"id": row.id, "key": f"entry-{row.id}", "author": author, "recipient": recipient,
+            "legacy_key": row.legacy_key,
             "action": row.action, "content": row.content, "status": row.status, "problems": row.problems,
             "next_step": row.next_step, "next_due_on": row.next_due_on, "created_at": row.created_at,
             "reply_to_id": row.reply_to_id, "replied": replied,
@@ -119,10 +132,12 @@ def _out(row, author=None, recipient=None, replied=False, viewer=None):
 
 
 def view(db, p, record, *, before=None):
-    author, recipient, reply = aliased(SysUser), aliased(SysUser), aliased(Entry)
-    query = (_entries(record).with_only_columns(Entry, author.name, recipient.name, reply.id)
+    author, recipient = aliased(SysUser), aliased(SysUser)
+    # 移除回复的展示记录后，原要求仍保留已回复状态。
+    reply = Entry.__table__.alias("reply")
+    query = (_entries(record).with_only_columns(Entry, author.name, recipient.name, reply.c.id)
              .join(author, author.id == Entry.author_id).outerjoin(recipient, recipient.id == Entry.recipient_id)
-             .outerjoin(reply, reply.reply_to_id == Entry.id))
+             .outerjoin(reply, reply.c.reply_to_id == Entry.id))
     if before:
         query = query.where(Entry.id < before)
     rows = db.execute(query.order_by(Entry.id.desc()).limit(101)).all()
@@ -137,14 +152,14 @@ def view(db, p, record, *, before=None):
     if latest and latest.get("id"):
         latest["attachments"] = attachments[latest["id"]]
     outstanding = db.scalar(_entries(record).with_only_columns(func.count(Entry.id))
-        .outerjoin(reply, reply.reply_to_id == Entry.id)
-        .where(Entry.action == "request", reply.id.is_(None)))
-    reply_rows = db.execute(query.where(Entry.action == "request", Entry.recipient_id == p.id, reply.id.is_(None))
+        .outerjoin(reply, reply.c.reply_to_id == Entry.id)
+        .where(Entry.action == "request", reply.c.id.is_(None)))
+    reply_rows = db.execute(query.where(Entry.action == "request", Entry.recipient_id == p.id, reply.c.id.is_(None))
                             .order_by(Entry.id.desc()).limit(10)).all() if not before else []
     waiting = [_out(row, a, r, False, p.id) for row, a, r, _ in reply_rows]
     owner_names = list(db.scalars(select(SysUser.name).where(SysUser.id.in_(record.owner_ids)))) if record.owner_ids else []
     facts = list(record.facts)
-    if owner_names and not any(f["label"] in {"负责人", "责任人"} for f in facts):
+    if record.kind != "competitor-project" and owner_names and not any(f["label"] in {"负责人", "责任人"} for f in facts):
         facts.insert(0, {"label": "负责人", "value": "、".join(owner_names)})
     can_feedback = _can_feedback(db, p, record)
     archive = workbook_feedback.archive_state(_archive_feedback(db, record), can_feedback) if record.archive_key else {}
@@ -155,7 +170,9 @@ def view(db, p, record, *, before=None):
             "my_requests": waiting, "latest": latest, "progress_revision": revision,
             "before": rows[99][0].id if len(rows) > 100 else None,
             "can_request": _can_request(p, record), "can_feedback": can_feedback and not archive.get("archive"),
-            "default_note_recipients": [{"id": user.id, "name": user.name} for user in _note_recipients(db, p, record)],
+            "can_discuss": _can_discuss(record),
+            "default_note_recipients": ([{"id": user.id, "name": user.name} for user in _note_recipients(db, p, record)]
+                                        if _can_discuss(record) else []),
             "discussion_wecom": _wecom_enabled(db, record),
             **archive}
 
@@ -169,7 +186,7 @@ def _recipient(db, actor, record, user_id):
         return None
     try:
         target = targets.resolve(db, principal, record.kind, record.reference)
-        return user if target.key == record.key else None
+        return user if target.key == record.key and _can_discuss(target) else None
     except BizError:
         return None
 
@@ -209,6 +226,8 @@ def _can_receive(db, p, record):
 
 
 def recipients(db, p, record, keyword, *, selected_id=None):
+    if not _can_discuss(record):
+        raise forbidden("无权在这条记录上发送讨论")
     query = select(SysUser.id).where(SysUser.id != p.id, SysUser.status == 1, SysUser.is_deleted.is_(False), SysUser.workbench_enabled.is_(True))
     team = _team_user_ids(record)
     if team is not None:
@@ -284,7 +303,7 @@ def eligible_notice(db, p, notice):
         return p.id in _progress_requestors(db, record, entry.author_id)
     if entry.action == "note" and entry.recipient_id is None:
         return p.id in _default_owner_ids(record)
-    if entry.action == "request" and db.scalar(select(Entry.id).where(Entry.reply_to_id == entry.id)):
+    if entry.action == "request" and _has_reply(db, entry.id):
         return False
     return entry.recipient_id == p.id
 
@@ -293,6 +312,13 @@ def _mirror_progress(db, p, record, body, *, notice_ids=None):
     if record.legacy is None:
         return
     kind, ident = record.legacy
+    if kind == "competitor":
+        project = db.get(MktCompetitorProject, ident)
+        project.updated_at = now()
+        update = MktCompetitorUpdate(project_id=ident, author_id=p.id, content=body.content, created_at=now())
+        db.add(update)
+        db.flush()
+        return f"{kind}-{update.id}"
     if kind == "workbook":
         feedback = WorkbookProjectFeedback(workbook_id=record.workbook, sheet_id=record.sheet, row_key=ident,
             author_id=p.id, created_at=now(), status=body.status, content=body.content, problems=body.problems,
@@ -307,6 +333,11 @@ def _mirror_progress(db, p, record, body, *, notice_ids=None):
                                          "problems": body.problems, "next_step": body.next_step, "next_due_on": body.next_due_on}, p.id,
                                 notice_ids=notice_ids)
         return f"{kind}-{feedback.id}"
+
+
+def _has_reply(db, entry_id):
+    return db.scalar(select(Entry.id).where(Entry.reply_to_id == entry_id)
+                     .execution_options(include_removed_records=True)) is not None
 
 
 def _lock(db, value):
@@ -339,11 +370,14 @@ def write(db, p, record, body, *, notice_ids=None, uploads=None):
     if record.workbook:
         _lock_workbook(db, record)
     record = targets.resolve(db, p, record.kind, record.reference, lock=True)
-    duplicate = db.scalar(select(Entry).where(Entry.author_id == p.id, Entry.client_id == client_id))
+    duplicate = db.scalar(select(Entry).where(Entry.author_id == p.id, Entry.client_id == client_id)
+                          .execution_options(include_removed_records=True))
     if duplicate is not None:
         if duplicate.target_kind != record.kind or duplicate.target_key != record.key:
             raise conflict("这次提交已用于另一条记录")
         return view(db, p, record)
+    if body.action != "progress" and not _can_discuss(record):
+        raise forbidden("无权在这条记录上发送讨论")
     if body.action == "request" and not _can_request(p, record):
         raise forbidden("无权在这条记录上提出要求")
     if body.action == "progress":
@@ -362,7 +396,7 @@ def write(db, p, record, body, *, notice_ids=None, uploads=None):
         parent = db.scalar(_entries(record).where(Entry.id == body.reply_to_id, Entry.action == "request"))
         if parent is None or parent.recipient_id != p.id:
             raise forbidden("仅指定回复人可以回复这条要求")
-        if db.scalar(select(Entry.id).where(Entry.reply_to_id == parent.id)):
+        if _has_reply(db, parent.id):
             raise conflict("这条要求已回复，可以继续留言")
         recipient = _recipient(db, p, record, parent.author_id)
     row = Entry(target_kind=record.kind, target_key=record.key, reference=record.reference, author_id=p.id,

@@ -9,15 +9,24 @@
       </button>
     </div>
     <p class="jc-small jc-muted">{{ data?.connection_state }} · 最近登记收款日 {{ data?.last_income_date || '暂无' }}。{{ data?.note }}</p>
-    <el-table :data="data?.items || []" max-height="360" empty-text="该期间暂无已登记收入"><el-table-column prop="income_date" label="实际收款日期" width="125" /><el-table-column label="学校" min-width="180"><template #default="{row}"><el-button v-if="row.school_id" link @click="emit('open-school',row.school_id)">{{ row.school }}</el-button><span v-else>{{ row.school }}</span></template></el-table-column><el-table-column prop="region" label="区域" width="95" /><el-table-column label="金额（元）" width="140"><template #default="{row}">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="source" label="来源" min-width="160" /><el-table-column prop="note" label="备注" min-width="200" show-overflow-tooltip /></el-table>
+    <el-table :data="data?.items || []" max-height="360" empty-text="该期间暂无已登记收入" @row-contextmenu="incomeMenu"><el-table-column prop="income_date" label="实际收款日期" width="125" /><el-table-column label="学校" min-width="180"><template #default="{row}"><el-button v-if="row.school_id" link @click="emit('open-school',row.school_id)">{{ row.school }}</el-button><span v-else>{{ row.school }}</span></template></el-table-column><el-table-column prop="region" label="区域" width="95" /><el-table-column label="金额（元）" width="140"><template #default="{row}">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="source" label="来源" min-width="160" /><el-table-column prop="note" label="备注" min-width="200" show-overflow-tooltip /></el-table>
     <details class="interface-note"><summary>每日数据接入状态</summary><p>每日营收接入接口已预留，目前没有绑定外部系统。现有数据来自已登记记录和已确认导入。</p><p v-if="project.can_manage" class="jc-small jc-muted">接入需要已授权账号。每批数据先预览核对，再确认；相同来源批次不会重复累计，冲突不会覆盖旧账。</p><ul v-if="data?.batches?.length"><li v-for="b in data.batches" :key="b.source+b.batch">{{ b.source }} · {{ b.batch }} · {{ datetime(b.at) }}</li></ul></details>
   </section>
 </template>
 <script setup>
 import { computed,ref,watch } from 'vue'
 import api from '@/api/client'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { useAuth } from '@/store/auth'
 import { money,datetime } from '@/utils/format'
-const props=defineProps({project:Object}),emit=defineEmits(['open-school'])
+const props=defineProps({project:Object}),emit=defineEmits(['open-school', 'saved'])
+const auth = useAuth()
+const incomeMenu = rowDeletion(row => (props.project.can_manage || auth.hasDeleteGrant) &&
+  recordRemoval(row.school_id == null ? 'operation-project-income' : 'operation-income', row.id,
+    `${row.school} · ${row.income_date}`, async () => {
+      emit('saved')
+      await load()
+    }, { title: row.school_id == null ? '删除项目收入' : '删除学校收入' }))
 const year=ref(Number(props.project.today.slice(0,4))),region=ref(''),period=ref('all'),data=ref(null),loading=ref(false)
 const labels={month:'本月营收',week:'本周营收',today:'今日营收'},REGIONS=['市直','江城','阳春','阳东','阳西','海陵湾','其他','待定']
 const periodVisible = key => props.project.name.trim() !== '一键报警' || !['week', 'today'].includes(key)

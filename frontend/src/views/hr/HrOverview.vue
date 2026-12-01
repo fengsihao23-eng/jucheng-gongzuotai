@@ -31,7 +31,8 @@
     </div>
     <Panel title="近期到期" sub="合同到期 / 试用期届满" :padding="false">
       <template #extra><el-button link type="primary" @click="$emit('go', 'alerts')">全部预警</el-button></template>
-      <el-table :data="data.alerts || []" size="small" :row-class-name="({ row }) => (row.days_left <= 7 ? 'is-alert' : '')">
+      <el-table :data="data.alerts || []" size="small" :row-class-name="({ row }) => (row.days_left <= 7 ? 'is-alert' : '')"
+                @row-contextmenu="alertMenu">
         <el-table-column prop="name" label="姓名" width="100" />
         <el-table-column prop="dept_name" label="部门" width="120" />
         <el-table-column label="类型" width="120"><template #default="{ row }"><StatusPill :text="row.alert_type_name" :tone="row.alert_type === 'contract' ? 'brand' : 'warn'" /></template></el-table-column>
@@ -46,11 +47,16 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import api from '@/api/client'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { useAuth } from '@/store/auth'
 import { PALETTE, baseGrid } from '@/utils/chart'
 
 defineEmits(['go'])
 const loading = ref(false)
 const data = ref({})
+const auth = useAuth()
+const alertMenu = rowDeletion(row => auth.canDelete('hr:write') &&
+  recordRemoval('hr-alert', row.id, row.name, load, { title: '删除人事预警' }))
 const k = computed(() => data.value.kpi || {})
 const st = computed(() => data.value.structure || {})
 
@@ -77,10 +83,11 @@ const trendOpt = computed(() => {
     ],
   }
 })
-onMounted(async () => {
+async function load() {
   loading.value = true
   try { data.value = await api.get('/hr/overview') } finally { loading.value = false }
-})
+}
+onMounted(load)
 </script>
 
 <style scoped>

@@ -10,7 +10,7 @@
       </el-select>
       <el-button type="primary" :disabled="!selected.length" :loading="saving" @click="add">加入团队</el-button>
     </div>
-    <el-table :data="project.team" row-key="id" empty-text="暂无项目团队成员">
+    <el-table :data="project.team" row-key="id" empty-text="暂无项目团队成员" @row-contextmenu="memberMenu">
       <el-table-column label="成员" min-width="110">
         <template #default="{ row }">
           {{ row.name }}
@@ -33,7 +33,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
-import { deleteRecord } from '@/composables/useRecordDeletion'
+import { deleteRecord, rowDeletion } from '@/composables/useRecordDeletion'
 
 const props = defineProps({ project: { type: Object, required: true } })
 const emit = defineEmits(['saved'])
@@ -70,11 +70,13 @@ async function add() {
   finally { saving.value = false }
 }
 
-function remove(member) {
-  deleteRecord({ endpoint: `${endpoint.value}/${member.id}`, query: { scope: scope.value }, title: '移除团队成员', name: member.name,
+const memberRemoval = member => props.project.can_manage && !member.is_owner && {
+    endpoint: `${endpoint.value}/${member.id}`, query: { scope: scope.value }, title: '移除团队成员', name: member.name,
     description: `将「${member.name}」移出项目团队后，该成员的团队访问权限和消息订阅会取消。`,
-    confirmLabel: '确认移除', onDeleted: refresh })
+    menuLabel: '移除成员', confirmLabel: '确认移除', onDeleted: refresh,
 }
+const memberMenu = rowDeletion(memberRemoval)
+const remove = member => deleteRecord(memberRemoval(member))
 </script>
 
 <style scoped>

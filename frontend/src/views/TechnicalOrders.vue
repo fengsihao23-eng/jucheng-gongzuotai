@@ -116,10 +116,10 @@
           <el-option v-for="(status, key) in stages" :key="key" :value="key" :label="status.label" />
         </el-select>
       </div>
-      <el-table :data="detailReport?.items || []" row-key="sp_no" empty-text="该条件下暂无工单">
+      <el-table :data="detailReport?.items || []" row-key="sp_no" empty-text="该条件下暂无工单" @row-contextmenu="orderMenu">
         <el-table-column label="审批编号" width="140">
           <template #default="{ row }">
-            <button class="text-button jc-num" @click="selected = row">{{ row.sp_no }}</button>
+            <button v-record-delete="orderRemoval(row)" class="text-button jc-num" @click="selected = row">{{ row.sp_no }}</button>
           </template>
         </el-table-column>
         <el-table-column prop="subject" label="工单主题" min-width="215" show-overflow-tooltip />
@@ -144,7 +144,7 @@
                @close="selected = null">
       <template v-if="selected">
         <div class="detail-title">
-          <strong>{{ selected.subject }}</strong>
+          <strong v-record-delete="orderRemoval(selected)" :tabindex="canDeleteOrder ? 0 : undefined">{{ selected.subject }}</strong>
           <el-tag :type="stages[selected.stage].type" size="small">{{ stages[selected.stage].label }}</el-tag>
         </div>
         <dl class="approval-meta">
@@ -178,6 +178,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
 import { formatWorkOrderRate as rate, workOrderPerformance } from './technicalOrderPerformance'
 
@@ -215,6 +216,7 @@ const stage = ref('')
 const keyword = ref('')
 const auth = useAuth()
 const canViewTeam = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
+const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
 const page = ref(1)
 const pageSize = 15
 const report = ref(null)
@@ -235,6 +237,13 @@ const detailSummary = computed(() => {
 })
 let appliedKeyword = ''
 let requestNumber = 0
+
+const orderRemoval = row => canDeleteOrder.value && recordRemoval('technical-order', row.sp_no,
+  `${row.subject} · ${row.sp_no}`, async () => {
+    if (selected.value?.sp_no === row.sp_no) selected.value = null
+    await load()
+  }, { title: '删除项目工单', description: '确认从工作台移除此工单？移除后统计会更新，企业微信原审批和工作台操作记录可供核对。' })
+const orderMenu = rowDeletion(orderRemoval)
 
 async function load(background = false) {
   const request = ++requestNumber

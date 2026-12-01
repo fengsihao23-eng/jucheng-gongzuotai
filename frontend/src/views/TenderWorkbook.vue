@@ -54,7 +54,8 @@
         </el-alert>
     </div>
 
-    <div v-if="data?.active || canViewCompetitors" class="jc-grid project-modules" :class="canViewCompetitors ? 'c3' : 'c2'"
+    <div v-if="data?.active || canViewCompetitors" class="jc-grid project-modules"
+         :class="{ c3: canViewProjects && canViewCompetitors, c2: canViewProjects && !canViewCompetitors }"
          role="group" aria-label="项目分类">
         <button v-for="mod in modules" :key="mod.key" type="button" class="jc-card project-module"
           :aria-pressed="!viewingCompetitors && activeModule?.key === mod.key" :disabled="!mod.sheet"
@@ -181,10 +182,13 @@ const feedbackDialog = ref(null)
 const keyword = ref(''), progress = ref(''), year = ref(''), archiveCategory = ref(''), page = ref(1)
 const detailLoading = ref(false), detailError = ref(''), detail = ref(null)
 const competitorPanel = ref(null), competitorSummary = ref(null)
-const canViewCompetitors = computed(() => auth.hasMenu('projects') && auth.hasMenu('intel'))
-const viewingCompetitors = computed(() => canViewCompetitors.value && route.query.view === 'competitors')
+const canViewProjects = computed(() => auth.hasMenu('projects'))
+const canViewCompetitors = computed(() => auth.hasMenu('competitor_projects'))
+const viewingCompetitors = computed(() => canViewCompetitors.value && (!canViewProjects.value || route.query.view === 'competitors'))
 const canSync = computed(() => !viewingCompetitors.value && auth.profile?.is_admin === true && data.value?.source?.can_sync === true)
-const modules = computed(() => categories.map(mod => ({ ...mod, sheet: data.value?.sheets?.find(s => s.profile === mod.key) })))
+const modules = computed(() => canViewProjects.value
+  ? categories.map(mod => ({ ...mod, sheet: data.value?.sheets?.find(s => s.profile === mod.key) }))
+  : [])
 const activeModule = computed(() => modules.value.find(mod => mod.sheet?.id && mod.sheet.id === data.value?.sheet?.id))
 const isTender = computed(() => activeModule.value?.key === 'tender')
 let request = 0, detailRequest = 0, summaryRequest = 0
@@ -299,6 +303,12 @@ async function loadDetail([group, sheet, revision]) {
 }
 async function load(quiet = false) {
   const id = ++request
+  if (!canViewProjects.value) {
+    data.value = null
+    error.value = ''
+    loading.value = false
+    return
+  }
   if (!quiet) loading.value = true
   const requested = typeof route.query.sheet === 'string' && route.query.sheet !== 'all' ? route.query.sheet : ''
   try {
@@ -337,7 +347,7 @@ async function syncNow() {
   } catch { /* The API displays its error. */ }
   finally { syncing.value = false; await load() }
 }
-watch(() => route.query.sheet, () => {
+watch([() => route.query.sheet, canViewProjects], () => {
   if (route.name !== 'tender-projects') return
   keyword.value = progress.value = year.value = archiveCategory.value = ''
   page.value = 1

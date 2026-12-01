@@ -12,7 +12,7 @@
                 :tone="status ? statusTone : progressTones[latest.status]" dot />
               <span>{{ data?.record.module }}</span>
             </div>
-            <h2>{{ heading || data?.record.title || title }}</h2>
+            <h2 v-record-delete="removal" :tabindex="removal ? 0 : undefined">{{ heading || data?.record.title || title }}</h2>
             <p v-if="subtitle" class="record-subtitle">{{ subtitle }}</p>
           </div>
           <div class="record-actions">
@@ -35,7 +35,7 @@
               <template v-else-if="data?.record.context"><h3>{{ contextTitle || '业务内容' }}</h3><p class="record-text">{{ data.record.context }}</p></template>
               <el-button v-if="linked && data?.record.path" link type="primary" @click="router.push(data.record.path)">打开业务页面</el-button>
             </section>
-            <section v-if="data" class="record-section" aria-label="要求与留言">
+            <section v-if="data && data.can_discuss !== false" class="record-section" aria-label="要求与留言">
               <h3>要求与留言</h3>
               <p class="jc-small jc-muted">{{ data.discussion_wecom ? '企业微信会提醒接收人。' : '当前项目已关闭企业微信提醒。' }}留言和回复可在「过程记录」查看。</p>
               <article v-for="item in data.my_requests" :key="item.id" class="record-request">
@@ -81,6 +81,26 @@
                 {{ !data.can_feedback ? '当前账号没有归档权限。' : 'can_archive' in data ? '提交完成结果后即可选择归档类别。' : '请先核对原表中的项目标识。' }}
               </p>
               <el-form v-if="data.can_feedback" id="record-progress-form" label-position="top" @submit.prevent="sendProgress">
+                <template v-if="taskFeedback">
+                  <el-form-item label="当前进展" required>
+                    <el-input v-model="progress.content" type="textarea" :rows="3" maxlength="6000" aria-label="当前进展"
+                              placeholder="已完成什么、当前进度如何" />
+                  </el-form-item>
+                  <el-form-item label="存在问题">
+                    <el-input v-model="progress.problems" type="textarea" :rows="2" maxlength="6000" aria-label="存在问题"
+                              placeholder="没有问题可留空" />
+                  </el-form-item>
+                  <el-form-item label="下一步">
+                    <el-input v-model="progress.next_step" type="textarea" :rows="2" maxlength="6000" aria-label="下一步" />
+                  </el-form-item>
+                  <el-form-item label="跟进状态">
+                    <el-radio-group v-model="outcome" aria-label="跟进状态">
+                      <el-radio-button value="done">已完成</el-radio-button>
+                      <el-radio-button value="pending">未完成</el-radio-button>
+                    </el-radio-group>
+                  </el-form-item>
+                </template>
+                <template v-else>
                 <el-form-item label="完成情况" class="record-outcome">
                   <el-radio-group v-model="outcome" aria-label="完成情况">
                     <el-radio-button value="done">已完成</el-radio-button>
@@ -99,6 +119,7 @@
                 <el-form-item v-if="outcome === 'pending'" :label="blocked ? '未完成原因（必填）' : '未完成原因（可选）'" :required="blocked">
                   <el-input v-model="progress.problems" type="textarea" :rows="2" maxlength="6000" aria-label="未完成原因" />
                 </el-form-item>
+                </template>
               </el-form>
               <template v-else-if="latest">
                 <p class="record-text">{{ latest.content }}</p>
@@ -136,7 +157,8 @@
   <el-dialog v-model="historyOpen" title="过程记录" class="record-history-dialog" width="min(720px, calc(100vw - 24px))"
     align-center append-to-body destroy-on-close>
     <el-timeline v-if="history.length" class="record-timeline">
-      <el-timeline-item v-for="item in history" :key="item.key" :timestamp="[datetime(item.created_at), item.author].filter(Boolean).join(' · ')" placement="top">
+      <el-timeline-item v-for="item in history" :key="item.key" v-record-delete="historyRemoval?.(item)"
+        :timestamp="[datetime(item.created_at), item.author].filter(Boolean).join(' · ')" placement="top">
         <strong>{{ item.title || actionLabels[item.action] || item.action }}</strong>
         <span v-if="item.recipient" class="jc-small jc-muted"> · 给 {{ item.recipient }}</span>
         <StatusPill v-if="item.action === 'request'" :text="item.replied ? '已回复' : '待回复'" :tone="item.replied ? 'up' : 'warn'" />
@@ -169,7 +191,8 @@ import FeedbackAttachmentPicker from './FeedbackAttachmentPicker.vue'
 const props = defineProps({ modelValue: Boolean, title: String, dialogTitle: String, heading: String, subtitle: String,
   status: String, statusTone: { type: String, default: 'brand' }, facts: Array, historyEntries: Array,
   target: Object, initial: Object, linked: Boolean, progressHint: String, feedbackTitle: String, contextTitle: String,
-  closeLocked: Boolean, fullWidthContent: Boolean, archiveOnOpen: Boolean })
+  closeLocked: Boolean, fullWidthContent: Boolean, archiveOnOpen: Boolean, taskFeedback: Boolean,
+  removal: Object, historyRemoval: Function })
 const emit = defineEmits(['update:modelValue', 'close', 'closed', 'saved'])
 const visible = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const router = useRouter()
@@ -179,7 +202,7 @@ const params = computed(() => ({ sheet: recordTarget.value?.sheet || undefined, 
 const identity = computed(() => [endpoint.value, params.value.sheet, params.value.revision].join('|'))
 const data = ref(null), error = ref(''), saving = ref(''), historyOpen = ref(false), moreLoading = ref(false)
 const attachments = ref([])
-const locked = computed(() => props.closeLocked || (saving.value === 'progress' && !!attachments.value.length))
+const locked = computed(() => props.closeLocked || (saving.value === 'progress' && (props.taskFeedback || !!attachments.value.length)))
 const previous = ref([]), previousBefore = ref(null), finding = ref(false), people = ref([]), replyTo = ref(null)
 const discussion = reactive({ kind: 'note', recipient: null, content: '' })
 const progress = reactive({ content: '', problems: '', next_step: '', next_due_on: '' })
@@ -336,8 +359,10 @@ async function sendDiscussion() {
 async function sendProgress() {
   if (!progressValid.value) return
   const completed = outcome.value === 'done'
-  const body = { action: 'progress', content: progress.content, status: completed ? 'done' : blocked.value ? 'blocked' : 'doing',
-    problems: completed ? '' : progress.problems, next_step: progress.next_step, next_due_on: completed ? null : progress.next_due_on || null,
+  const hasBlock = props.taskFeedback ? Boolean(progress.problems.trim()) : blocked.value
+  const body = { action: 'progress', content: progress.content, status: completed ? 'done' : hasBlock ? 'blocked' : 'doing',
+    problems: completed && !props.taskFeedback ? '' : progress.problems, next_step: progress.next_step,
+    next_due_on: completed ? null : progress.next_due_on || null,
     expected_progress: draftRevision ?? data.value.progress_revision }
   if (await save('progress', body, '进展已提交')) {
     Object.assign(progress, { content: '', problems: '', next_step: '', next_due_on: '' })
@@ -353,7 +378,13 @@ function updateArchivedRecord(result) {
   emit('saved', result)
 }
 
-defineExpose({ reload: load })
+async function reloadHistory() {
+  previous.value = []
+  previousBefore.value = null
+  await load()
+}
+
+defineExpose({ reload: load, reloadHistory })
 </script>
 
 <style scoped>

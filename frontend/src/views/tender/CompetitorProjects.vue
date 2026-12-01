@@ -3,6 +3,12 @@
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="mb-16">
       <el-button link type="primary" @click="load()">重试</el-button>
     </el-alert>
+    <div v-if="data" class="jc-grid c4 summary-cards mb-16" aria-label="对手信息统计">
+      <Kpi label="对手项目" :value="data.stats.records" unit="条" />
+      <Kpi label="涉及学校" :value="data.stats.schools" unit="所" />
+      <Kpi label="竞争对手" :value="data.stats.competitors" unit="家" />
+      <Kpi label="30 天内到期" :value="data.stats.expiring" unit="条" />
+    </div>
     <Panel title="竞争对手" :sub="data ? `共 ${data.total} 条记录` : ''" :padding="false" :loading="loading">
       <template #extra>
         <el-button v-if="canEdit" type="primary" @click="openEditor()">添加对手</el-button>
@@ -19,7 +25,7 @@
                         :aria-label="['到期起始日', '到期截止日']" popper-class="competitor-range" unlink-panels
                         @change="applyFilters" />
       </div>
-      <el-table :data="data?.items || []" row-key="id" @sort-change="sortRows"
+      <el-table :data="data?.items || []" row-key="id" @sort-change="sortRows" @row-contextmenu="competitorMenu"
                 :empty-text="data?.total || keyword || signedRange || expiresRange ? '没有符合条件的对手记录' : '暂无对手记录'">
         <el-table-column label="序号" width="66" align="center">
           <template #default="{ $index }">{{ ((data?.page || 1) - 1) * pageSize + $index + 1 }}</template>
@@ -27,8 +33,8 @@
         <el-table-column prop="school_name" label="学校名" min-width="174" sortable="custom" show-overflow-tooltip />
         <el-table-column prop="competitor_name" label="对手名" min-width="168" sortable="custom">
           <template #default="{ row }">
-            <button type="button" class="text-link" :aria-label="`查看对手 ${row.competitor_name} · ${row.school_name}`"
-                    @click="openDetail(row.id)">{{ row.competitor_name }}</button>
+            <button v-record-delete="competitorRemoval(row)" type="button" class="text-link" :aria-label="`查看对手 ${row.competitor_name} · ${row.school_name}`"
+                    @click="openDetail(row)">{{ row.competitor_name }}</button>
           </template>
         </el-table-column>
         <el-table-column label="签订合同时间" width="132">
@@ -42,8 +48,8 @@
             <p v-if="row.latest_update" class="latest-update">{{ row.latest_update }}</p>
             <span v-else class="jc-muted">暂无动态</span>
             <div class="update-actions">
-              <el-button v-if="row.latest_update" link type="primary" @click="openDetail(row.id)">查看动态</el-button>
-              <el-button v-if="canEdit" link type="primary" @click="openDetail(row.id)">追加动态</el-button>
+              <el-button v-if="canFeedback" link type="primary" @click="openDetail(row)">追加动态</el-button>
+              <el-button v-else-if="row.latest_update" link type="primary" @click="openDetail(row)">查看动态</el-button>
             </div>
           </template>
         </el-table-column>
@@ -54,36 +60,14 @@
       </div>
     </Panel>
 
-    <el-dialog v-model="detailOpen" title="对手信息" width="min(620px, calc(100vw - 24px))" destroy-on-close
-               :close-on-click-modal="false" :close-on-press-escape="!appending" :show-close="!appending">
-      <el-skeleton v-if="detailLoading && !detail" :rows="5" animated />
-      <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
-      <template v-if="detail">
-        <div class="jc-row between detail-title">
-          <h3>{{ detail.competitor_name }}</h3>
-          <el-button v-if="canEdit" link type="primary" @click="openEditor(detail)">编辑基本信息</el-button>
-        </div>
-        <dl class="contract-fields">
-          <dt>学校名</dt><dd>{{ detail.school_name }}</dd>
-          <dt>签订合同时间</dt><dd>{{ detail.signed_on || '—' }}</dd>
-          <dt>到期时间</dt><dd>{{ detail.expires_on || '—' }}</dd>
-        </dl>
-        <form v-if="canEdit" class="update-form" @submit.prevent="appendUpdate">
-          <label for="competitor-update">追加动态</label>
-          <el-input id="competitor-update" v-model="updateText" type="textarea" :rows="3"
-                    maxlength="6000" placeholder="填写最新的跟进情况" :disabled="appending" />
-          <el-button native-type="submit" type="primary" :disabled="!updateText.trim()" :loading="appending">保存动态</el-button>
-        </form>
-        <h4 class="history-title">动态记录</h4>
-        <ol v-if="detail.updates.length" class="history">
-          <li v-for="entry in detail.updates" :key="entry.id">
-            <div class="jc-small jc-muted"><b>{{ entry.author }}</b> · {{ datetime(entry.created_at) }}</div>
-            <p>{{ entry.content }}</p>
-          </li>
-        </ol>
-        <p v-else class="jc-muted">暂无动态</p>
+    <RecordDetailDialog v-model="detailOpen" ref="recordDialog" dialog-title="对手信息" feedback-title="动态反馈"
+                        task-feedback :target="detail && { kind: 'competitor-project', id: detail.id }"
+                        :heading="detail?.competitor_name" :removal="detail && competitorRemoval(detail)"
+                        :history-removal="updateRemoval" @saved="load(true)" @closed="detail = null">
+      <template v-if="canEdit && detail" #actions>
+        <el-button plain @click="openEditor(detail)">编辑基本信息</el-button>
       </template>
-    </el-dialog>
+    </RecordDetailDialog>
 
     <el-dialog v-model="editorOpen" :title="editing ? '编辑对手信息' : '添加对手信息'" append-to-body destroy-on-close
                width="min(570px, calc(100vw - 24px))" :close-on-click-modal="false"
@@ -105,7 +89,7 @@
                             placeholder="选择到期日期" />
           </el-form-item>
         </div>
-        <el-form-item v-if="!editing" label="最新动态">
+        <el-form-item v-if="!editing && canFeedback" label="最新动态">
           <el-input v-model.trim="form.initial_update" type="textarea" :rows="3" maxlength="6000" aria-label="最新动态" />
         </el-form-item>
       </el-form>
@@ -121,14 +105,17 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
-import { datetime } from '@/utils/format'
 
 const endpoint = '/competitor-projects'
 const emit = defineEmits(['changed'])
 const auth = useAuth()
-const canEdit = computed(() => auth.can('intel:write'))
+const canEdit = computed(() => auth.can('competitor_projects:write'))
+const canFeedback = computed(() => auth.can('competitor_projects:feedback'))
+const canDelete = computed(() => auth.canDelete('competitor_projects:delete'))
 const data = ref(null)
 const error = ref('')
 const loading = ref(false)
@@ -150,6 +137,11 @@ async function load(quiet = false) {
       ...sort, page: page.value, page_size: pageSize,
     }, { silent: true })
     if (request === listVersion) {
+      const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+      if (page.value > lastPage) {
+        page.value = lastPage
+        return load(quiet)
+      }
       data.value = result
       error.value = ''
     }
@@ -179,44 +171,34 @@ function changePage(value) {
 
 const detailOpen = ref(false)
 const detail = ref(null)
-const detailLoading = ref(false)
-const detailError = ref('')
-const updateText = ref('')
-const appending = ref(false)
-let detailVersion = 0
+const recordDialog = ref(null)
 
-async function openDetail(id) {
-  const request = ++detailVersion
-  detailOpen.value = true
-  detailLoading.value = true
-  detailError.value = ''
-  detail.value = null
-  updateText.value = ''
-  try {
-    const result = await api.get(`${endpoint}/${id}`, {}, { silent: true })
-    if (request === detailVersion) detail.value = result
-  } catch (err) {
-    if (request === detailVersion) detailError.value = err.message
-  } finally {
-    if (request === detailVersion) detailLoading.value = false
-  }
+const competitorRemoval = row => canDelete.value ? recordRemoval(
+  'competitor-project', row.id, `${row.school_name} · ${row.competitor_name}`, async () => {
+    if (detail.value?.id === row.id) {
+      detailOpen.value = false
+    }
+    emit('changed')
+    await load()
+  }, { title: '删除对手信息' },
+) : null
+const competitorMenu = rowDeletion(competitorRemoval)
+function updateRemoval(entry) {
+  const ident = /^competitor-(\d+)$/.exec(entry.legacy_key || entry.key)?.[1]
+  const dynamic = entry.action === 'progress'
+  return canDelete.value && recordRemoval(dynamic ? 'competitor-update' : 'competitor-discussion',
+    dynamic ? ident : entry.id, entry.content.slice(0, 80), async () => {
+    await recordDialog.value?.reloadHistory()
+    await load(true)
+  }, {
+    title: dynamic ? '删除对手动态' : '删除对手留言',
+    description: entry.action === 'request' ? '确认删除这条要求及其回复？历史记录保留供追溯。' : undefined,
+  })
 }
 
-async function appendUpdate() {
-  if (appending.value || !updateText.value.trim()) return
-  const id = detail.value.id
-  appending.value = true
-  try {
-    const entry = await api.post(`${endpoint}/${id}/updates`, { content: updateText.value })
-    detail.value.updates.unshift(entry)
-    updateText.value = ''
-    ElMessage.success('动态已追加')
-    await load(true)
-  } catch {
-    // The API client displays the error and keeps the draft available.
-  } finally {
-    appending.value = false
-  }
+function openDetail(row) {
+  detail.value = { ...row }
+  detailOpen.value = true
 }
 
 const editorOpen = ref(false)
@@ -244,7 +226,10 @@ async function saveProject() {
     const { initial_update, ...fields } = form
     if (editing.value) {
       const row = await api.put(`${endpoint}/${editing.value.id}`, { ...fields, expected_revision: editing.value.revision })
-      if (detail.value?.id === row.id) Object.assign(detail.value, row)
+      if (detail.value?.id === row.id) {
+        Object.assign(detail.value, row)
+        await recordDialog.value?.reload()
+      }
     } else {
       await api.post(endpoint, { ...fields, initial_update })
     }
@@ -273,20 +258,10 @@ defineExpose({ load, loading })
 .text-link:hover { text-decoration: underline; }
 .latest-update { margin: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
 .update-actions .el-button { margin-right: 12px; margin-left: 0; }
-.detail-title h3 { margin: 0; color: var(--jc-ink); overflow-wrap: anywhere; }
-.contract-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 20px; margin: 16px 0; }
-.contract-fields dt { color: var(--jc-ink-3); }
-.contract-fields dd { margin: 0; overflow-wrap: anywhere; }
-.update-form { display: grid; gap: 8px; margin: 18px 0; }
-.update-form label { color: var(--jc-ink); font-weight: 600; }
-.update-form .el-button { justify-self: end; }
-.history-title { margin: 18px 0 8px; color: var(--jc-ink); }
-.history { margin: 0; max-height: 42vh; overflow-y: auto; padding: 0; list-style: none; }
-.history li { padding: 10px 0; border-top: 1px solid var(--jc-line); }
-.history p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .date-fields .el-date-editor { width: 100%; }
 @media (max-width: 720px) {
+  .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filters .el-input, .filters .el-date-editor { width: 100%; }
 }
 @media (max-width: 650px) {
