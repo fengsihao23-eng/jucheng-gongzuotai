@@ -41,7 +41,7 @@ DEFAULTS = {"tender": "tender"}
 # Only literal source columns. Amounts in merged cells are counted at their
 # anchor once, even when several contracts share the same receipts cell.
 FIELDS = {
-    "sales": dict(name=2, customer=3, owner=4, party=5, amount=6, date=8, received=9, outstanding=10, region=19, note=15),
+    "sales": dict(name=2, customer=3, owner=4, party=5, amount=6, date=8, received=9, outstanding=10),
     "older": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9, outstanding=10, note=14),
     "longterm": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9, outstanding=10, note=11),
     "paid": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9),
@@ -99,6 +99,9 @@ class Sheet:
         self.rows = {r["row"]: r for r in self.source["rows"]}
         self.header = layout.PROFILES.get(profile, (1, {}))[0]
         self.fields = FIELDS.get(profile, {})
+        if profile == "sales":
+            columns = layout.sales_columns(self.source)
+            self.fields = {**self.fields, "region": columns["region"], "note": columns["note"]}
         self.anchors = {}
         for area in source.get("merges", []):
             left, top, right, bottom = range_boundaries(area)

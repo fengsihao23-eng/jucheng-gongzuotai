@@ -38,7 +38,11 @@ const authorizationUrl = computed(() => {
       ? value : ''
   } catch { return '' }
 })
-const actionLabel = computed(() => props.label || (props.compact ? '企业微信授权' : props.source?.authorization_label || '去企业微信重新授权'))
+const actionLabel = computed(() => {
+  if (props.label) return props.label
+  if (!props.source?.authorization_required) return '企业微信授权续期'
+  return props.compact ? '企业微信授权' : props.source?.authorization_label || '去企业微信重新授权'
+})
 </script>
 
 <style scoped>

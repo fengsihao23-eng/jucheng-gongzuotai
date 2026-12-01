@@ -147,6 +147,37 @@ def test_read_error_and_header_drift_keep_complete_snapshot(db, source_only, mon
     assert svc.page(db, p, "contracts")["items"][0]["amount"] == "100.00"
 
 
+def test_sync_accepts_sporadic_receipt_column_without_changing_totals(db, source_only, monkeypatch):
+    wb, p = source_only
+    row = sales_row(3, "新增列验收合同", "验收客户", 100, received=30)
+    row["cells"][9] = 70
+    row["cells"][13:15] = ["2026-03-08", "已核对原始单据"]
+    raw = sales(row)
+    raw["range"] = "A1:U30"
+    for item in raw["rows"]:
+        item["cells"].insert(13, {1: "小额零星回款", 3: 6}.get(item["row"]))
+    current = changing_source(monkeypatch, [raw])
+    current[0] = "2"
+    assert sync.sync(db, KEY)["changed"]
+    info = svc.page(db, p, "contracts")
+    assert info["source"]["revision"] == "2" and not info["source"]["stale"]
+    item = info["items"][0]
+    assert (item["amount"], item["received"], item["outstanding"]) == ("100.00", "30.00", "70.00")
+    assert (item["region"], item["note"]) == ("阳春", "已核对原始单据")
+    projection = svc.projected_sheets(wb)[0]
+    record = projection.rows[3]["record"]
+    assert record["receipt_events"] == [{"date": "2026-03-08", "amount": "30.00"}]
+    assert record["attachment_title"] == "合同原件"
+    assert projection.cell(3, 14)["value"] == 6 and projection.cell(3, 17)["links"]
+    assert projection.label(20) == "所属区域业绩"
+
+    raw["rows"][0]["cells"][16] = "移位后无法识别的文件列"
+    current[0] = "3"
+    with pytest.raises(BizError, match="表头变化"):
+        sync.sync(db, KEY)
+    assert wb.revision == "2" and wb.sheets[0]["rows"][-1]["cells"][13] == 6
+
+
 def test_permissions_revision_guard_and_no_fallback(db, source_only, client, login):
     wb, p = source_only
     assert client.get(f"{BASE}/contracts", headers=login("zhangzhenhua")).status_code == 403
