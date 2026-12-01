@@ -11,8 +11,8 @@ from app.core.config import settings
 from app.core.response import BizError, forbidden
 from app.core.timeutil import utcnow
 from app.integration import llm
-from app.models import BizContract, BizProject, FinLedgerEntry, SysUser, WecomSyncRecord, WecomSyncSource
-from app.services import wecom_cli_service as cli, wecom_sync as sync
+from app.models import BizContract, BizProject, ContractWorkbook, FinLedgerEntry, SysUser, WecomSyncRecord, WecomSyncSource
+from app.services import dict_service, pi_bridge, wecom_cli_service as cli, wecom_sync as sync
 from tests.conftest import data
 
 BASE = "/api/v1/wecom-sync/modules"
@@ -169,9 +169,14 @@ def test_smart_ids_and_wecom_disk_document(remote, client, login):
     _, smart_path = bind(client, login, "service", f"https://doc.weixin.qq.com/smartsheet/{loc}", keys=["$record"])
     publish(client, smart_path, headers)
     assert published(client, smart_path, headers)["items"][0]["position"] == "r01"
-    _, file_path = bind(client, login, "kb", file_id=loc, sheet="")
+    source, file_path = bind(client, login, "kb", file_id=loc, sheet="")
     publish(client, file_path, headers)
     assert "微盘" in published(client, file_path, headers)["items"][0]["values"]["$body"]
+    assert source["can_download_original"]
+    original = client.get(file_path + "/original", headers=headers)
+    assert original.content == "企业微信微盘提供的业务文档正文。".encode()
+    assert original.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
+    assert client.get(file_path + "/original", headers=login("songjia")).status_code in {403, 404}
 
 
 def test_search_permission_and_ai_suggestion_cannot_inject_mapping(remote, client, login, monkeypatch):
@@ -210,3 +215,98 @@ def test_published_finance_source_only_makes_a_native_review_draft(remote, clien
     assert db.scalar(select(func.count()).select_from(FinLedgerEntry)) == before
     assert client.get(path + "/records", headers=login("songjia")).status_code in {403, 404}
     assert source["can_manage"]
+
+
+def test_search_flags_existing_workbook_and_exposes_verified_original_link(remote, client, login, db):
+    replies, calls, loc = remote
+    admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    url = f"https://doc.weixin.qq.com/sheet/{loc}"
+    workbook = ContractWorkbook(source_key=loc, config={"title": "固定合同台账", "url": url + "?scode=private",
+        "docid": loc, "enabled": True, "reader_id": admin.id})
+    db.add(workbook)
+    previous = dict_service.get(db, "business_workbook", "primary")
+    setting = dict_service.put(db, "business_workbook", "primary", {"enabled": True, "source_key": loc})
+    db.commit()
+    try:
+        replies["doc.search"] = {"docs": [{"doc_name": "固定合同台账", "docid": loc, "doc_type": "sheet"},
+                                        {"doc_name": "无效地址", "url": "https://example.test/"}]}
+        headers = login("admin")
+        route = BASE + "/contracts"
+        item = data(client.get(route, headers=headers))["existing_workbook"]
+        assert item["original_url"] == url
+        info = data(client.get(route + "/search?keyword=合同台账&kind=doc", headers=headers))
+        assert info["searched_at"] and info["skipped"] == 1
+        assert info["items"][0]["existing"] and info["items"][0]["url"] == url
+        assert calls == [("doc.search", {"keywords": ["合同台账"], "limit": 20})]
+    finally:
+        if previous is None:
+            db.delete(setting)
+        else:
+            setting.dict_value = previous
+        db.delete(workbook)
+        db.commit()
+
+
+def test_pi_task_reads_headers_checks_all_rows_and_prepares_only_a_draft(remote, client, login, db, monkeypatch):
+    replies, calls, loc = remote
+    contract = db.scalar(select(BizContract).where(BizContract.is_deleted.is_(False)))
+    online(replies, [["2026 汇总", None, None], ["外部凭证号", "关联合同编码", "摘要"],
+        ["A-01", contract.contract_no, "私有备注测试样例"], ["A-02", "不存在的编号", "需核对"],
+        ["A-03", contract.contract_no, "重复数据"], ["A-03", contract.contract_no, "重复数据"]])
+    monkeypatch.setattr(pi_bridge, "available", lambda: True)
+    before = db.scalar(select(func.count()).select_from(WecomSyncSource))
+
+    def fake_pi(*, execute, specs, **_):
+        assert {tool["name"] for tool in specs} == {"read_source", "inspect_headers", "check_mapping", "finish"}
+        assert not execute("finish", {"use_draft": True})["ok"]
+        found = execute("read_source", {})
+        assert found["tables"][0]["id"] == "data"
+        headers = execute("inspect_headers", {"sheet_id": "data"})
+        assert headers["candidates"][0]["row"] == 2
+        assert "私有备注测试样例" not in str(headers)
+        result = execute("check_mapping", {"sheet_id": "data", "header_row": 2, "columns": ["A", "B", "C"],
+                                          "keys": ["A"], "links": {"contract": "B"}})
+        assert result["total"] == 4 and result["eligible"] == 1 and result["review"] == 3
+        assert "私有备注测试样例" not in str(result)
+        assert execute("finish", {"use_draft": True})["status"] == "ready"
+        return {"engine": "pi-coding-agent"}
+
+    monkeypatch.setattr(pi_bridge, "run", fake_pi)
+    endpoint = BASE + "/collections/analysis"
+    headers = login("admin")
+    body = {"url": f"https://doc.weixin.qq.com/sheet/{loc}", "instruction": "以凭证号匹配"}
+    queued = data(client.post(endpoint, json=body, headers=headers))
+    assert queued["status"] == "queued"
+    done = data(client.get(endpoint, headers=headers))
+    assert done["status"] == "ready" and done["engine"] == "pi-coding-agent"
+    assert done["id"] == queued["id"]
+    assert done["result"]["mapping"]["keys"] == ["A"]
+    assert done["result"]["inspection"]["header_row"] == 2
+    assert done["result"]["report"]["links"]["合同编号"] == 1
+    assert any(m == "sheet.cells.get" and p["range"] == "A2:C6" for m, p in calls)
+    assert db.scalar(select(func.count()).select_from(WecomSyncSource)) == before
+    assert client.get(endpoint, headers=login("songjia")).status_code == 403
+
+
+def test_pi_task_rejects_changed_headers_and_unverified_plan(remote, client, login, monkeypatch):
+    replies, _, loc = remote
+    rows = [["同步编号", "项目名称"], ["K-1", "原业务"], ["K-2", "其他业务"]]
+    online(replies, rows)
+    monkeypatch.setattr(pi_bridge, "available", lambda: True)
+
+    def fake_pi(*, execute, **_):
+        execute("read_source", {})
+        execute("inspect_headers", {"sheet_id": "data"})
+        rows[0][0] = "另一编号"
+        rejected = execute("check_mapping", {"sheet_id": "data", "header_row": 1, "columns": ["A", "B"], "keys": ["A"]})
+        assert not rejected["ok"] and "变化" in rejected["message"]
+        assert not execute("finish", {"use_draft": True})["ok"]
+        execute("finish", {"use_draft": False})
+        return {"engine": "pi-coding-agent"}
+
+    monkeypatch.setattr(pi_bridge, "run", fake_pi)
+    endpoint = BASE + "/projects/analysis"
+    headers = login("admin")
+    data(client.post(endpoint, json={"url": f"https://doc.weixin.qq.com/sheet/{loc}"}, headers=headers))
+    task = data(client.get(endpoint, headers=headers))
+    assert task["status"] == "review" and not task.get("result")

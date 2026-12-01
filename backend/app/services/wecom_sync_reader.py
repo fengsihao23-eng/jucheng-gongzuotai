@@ -22,6 +22,11 @@ MAX_TEXT = 600_000
 MAX_CELLS = 300_000
 DOCUMENT_FILE_EXTS = {".docx", ".pdf", ".md", ".markdown", ".txt"}
 TABLE_FILE_EXTS = {".xlsx", ".xlsm", ".csv", ".tsv"}
+HEADER_SCAN_ROWS = 18
+HEADER_WORDS = re.compile(
+    r"(编号|编码|单号|凭证号|标识|序号|名称|客户|单位|项目|合同|金额|余额|日期|时间|银行|账号|学校|"
+    r"备注|摘要|状态|负责人|申请人|联系人|地址|电话|类型|分类|数量|单价|人员|审批|流水|明细|说明|科目|"
+    r"内容|地区|阶段|进度|方向|公司|资料|id|code|name|amount|date|status|account)\s*(?:[（(][^）)]{1,12}[）)])?$", re.I)
 
 
 @dataclass
@@ -36,6 +41,7 @@ class Snapshot:
     sheet_name: str = ""
     text: str = ""
     source_version: str = ""
+    header_options: list = field(default_factory=list)
 
 
 def location(url="", file_id=""):
@@ -46,6 +52,15 @@ def location(url="", file_id=""):
             raise bad_request("微盘文件标识格式不正确")
         return {"kind": "file", "disk": True, "file_id": file_id}
     return imports.parse_link(url)
+
+
+def original_url(raw):
+    if not raw:
+        return ""
+    try:
+        return imports.parse_link(raw)["url"]
+    except (BizError, KeyError, TypeError, AttributeError):
+        return ""
 
 
 @contextmanager
@@ -89,7 +104,15 @@ def search(p, kind, keyword, cursor=""):
             title = str(item.get("doc_name") or item.get("file_name") or "").strip()[:200]
             url = item.get("doc_url") or item.get("url") or ""
             file_id = item.get("id") if kind == "disk" and item.get("type") == "file" else ""
-            target = location(file_id=file_id) if file_id else location(url=url)
+            if file_id:
+                target = location(file_id=file_id)
+            elif url:
+                target = location(url=url)
+            elif item.get("doc_type") in {"doc", "word", "sheet", "smartpage", "smartsheet"}:
+                doc_type = "doc" if item["doc_type"] == "word" else item["doc_type"]
+                target = location(url=f"https://doc.weixin.qq.com/{doc_type}/{item.get('docid') or ''}")
+            else:
+                raise bad_request("未返回来源地址")
             if file_id and Path(title).suffix.lower() not in DOCUMENT_FILE_EXTS | TABLE_FILE_EXTS:
                 raise bad_request("文件格式暂不可用")
         except (BizError, TypeError, AttributeError):
@@ -110,6 +133,9 @@ def _file(fetch, state, target, *, inspect):
         return title, location(url=info.get("doc_url") or ""), None, ""
     ext = Path(title).suffix.lower()
     canonical = location(file_id=info["id"])
+    link = original_url(target.get("url") or target.get("original_url") or info.get("url"))
+    if link:
+        canonical["original_url"] = link
     if ext not in DOCUMENT_FILE_EXTS | TABLE_FILE_EXTS:
         raise bad_request("请选择 XLSX、XLSM、CSV、TSV、Word、文字版 PDF 或纯文本文档")
     if inspect and ext in DOCUMENT_FILE_EXTS:
@@ -130,6 +156,16 @@ def _file(fetch, state, target, *, inspect):
     if not isinstance(latest, dict) or any(latest.get(key) != info.get(key) for key in ("id", "update_time", "file_size")):
         raise conflict("微盘文件在下载期间有更新，请重新读取")
     return title, canonical, payload, str(info.get("update_time") or "")
+
+
+def download_original(p, target, binding_id):
+    if target["kind"] != "file" or not target.get("disk"):
+        raise bad_request("在线资料请通过企业微信原文链接查看")
+    with _request(p, binding_id) as (state, fetch):
+        name, canonical, payload, _ = _file(fetch, state, target, inspect=False)
+    if not payload or canonical.get("file_id") != target.get("file_id"):
+        raise conflict("微盘原件标识发生变化，请重新核对绑定的资料")
+    return Path(name.replace("\\", "/")).name, payload
 
 
 def _select(tables, sheet_id):
@@ -154,14 +190,34 @@ def _bounded(snapshot):
     return snapshot
 
 
+def _columns(headers):
+    columns = []
+    for index, raw in enumerate(headers, 1):
+        value = workbook.cell_value(raw)
+        if isinstance(value, str) and value.strip():
+            columns.append({"id": get_column_letter(index), "label": value.strip()[:200], "type": "cell"})
+    return columns
+
+
+def _probe(snapshot, rows, preferred):
+    candidates = []
+    for row in rows:
+        columns = _columns(row["cells"])
+        if len(columns) < 2:
+            continue
+        captions = [c for c in columns if len(c["label"]) <= 45 and HEADER_WORDS.search(c["label"])]
+        if not captions or (len(captions) < 2 and row["row"] != preferred):
+            continue
+        candidates.append((len(captions), {"row": row["row"], "columns": captions[:80]}))
+    snapshot.header_options = [candidate for _, candidate in sorted(candidates, key=lambda x: -x[0])[:6]]
+    return snapshot
+
+
 def _matrix(snapshot, rows, header_row):
     headers = next((row["cells"] for row in rows if row["row"] == header_row), None)
     if not headers:
         raise bad_request("所选表头行为空，请填写实际的表头行号")
-    for index, raw in enumerate(headers, 1):
-        value = workbook.cell_value(raw)
-        if isinstance(value, str) and value.strip():
-            snapshot.columns.append({"id": get_column_letter(index), "label": value.strip()[:200], "type": "cell"})
+    snapshot.columns = _columns(headers)
     if not snapshot.columns:
         raise bad_request("所选行没有可识别的文字表头")
     for row in rows:
@@ -183,7 +239,7 @@ def _matrix(snapshot, rows, header_row):
     return _bounded(snapshot)
 
 
-def _online(fetch, snap, sheet_id, header_row, inspect):
+def _online(fetch, snap, sheet_id, header_row, inspect, detect_headers):
     args = {"docid": snap.location["docid"]}
     version = workbook._version(fetch, args["docid"]) if sheet_id else ""
     catalog = workbook._complete(fetch("sheet.workbook.get", args))
@@ -206,15 +262,19 @@ def _online(fetch, snap, sheet_id, header_row, inspect):
     if len({item["id"] for item in snap.tables}) != len(snap.tables):
         raise bad_request("在线表格子表标识重复")
     left, top, right, bottom = workbook._bounds(selected["range"])
-    if header_row < top or header_row > bottom:
+    if not detect_headers and (header_row < top or header_row > bottom):
         raise bad_request(f"请选择源表第 {top} 至 {bottom} 行内的表头")
     width = right - left + 1
-    end_row = min(bottom, header_row + 5) if inspect else bottom
-    if end_row - header_row > MAX_ROWS or width * (end_row - header_row + 1) > MAX_CELLS:
+    start_row = min(bottom, max(top, header_row - 5)) if detect_headers else header_row
+    if detect_headers:
+        end_row = min(bottom, start_row + HEADER_SCAN_ROWS - 1)
+    else:
+        end_row = min(bottom, header_row + 5) if inspect else bottom
+    if end_row - start_row > MAX_ROWS or width * (end_row - start_row + 1) > MAX_CELLS:
         raise bad_request("所选子表超过单次读取上限，请拆分后同步")
     matrix = []
     step = max(1, 7000 // width)
-    for start in range(header_row, end_row + 1, step):
+    for start in range(start_row, end_row + 1, step):
         end = min(end_row, start + step - 1)
         area = f"{get_column_letter(left)}{start}:{get_column_letter(right)}{end}"
         result = workbook._complete(fetch("sheet.cells.get", {**args, "sheet": sheet_id, "range": area,
@@ -227,10 +287,12 @@ def _online(fetch, snap, sheet_id, header_row, inspect):
     if workbook._version(fetch, args["docid"]) != version:
         raise conflict("在线表格在读取期间被编辑，请重新读取")
     snap.sheet_id, snap.sheet_name, snap.source_version = sheet_id, selected["name"], version
+    if detect_headers:
+        return _probe(snap, matrix, header_row)
     return _matrix(snap, matrix, header_row)
 
 
-def _smart(fetch, snap, sheet_id, inspect):
+def _smart(fetch, snap, sheet_id, inspect, detect_headers):
     args = {"docid": snap.location["docid"]}
     catalog = fetch("smartsheet.sheets.list", args)
     tabs = catalog.get("sheets")
@@ -260,6 +322,11 @@ def _smart(fetch, snap, sheet_id, inspect):
         snap.columns.append({"id": ident, "label": label[:200], "type": item.get("field_type") or "text"})
     if not fields:
         raise bad_request("智能表格没有可映射字段")
+    snap.sheet_id, snap.sheet_name = sheet_id, selected["name"]
+    snap.source_version = str(catalog.get("rev") or catalog.get("version") or "")
+    if detect_headers:
+        snap.header_options = [{"row": 1, "columns": snap.columns}]
+        return snap
     record_args = {**args, "key_type": "field_title"}
     if inspect:
         preview = fetch("smartsheet.records.list", {**record_args, "limit": 5})
@@ -289,12 +356,10 @@ def _smart(fetch, snap, sheet_id, inspect):
             elif value is not None and value != "":
                 values[cid] = value
         snap.rows.append({"position": ident, "values": values, "unsafe": unsafe, "computed": []})
-    snap.sheet_id, snap.sheet_name = sheet_id, selected["name"]
-    snap.source_version = str(catalog.get("rev") or catalog.get("version") or "")
     return _bounded(snap)
 
 
-def _offline(snap, data, ext, sheet_id, header_row, inspect):
+def _offline(snap, data, ext, sheet_id, header_row, inspect, detect_headers):
     if ext in {".csv", ".tsv"}:
         table_name = "数据"
         rows = []
@@ -315,12 +380,15 @@ def _offline(snap, data, ext, sheet_id, header_row, inspect):
         return snap
     snap.sheet_id, snap.sheet_name = sheet_id, selected["name"]
     rows = selected["rows"]
+    if detect_headers:
+        start = max(1, header_row - 5)
+        return _probe(snap, [row for row in rows if start <= row["row"] < start + HEADER_SCAN_ROWS], header_row)
     if inspect:
         rows = [row for row in rows if header_row <= row["row"] <= header_row + 5]
     return _matrix(snap, rows, header_row)
 
 
-def read(p, target, sheet_id="", header_row=1, *, binding_id=None, inspect=False):
+def read(p, target, sheet_id="", header_row=1, *, binding_id=None, inspect=False, detect_headers=False):
     with _request(p, binding_id) as (state, fetch):
         title, data, version = "", None, ""
         if target.get("disk"):
@@ -328,11 +396,11 @@ def read(p, target, sheet_id="", header_row=1, *, binding_id=None, inspect=False
         snap = Snapshot(title or "企业微信资料", target, "table", source_version=version)
         kind = target["kind"]
         if kind == "sheet":
-            return _online(fetch, snap, sheet_id, header_row, inspect)
+            return _online(fetch, snap, sheet_id, header_row, inspect, detect_headers)
         if kind == "smartsheet":
-            return _smart(fetch, snap, sheet_id, inspect)
+            return _smart(fetch, snap, sheet_id, inspect, detect_headers)
         if kind == "file" and Path(title).suffix.lower() in TABLE_FILE_EXTS:
-            return _offline(snap, data, Path(title).suffix.lower(), sheet_id, header_row, inspect)
+            return _offline(snap, data, Path(title).suffix.lower(), sheet_id, header_row, inspect, detect_headers)
         snap.mode = "document"
         if kind == "file":
             if data is not None:

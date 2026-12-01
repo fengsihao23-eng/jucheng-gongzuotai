@@ -38,18 +38,22 @@ def existing_workbook(db, p, module):
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == config.get("source_key")))
     if not wb or not business_workbook.can_access_view(p, wb.config, module.workbook_view):
         return None
-    return business_workbook.source_info(wb, p)
+    return {**business_workbook.source_info(wb, p), "original_url": reader.original_url(wb.config.get("url"))}
 
 
 def inspect_source(p, module, target, sheet_id, header_row, use_ai):
     catalog.require_manager(p)
     snap = reader.read(p, target, sheet_id, header_row, inspect=True)
+    return inspection(snap, module, header_row, use_ai=use_ai)
+
+
+def inspection(snap, module, header_row, *, use_ai=False):
     return {
         "title": snap.title, "kind": snap.location["kind"], "mode": snap.mode,
         "tables": snap.tables, "sheet_id": snap.sheet_id, "sheet_name": snap.sheet_name,
         "columns": [{**column, "mappable": mapping._simple_column(column)} for column in snap.columns],
         "sample": [row["values"] for row in snap.rows[:5]],
-        "text": snap.text[:1000], "structure": mapping.structure(snap, header_row),
+        "text": snap.text[:1000], "structure": mapping.structure(snap, header_row), "header_row": header_row,
         "suggestion": mapping.suggest(snap, module, use_ai),
     }
 
@@ -394,12 +398,17 @@ def source_view(db, p, source):
         "mode": source.mapping["mode"], "fields": fields, "sheet_name": source.mapping["sheet_name"],
         "published_at": source.published_at, "can_manage": manage,
     }
+    if source.location["kind"] != "file":
+        output["original_url"] = reader.original_url(source.location.get("url"))
     if manage:
         output.update(revision=source.revision, audience=source.audience, automatic=source.automatic,
                       interval_minutes=source.interval_minutes, due_at=source.due_at, current_run=run_view(current),
                       url=source.location.get("url", ""), file_id=source.location.get("file_id", ""),
                       sheet_id=source.sheet_id, mapping={key: source.mapping[key] for key in
                                                         ("header_row", "columns", "keys", "links", "fixed", "structure")})
+        if source.location["kind"] == "file":
+            output.update(original_url=reader.original_url(source.location.get("original_url")),
+                          can_download_original=True)
     return output
 
 

@@ -52,7 +52,11 @@
                 <strong>{{ info.existing_workbook.title }}</strong>
                 <small>已有固定来源 · 最近同步 {{ when(info.existing_workbook.synced_at) }}</small>
               </div>
-              <router-link :to="returnPath">查看业务数据</router-link>
+              <div class="source-actions">
+                <el-button v-if="info.existing_workbook.original_url" tag="a" :href="info.existing_workbook.original_url"
+                           :icon="Link" target="_blank" rel="noopener noreferrer" size="small" plain>打开企微原文件</el-button>
+                <router-link :to="returnPath">查看业务数据</router-link>
+              </div>
             </div>
             <button v-for="source in info.sources" :key="source.id" class="source-tile" type="button"
                     :class="{ selected: active?.id === source.id }" @click="selectSource(source.id)">
@@ -81,9 +85,12 @@
                 <p>{{ active.published_at ? '最近发布 ' + when(active.published_at) : '待首次核对发布' }}
                   <template v-if="active.automatic"> · 每 {{ active.interval_minutes }} 分钟</template></p>
               </div>
-              <div class="inline-actions" v-if="active.can_manage">
-                <a v-if="active.url" :href="active.url" target="_blank" rel="noopener noreferrer">打开原资料</a>
-                <el-button :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
+              <div class="inline-actions">
+                <el-button v-if="active.original_url" tag="a" :href="active.original_url" target="_blank" rel="noopener noreferrer"
+                           :icon="Link" plain>打开企微原文件</el-button>
+                <el-button v-else-if="active.can_download_original" :icon="Download" :loading="work === 'original'"
+                           @click="downloadOriginal">下载企微原件</el-button>
+                <el-button v-if="active.can_manage" :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
               </div>
             </div>
 
@@ -232,7 +239,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRight, Document, DocumentAdd, Grid, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { ArrowRight, Document, DocumentAdd, Download, Grid, Link, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import WecomSyncBinding from '@/components/WecomSyncBinding.vue'
@@ -425,6 +432,10 @@ function financeDraft(kind) {
   })
 }
 
+function downloadOriginal() {
+  return operate('original', () => api.download(sourcePath.value + '/original'))
+}
+
 function showRelated(record, link) {
   relatedLink.value = { ...link, record: record.id, pathBase: sourcePath.value }
   related.value = empty()
@@ -508,6 +519,9 @@ onBeforeUnmount(() => {
 }
 .source-tile.existing { cursor: default; }
 .source-tile.selected, button.source-tile:hover { border-color: var(--jc-brand); background: var(--jc-brand-50); }
+.source-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.source-actions a { white-space: nowrap; font-size: 13px; }
+.source-actions .el-button { margin-left: 0; }
 .file-icon { width: 34px; height: 34px; border-radius: 7px; display: grid; place-items: center; flex: 0 0 auto; color: var(--jc-brand); background: var(--jc-brand-50); }
 .tile-name { display: grid; gap: 2px; flex: 1; min-width: 0; }
 .tile-name strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
@@ -554,5 +568,10 @@ onBeforeUnmount(() => {
   .run-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .section-title { align-items: flex-start; flex-wrap: wrap; }
   .tile-arrow { display: none; }
+}
+@media (max-width: 510px) {
+  .source-tile.existing { flex-wrap: wrap; }
+  .source-tile.existing .tile-name { flex-basis: calc(100% - 44px); }
+  .source-actions { padding-left: 44px; }
 }
 </style>

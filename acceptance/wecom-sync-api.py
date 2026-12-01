@@ -12,7 +12,7 @@ from app.core.db import SessionLocal
 from app.core.response import forbidden
 from app.integration import llm
 from app.models import BizContract, SysUser
-from app.services import wecom_cli_service as cli
+from app.services import pi_bridge, wecom_cli_service as cli
 
 assert settings.environment == "test" and settings.database_url.rsplit("/", 1)[-1].startswith("jucheng_test_wecom_sync_ui_")
 assert settings.source_mode("wecom") == "mock" and not settings.scheduler_enabled
@@ -57,6 +57,19 @@ cli.import_read = import_read
 cli.status = lambda uid_: {"configured": uid == uid_, "available": uid == uid_, "message": "模拟企微接入"}
 llm.enabled = lambda: True
 llm.complete = lambda *args, **kwargs: '{"key":"A","links":{"contract":"B"}}'
+pi_bridge.available = lambda: True
+
+
+def run_pi(*, execute, **kwargs):
+    assert execute("read_source", {})["ok"]
+    assert execute("inspect_headers", {"sheet_id": "acceptance"})["ok"]
+    assert execute("check_mapping", {"sheet_id": "acceptance", "header_row": 1,
+        "columns": ["A", "B", "C", "D", "E"], "keys": ["A"], "links": {"contract": "B"}})["eligible"] == 2
+    assert execute("finish", {"use_draft": True})["status"] == "ready"
+    return {"engine": "pi-coding-agent"}
+
+
+pi_bridge.run = run_pi
 
 from app.main import app
 from fastapi.routing import APIRoute

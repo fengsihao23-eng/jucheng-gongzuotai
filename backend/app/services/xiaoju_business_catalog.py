@@ -80,7 +80,8 @@ ROUTE_EXCLUSIONS = {
     # Source access, model-assisted mapping and publication require the dedicated reviewed workflow.
     "wecom_sync.detail", "wecom_sync.search", "wecom_sync.inspect", "wecom_sync.create",
     "wecom_sync.edit_mapping", "wecom_sync.settings", "wecom_sync.start", "wecom_sync.runs",
-    "wecom_sync.run", "wecom_sync.finance_draft",
+    "wecom_sync.run", "wecom_sync.finance_draft", "wecom_sync.start_analysis", "wecom_sync.analysis_status",
+    "wecom_sync.original",
 }
 LABELS = {
     "list_competitor_projects": "查询学校、对手与合同到期情况",

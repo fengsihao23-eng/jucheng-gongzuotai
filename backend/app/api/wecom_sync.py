@@ -1,17 +1,21 @@
 """Authenticated module APIs for WeCom readers, previews and published data."""
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.core.db import get_db
 from app.core.deps import get_principal
-from app.core.response import ok, page_data
+from app.core.response import bad_request, ok, page_data
+from app.core.timeutil import utcnow
 from app.models import SysDepartment, WecomSyncRun, WecomSyncSource
 from app.services.finance_ledger_fields import LEDGERS, can_import
 from app.services import wecom_cli_service as cli, wecom_sync as sync
-from app.services import wecom_sync_catalog as catalog, wecom_sync_mapping as mapping, wecom_sync_reader as reader
+from app.services import wecom_sync_agent as agent, wecom_sync_catalog as catalog
+from app.services import wecom_sync_mapping as mapping, wecom_sync_reader as reader
 
 router = APIRouter(prefix="/wecom-sync", tags=["企业微信资料同步"])
 RelationKey = Literal["project", "operations_project", "contract", "opportunity", "expense", "employee"]
@@ -42,6 +46,13 @@ class Mapping(Input):
     columns: list[ColumnID] = Field(default_factory=list, max_length=200)
     keys: list[ColumnID] = Field(default_factory=list, max_length=6)
     links: dict[RelationKey, ColumnID] = Field(default_factory=dict)
+    fixed: dict[RelationKey, ColumnID] = Field(default_factory=dict)
+
+
+class Analysis(Resource):
+    source_id: PositiveID | None = None
+    title: str = Field(default="", max_length=200)
+    instruction: str = Field(default="", max_length=600)
     fixed: dict[RelationKey, ColumnID] = Field(default_factory=dict)
 
 
@@ -102,10 +113,41 @@ def detail(module: str, p=Depends(get_principal), db=Depends(get_db)):
 @router.get("/modules/{module}/search")
 def search(module: str, keyword: Annotated[str, Query(min_length=1, max_length=120)],
            kind: Literal["doc", "disk"] = "doc", cursor: Annotated[str, Query(max_length=500)] = "",
-           p=Depends(get_principal)):
+           p=Depends(get_principal), db=Depends(get_db)):
+    spec = catalog.module_for(p, module)
+    catalog.require_manager(p)
+    existing = sync.existing_workbook(db, p, spec)
+    configured = existing.get("original_url") if existing else ""
+    response = reader.search(p, kind, keyword, cursor)
+    for item in response["items"]:
+        item["existing"] = bool(configured and configured == item["url"])
+    return ok({**response, "searched_at": utcnow(), "kind": kind})
+
+
+@router.post("/modules/{module}/analysis")
+def start_analysis(module: str, body: Analysis, background: BackgroundTasks, p=Depends(get_principal), db=Depends(get_db)):
     catalog.module_for(p, module)
     catalog.require_manager(p)
-    return ok(reader.search(p, kind, keyword, cursor))
+    request = body.model_dump()
+    keys = None
+    if body.source_id:
+        source = sync.get_source(db, p, module, body.source_id, manage=True)
+        target = source.location
+        request.update(url=target.get("url", ""), file_id=target.get("file_id", ""), sheet_id=source.sheet_id, title=source.title)
+        if source.published_at:
+            keys = source.mapping["keys"]
+    else:
+        target = reader.location(body.url, body.file_id)
+        request.update(url=target.get("url", ""), file_id=target.get("file_id", ""))
+    result = agent.begin(p, module, request, target, keys=keys)
+    if result["status"] == "queued":
+        background.add_task(agent.execute, p.id, module, result["id"])
+    return ok(result)
+
+
+@router.get("/modules/{module}/analysis")
+def analysis_status(module: str, p=Depends(get_principal)):
+    return ok(agent.latest(p, module))
 
 
 @router.post("/modules/{module}/inspect")
@@ -175,6 +217,19 @@ def records(module: str, source_id: int, page: Page = 1, size: Size = 20, retain
             p=Depends(get_principal), db=Depends(get_db)):
     source = sync.get_source(db, p, module, source_id)
     return ok(sync.records_page(db, p, source, page, size, retained))
+
+
+@router.get("/modules/{module}/sources/{source_id}/original")
+def original(module: str, source_id: int, p=Depends(get_principal), db=Depends(get_db)):
+    source = sync.get_source(db, p, module, source_id, manage=True)
+    sync._check_binding(p, source)
+    filename, content = reader.download_original(p, source.location, source.binding_id)
+    if not filename:
+        raise bad_request("企业微信未返回原件文件名")
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/modules/{module}/sources/{source_id}/finance-draft")

@@ -13,12 +13,17 @@
           <el-button :loading="pending === 'search'" @click="search()">搜索</el-button>
         </div>
         <div v-if="results" class="search-results">
-          <button v-for="item in results.items" :key="item.url || item.file_id" type="button"
-                  :class="{ chosen: item.url ? item.url === form.url : item.file_id === form.file_id }" @click="choose(item)">
-            <span>{{ item.title }}</span><small>{{ types[item.kind] || item.kind }}</small>
-          </button>
-          <div v-if="!results.items.length" class="jc-muted">未找到可读取的资料</div>
-          <p v-if="results.skipped" class="subtle">当前结果另有 {{ results.skipped }} 项类型暂不可读取。</p>
+          <p class="subtle">企业微信返回 {{ results.items.length }} 项可接入资料 · {{ searchTime }}</p>
+          <div v-for="item in results.items" :key="item.url || item.file_id" class="search-result">
+            <button type="button" :class="{ chosen: item.url ? item.url === form.url : item.file_id === form.file_id }" @click="choose(item)">
+              <span>{{ item.title }}</span>
+              <small>{{ types[item.kind] || item.kind }}{{ item.existing ? ' · 已接入' : '' }}</small>
+            </button>
+            <el-button v-if="item.url" tag="a" :href="item.url" target="_blank" rel="noopener noreferrer" size="small" :icon="Link"
+                       :aria-label="'打开企微原文件 ' + item.title">打开原文件</el-button>
+          </div>
+          <div v-if="!results.items.length" class="jc-muted">当前机器人授权范围内未找到可接入的资料</div>
+          <p v-if="results.skipped" class="subtle">另外 {{ results.skipped }} 项为暂不可接入的类型。</p>
           <el-button v-if="results.next_cursor" text size="small" :loading="pending === 'search'" @click="search(results.next_cursor)">下一页</el-button>
         </div>
         <label class="field-label">
@@ -29,6 +34,50 @@
         <el-button :disabled="!form.url.trim() && !form.file_id" :loading="pending === 'inspect'" @click="inspect()">
           检查资料
         </el-button>
+        <el-alert v-if="isExisting" title="此工作簿已是当前模块的固定来源" type="info" :closable="false">
+          <a :href="module.existing_workbook.original_url" target="_blank" rel="noopener noreferrer">打开企微原文件</a>
+        </el-alert>
+      </section>
+
+      <section v-if="hasTarget || task" class="step agent-step">
+        <div class="mapping-heading">
+          <div>
+            <div class="step-title">小聚导入助手</div>
+            <p class="subtle">自动检查来源、定位表头并校验编号与关联，提交草案供核对。</p>
+          </div>
+          <el-button type="primary" plain :icon="MagicStick" :loading="pending === 'analyze'" :disabled="!hasTarget || isRunning"
+                     @click="startAnalysis">{{ task ? '重新分析' : '交给小聚分析' }}</el-button>
+        </div>
+        <el-input v-if="hasTarget" v-model="instruction" type="textarea" :rows="2" maxlength="600" aria-label="导入要求"
+                  placeholder="选填，例如只同步 2026 年子表，保留凭证号和金额，并按合同编号关联" />
+        <div v-if="task" class="agent-trace" role="status">
+          <div class="trace-heading">
+            <strong>{{ taskStatus[task.status] }}</strong>
+            <span class="subtle">{{ task.result?.inspection?.sheet_name || task.result?.inspection?.title }}</span>
+          </div>
+          <ol v-if="task.steps.length">
+            <li v-for="(step, index) in task.steps" :key="index" :class="'trace-' + step.status">
+              <span class="trace-dot" />
+              <span><b>{{ step.title }}</b><small v-if="step.message">{{ step.message }}</small></span>
+            </li>
+          </ol>
+          <p v-else-if="isRunning" class="subtle">任务已启动，可关闭窗口后回来查看。</p>
+          <p v-if="task.message" class="subtle">{{ task.message }}</p>
+          <a v-if="task.authorization_url" :href="task.authorization_url" target="_blank" rel="noopener noreferrer">
+            {{ task.authorization_label || '打开企业微信授权' }}
+          </a>
+          <template v-if="task.result?.report">
+            <div class="agent-counts">
+              <span>读取 <b>{{ task.result.report.total }}</b></span>
+              <span>通过 <b>{{ task.result.report.eligible }}</b></span>
+              <span>待核对 <b>{{ task.result.report.review }}</b></span>
+            </div>
+            <ul v-if="task.result.report.issues.length" class="agent-issues">
+              <li v-for="issue in task.result.report.issues" :key="issue.message">{{ issue.message }} · {{ issue.count }} 条</li>
+            </ul>
+          </template>
+          <el-button v-if="task.status === 'ready'" type="primary" link @click="applyAnalysis">应用草案，继续核对</el-button>
+        </div>
       </section>
 
       <section v-if="info || source" class="step">
@@ -60,10 +109,9 @@
             <div class="step-title">核对同步列与唯一标识</div>
             <p class="subtle">可组合多个稳定字段。用同一列的业务编号关联工作台记录。</p>
           </div>
-          <el-button :icon="MagicStick" :loading="pending === 'ai'" @click="inspect(true)">AI 辅助对列</el-button>
         </div>
         <template v-if="info.mode === 'table'">
-          <p v-if="aiUsed" class="subtle">{{ info.suggestion.method }}已填入可用选项，请核对。AI 只接收表头名称。</p>
+          <p v-if="draftApplied" class="subtle">已填入小聚验证的草案，核对后可编辑再绑定。</p>
           <el-checkbox v-if="info.kind === 'smartsheet'" v-model="builtIn">以企业微信记录 ID 作为唯一标识</el-checkbox>
           <el-table :data="info.columns" max-height="350" size="small" class="mapping-table">
             <el-table-column label="源表字段" min-width="145">
@@ -126,8 +174,8 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
-import { MagicStick } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { Link, MagicStick } from '@element-plus/icons-vue'
 import api from '@/api/client'
 
 const props = defineProps({ module: { type: Object, required: true }, source: Object })
@@ -135,7 +183,10 @@ const emit = defineEmits(['close', 'saved'])
 const endpoint = '/wecom-sync/modules/' + props.module.key
 const types = { sheet: '在线表格', smartsheet: '智能表格', smartpage: '智能文档', doc: '在线文档', file: '微盘文件' }
 const kind = ref('doc'), keyword = ref(props.module.keyword), results = ref(null)
-const info = ref(null), checked = ref(false), aiUsed = ref(false), pending = ref(''), problem = ref(null)
+const info = ref(null), checked = ref(false), draftApplied = ref(false), pending = ref(''), problem = ref(null)
+const instruction = ref(''), task = ref(null)
+const taskStatus = { queued: '等待读取企微', running: '小聚分析中', ready: '草案待核对', review: '需要人工核对', failed: '分析中断' }
+let timer, mounted = false, pollErrors = 0
 const preset = props.source?.mapping
 const form = reactive({
   url: props.source?.url || '', file_id: props.source?.file_id || '', sheet_id: props.source?.sheet_id || '',
@@ -146,7 +197,16 @@ const builtIn = computed({
   get: () => form.keys.includes('$record'),
   set: value => { form.keys = value ? ['$record'] : [] },
 })
-const canSave = computed(() => checked.value && !pending.value && (info.value.mode === 'document' ||
+const hasTarget = computed(() => !!props.source || !!form.url.trim() || !!form.file_id)
+const isExisting = computed(() => {
+  const link = props.module.existing_workbook?.original_url
+  return !!link && (form.url.trim() === link || form.url.trim().split(/[?#]/)[0] === link)
+})
+const isRunning = computed(() => ['queued', 'running'].includes(task.value?.status))
+const searchTime = computed(() => results.value?.searched_at
+  ? new Date(results.value.searched_at).toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
+  : '已完成')
+const canSave = computed(() => checked.value && !pending.value && !isExisting.value && (info.value.mode === 'document' ||
   (form.columns.length > 0 && form.keys.length > 0 && form.keys.length <= 6)))
 const resource = () => ({
   url: form.url.trim(), file_id: form.file_id, sheet_id: form.sheet_id, header_row: form.header_row || 1,
@@ -177,7 +237,7 @@ function resetResource() {
   form.links = {}
   form.fixed = {}
   checked.value = false
-  aiUsed.value = false
+  draftApplied.value = false
 }
 function setUrl() {
   form.file_id = ''
@@ -192,9 +252,9 @@ function choose(item) {
   inspect()
 }
 
-function inspect(useAi = false) {
-  return work(useAi ? 'ai' : 'inspect', async () => {
-    const next = await api.post(endpoint + '/inspect', { ...resource(), use_ai: useAi }, { silent: true })
+function inspect() {
+  return work('inspect', async () => {
+    const next = await api.post(endpoint + '/inspect', resource(), { silent: true })
     const prev = info.value
     info.value = next
     if (!form.title && next.title !== '企业微信资料') form.title = next.title
@@ -208,15 +268,68 @@ function inspect(useAi = false) {
     const allowed = new Set(next.columns.filter(col => col.mappable).map(col => col.id))
     const preserved = preset && !prev || prev?.structure === next.structure
     form.columns = preserved ? form.columns.filter(id => allowed.has(id)) : [...allowed]
-    if (useAi || !preserved) {
+    if (!preserved) {
       form.keys = next.suggestion.keys.filter(id => id === '$record' || form.columns.includes(id))
       form.links = Object.fromEntries(Object.entries(next.suggestion.links).filter(([, id]) => form.columns.includes(id)))
     } else {
       form.keys = form.keys.filter(id => id === '$record' || allowed.has(id))
       form.links = Object.fromEntries(Object.entries(form.links).filter(([, id]) => form.columns.includes(id)))
     }
-    aiUsed.value = useAi
+    draftApplied.value = false
   })
+}
+
+const fixedFields = () => Object.fromEntries(Object.entries(form.fixed).map(([key, val]) => [key, val.trim()])
+  .filter(([key, val]) => val && !form.links[key]))
+
+function track() {
+  clearTimeout(timer)
+  if (mounted && isRunning.value) timer = setTimeout(loadAnalysis, 1400)
+}
+
+async function loadAnalysis() {
+  try {
+    const current = await api.get(endpoint + '/analysis', undefined, { silent: true })
+    if (!mounted) return
+    pollErrors = 0
+    if (current && (current.request.source_id || null) === (props.source?.id || null)) task.value = current
+    track()
+  } catch (e) {
+    if (!mounted || !isRunning.value) return
+    if (++pollErrors < 3 && e.code !== 40301) track()
+    else task.value = { ...task.value, status: 'failed', message: e.message }
+  }
+}
+
+function startAnalysis() {
+  return work('analyze', async () => {
+    const next = await api.post(endpoint + '/analysis', {
+      ...resource(), source_id: props.source?.id, title: form.title, instruction: instruction.value.trim(), fixed: fixedFields(),
+    }, { silent: true })
+    if (mounted) {
+      pollErrors = 0
+      task.value = next
+      track()
+    }
+  })
+}
+
+function applyAnalysis() {
+  const draft = task.value?.result
+  if (!draft?.mapping) return
+  const { inspection, mapping } = draft
+  const sourceChanged = form.url.trim() !== task.value.request.url || form.file_id !== task.value.request.file_id
+  if (!props.source && sourceChanged) {
+    form.url = task.value.request.url
+    form.file_id = task.value.request.file_id
+    form.title = inspection.title
+  }
+  instruction.value = task.value.request.instruction
+  info.value = inspection
+  Object.assign(form, { sheet_id: inspection.sheet_id, header_row: inspection.header_row,
+    columns: [...mapping.columns], keys: [...mapping.keys], links: { ...mapping.links }, fixed: { ...mapping.fixed } })
+  checked.value = true
+  draftApplied.value = true
 }
 
 function firstValue(id) {
@@ -243,8 +356,7 @@ function save() {
   return work('save', async () => {
     const mapping = {
       structure: info.value.structure, columns: info.value.columns.filter(col => form.columns.includes(col.id)).map(col => col.id),
-      keys: form.keys, links: form.links, fixed: Object.fromEntries(Object.entries(form.fixed).map(([key, val]) => [key, val.trim()])
-        .filter(([key, val]) => val && !form.links[key])),
+      keys: form.keys, links: form.links, fixed: fixedFields(),
     }
     const saved = props.source
       ? await api.patch(endpoint + '/sources/' + props.source.id + '/mapping',
@@ -253,6 +365,8 @@ function save() {
     emit('saved', saved)
   })
 }
+onMounted(() => { mounted = true; loadAnalysis() })
+onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 </script>
 
 <style scoped>
@@ -261,15 +375,32 @@ function save() {
 .step-title { font-size: 15px; font-weight: 650; color: var(--jc-ink); }
 .search-controls { display: grid; grid-template-columns: 106px minmax(0, 1fr) auto; gap: 8px; }
 .search-results { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; }
-.search-results button {
+.search-result { display: flex; gap: 7px; align-items: center; }
+.search-result > button {
   color: var(--jc-ink); border: 1px solid var(--jc-line-2); background: var(--jc-surface); cursor: pointer;
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 8px 10px; border-radius: 6px;
+  display: flex; flex: 1; min-width: 0; align-items: center; justify-content: space-between;
+  gap: 10px; text-align: left; padding: 8px 10px; border-radius: 6px;
 }
+.search-result > button span { overflow-wrap: anywhere; }
 .search-results small, .subtle, .column-id { color: var(--jc-ink-3); font-size: 12px; }
 .search-results :is(button:hover, .chosen) { border-color: var(--jc-brand); background: var(--jc-brand-50); }
 .field-label { display: grid; gap: 5px; color: var(--jc-ink-2); font-size: 13px; }
 .table-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: end; }
 .mapping-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.agent-step { border-color: var(--jc-line); background: var(--jc-surface-2); }
+.agent-trace { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--jc-line); }
+.trace-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--jc-ink); }
+.agent-trace ol { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.agent-trace ol li { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 9px; align-items: baseline; }
+.agent-trace ol small { display: block; color: var(--jc-ink-3); line-height: 1.4; }
+.trace-dot { width: 7px; height: 7px; border-radius: 50%; background: #598875; }
+.trace-review .trace-dot { background: #a26326; }
+.trace-running .trace-dot { background: var(--jc-brand); animation: pulse 1.2s ease-in-out infinite alternate; }
+.agent-counts { display: flex; gap: 16px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.agent-issues { padding-left: 18px; margin: 0; font-size: 12px; color: #865016; }
+.agent-trace > .el-button { justify-self: start; }
+@keyframes pulse { to { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .trace-running .trace-dot { animation: none; } }
 .subtle { line-height: 1.55; margin: 3px 0; }
 .column-id { margin-left: 6px; }
 .fixed-links summary { cursor: pointer; color: var(--jc-brand); }

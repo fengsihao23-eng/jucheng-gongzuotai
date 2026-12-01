@@ -116,6 +116,8 @@ def _run(user_id, args, *, workspace_id=None, binding_id=None):
     remote_code = result.get("errcode", 0) if isinstance(result, dict) else 0
     if process.returncode or error or remote_code:
         code = error.get("code", "unknown") if isinstance(error, dict) else remote_code or "unknown"
+        if str(code) == "850005":
+            raise BizError(42901, "企业微信机器人当前调用较频繁，请稍后重试")
         if code in {850003, 851008}:
             help_text = str(result.get("help_message") or "")
             for url in re.findall(r'https?://[^\s)"<>]+', help_text):
