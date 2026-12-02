@@ -1,0 +1,39 @@
+backend/.venv/
+backend/var/
+# 仓库根目录的运行数据（本地导入原件、临时下载），体积大且含业务数据，不入库
+/var/
+backend/.env
+**/__pycache__/
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+frontend/dist_bak*/
+.DS_Store
+acceptance/node_modules/
+backend/agent_runtime/node_modules/
+
+# 部署密钥与运行数据
+deploy/.env
+deploy/app.env
+deploy/certs/
+deploy/backups/
+
+# 工作区本地数据（记忆、临时产物）
+.workbuddy/
+
+# 智能导入原始验收记录含业务数据与临时下载链接，仅保留本地。
+/docs/IMPORT_VERIFICATION_2026-10-30.md
+/acceptance/evidence/import-verification-20261030/
+/acceptance/evidence/smart-intake-20261030/*
+!/acceptance/evidence/smart-intake-20261030/README.md
+
+# 本地开发的凭据和生成的业务样例
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/backend/samples/*
+!/backend/samples/dirty_contracts.xlsx
+!/backend/samples/dirty_contracts_expected.json
+!/backend/samples/dirty_opportunities.xlsx
