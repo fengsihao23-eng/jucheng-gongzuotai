@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -12,35 +12,26 @@ from app.core.deps import Principal, require_button, require_menu
 from app.core.response import bad_request, conflict, forbidden, not_found, ok, page_data
 from app.core.timeutil import now, today, utcnow
 from app.models import MktCompetitorProject, MktCompetitorUpdate, SysUser
+from app.schemas.competitors import CompetitorFields, CompetitorName, CompetitorUpdateText, validate_competitor_dates
 from app.services.record_removals import is_removed
 
 router = APIRouter(prefix="/competitor-projects", tags=["竞争对手"])
 Reader = Depends(require_menu("competitor_projects"))
 Editor = Depends(require_button("competitor_projects:write"))
 Feedback = Depends(require_button("competitor_projects:feedback"))
-Name = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 
 
-class ProjectFields(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    school_name: Name
-    competitor_name: Name
-    signed_on: date | None = None
-    expires_on: date | None = None
-
-    @model_validator(mode="after")
-    def check_dates(self):
-        if self.signed_on and self.expires_on and self.expires_on < self.signed_on:
-            raise ValueError("到期时间不能早于签订合同时间")
-        return self
+class ProjectFields(CompetitorFields):
+    competitor_name: CompetitorName
 
 
 class ProjectCreate(ProjectFields):
-    initial_update: str = Field(default="", max_length=6000)
+    initial_update: CompetitorUpdateText = ""
 
 
 class ProjectEdit(ProjectFields):
     expected_revision: int = Field(ge=1)
+    latest_update: CompetitorUpdateText = ""
 
 
 class UpdateCreate(BaseModel):
@@ -72,6 +63,15 @@ def _locked_project(db: Session, project_id: int) -> MktCompetitorProject:
     return row
 
 
+def _add_update(db, p, row, content):
+    if not p.can("competitor_projects:feedback"):
+        raise forbidden("无权追加对手动态")
+    row.updated_at = utcnow()
+    update = MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=content, created_at=now())
+    db.add(update)
+    return update
+
+
 @router.get("")
 def list_competitor_projects(filters: Annotated[Filters, Query()], p: Principal = Reader, db: Session = Depends(get_db)):
     project = MktCompetitorProject
@@ -94,7 +94,7 @@ def list_competitor_projects(filters: Annotated[Filters, Query()], p: Principal 
     day = today()
     stats = db.execute(select(
         func.count(project.id).label("records"),
-        func.count(func.distinct(func.lower(project.school_name))).label("schools"),
+        func.count(func.distinct(func.nullif(func.lower(func.trim(project.school_name)), ""))).label("schools"),
         func.count(func.distinct(func.lower(project.competitor_name))).label("competitors"),
         func.count(project.id).filter(project.expires_on.between(day, day + timedelta(days=30))).label("expiring"),
     ).where(*criteria)).mappings().one()
@@ -113,13 +113,13 @@ def list_competitor_projects(filters: Annotated[Filters, Query()], p: Principal 
 
 @router.post("", dependencies=[Editor])
 def create_competitor_project(body: ProjectCreate, p: Principal = Reader, db: Session = Depends(get_db)):
-    if body.initial_update and not p.can("competitor_projects:feedback"):
-        raise forbidden("无权追加对手动态")
-    row = MktCompetitorProject(**body.model_dump(exclude={"initial_update"}), created_by=p.id)
+    values = body.model_dump(exclude={"initial_update"})
+    validate_competitor_dates(values)
+    row = MktCompetitorProject(**values, created_by=p.id)
     db.add(row)
     db.flush()
     if body.initial_update:
-        db.add(MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.initial_update, created_at=now()))
+        _add_update(db, p, row, body.initial_update)
     db.commit()
     return ok(_fields(row))
 
@@ -141,7 +141,11 @@ def edit_competitor_project(project_id: int, body: ProjectEdit, p: Principal = R
     row = _locked_project(db, project_id)
     if row.revision != body.expected_revision:
         raise conflict("对手信息已有更新，请重新打开后编辑")
-    for key, value in body.model_dump(exclude={"expected_revision"}).items():
+    values = body.model_dump(exclude={"expected_revision", "latest_update"}, exclude_unset=True)
+    validate_competitor_dates(values, row)
+    if body.latest_update:
+        _add_update(db, p, row, body.latest_update)
+    for key, value in values.items():
         setattr(row, key, value)
     row.revision += 1
     db.commit()
@@ -151,8 +155,6 @@ def edit_competitor_project(project_id: int, body: ProjectEdit, p: Principal = R
 @router.post("/{project_id}/updates", dependencies=[Feedback])
 def append_competitor_update(project_id: int, body: UpdateCreate, p: Principal = Reader, db: Session = Depends(get_db)):
     row = _locked_project(db, project_id)
-    row.updated_at = utcnow()
-    update = MktCompetitorUpdate(project_id=row.id, author_id=p.id, content=body.content, created_at=now())
-    db.add(update)
+    update = _add_update(db, p, row, body.content)
     db.commit()
     return ok({"id": update.id, "content": update.content, "author": p.user.name, "created_at": update.created_at})

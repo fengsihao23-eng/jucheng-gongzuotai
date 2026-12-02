@@ -30,10 +30,12 @@
         <el-table-column label="序号" width="66" align="center">
           <template #default="{ $index }">{{ ((data?.page || 1) - 1) * pageSize + $index + 1 }}</template>
         </el-table-column>
-        <el-table-column prop="school_name" label="学校名" min-width="174" sortable="custom" show-overflow-tooltip />
+        <el-table-column prop="school_name" label="学校名" min-width="174" sortable="custom" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.school_name || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="competitor_name" label="对手名" min-width="168" sortable="custom">
           <template #default="{ row }">
-            <button v-record-delete="competitorRemoval(row)" type="button" class="text-link" :aria-label="`查看对手 ${row.competitor_name} · ${row.school_name}`"
+            <button v-record-delete="competitorRemoval(row)" type="button" class="text-link" :aria-label="`查看对手 ${competitorLabel(row)}`"
                     @click="openDetail(row)">{{ row.competitor_name }}</button>
           </template>
         </el-table-column>
@@ -69,35 +71,8 @@
       </template>
     </RecordDetailDialog>
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑对手信息' : '添加对手信息'" append-to-body destroy-on-close
-               width="min(570px, calc(100vw - 24px))" :close-on-click-modal="false"
-               :close-on-press-escape="!saving" :show-close="!saving">
-      <el-form ref="editorForm" :model="form" label-position="top" @submit.prevent="saveProject">
-        <el-form-item label="学校名" prop="school_name" :rules="[{ required: true, whitespace: true, message: '请填写学校名' }]">
-          <el-input v-model.trim="form.school_name" aria-label="学校名" maxlength="128" />
-        </el-form-item>
-        <el-form-item label="对手名" prop="competitor_name" :rules="[{ required: true, whitespace: true, message: '请填写对手名' }]">
-          <el-input v-model.trim="form.competitor_name" aria-label="对手名" maxlength="128" />
-        </el-form-item>
-        <div class="date-fields">
-          <el-form-item label="签订合同时间">
-            <el-date-picker v-model="form.signed_on" type="date" value-format="YYYY-MM-DD" aria-label="签订合同时间"
-                            placeholder="选择签订日期" />
-          </el-form-item>
-          <el-form-item label="到期时间" :error="dateError">
-            <el-date-picker v-model="form.expires_on" type="date" value-format="YYYY-MM-DD" aria-label="到期时间"
-                            placeholder="选择到期日期" />
-          </el-form-item>
-        </div>
-        <el-form-item v-if="!editing && canFeedback" label="最新动态">
-          <el-input v-model.trim="form.initial_update" type="textarea" :rows="3" maxlength="6000" aria-label="最新动态" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="saving" @click="editorOpen = false">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="!!dateError" @click="saveProject">保存</el-button>
-      </template>
-    </el-dialog>
+    <CompetitorEditor v-model="editorOpen" :record="editing" :saving="saving" :can-write-update="canFeedback"
+                      append-update @save="saveProject" />
   </section>
 </template>
 
@@ -105,6 +80,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import CompetitorEditor from '@/components/CompetitorEditor.vue'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
@@ -173,8 +149,9 @@ const detailOpen = ref(false)
 const detail = ref(null)
 const recordDialog = ref(null)
 
+const competitorLabel = row => [row.competitor_name, row.school_name].filter(Boolean).join(' · ')
 const competitorRemoval = row => canDelete.value ? recordRemoval(
-  'competitor-project', row.id, `${row.school_name} · ${row.competitor_name}`, async () => {
+  'competitor-project', row.id, competitorLabel(row), async () => {
     if (detail.value?.id === row.id) {
       detailOpen.value = false
     }
@@ -202,36 +179,28 @@ function openDetail(row) {
 }
 
 const editorOpen = ref(false)
-const editorForm = ref()
 const editing = ref(null)
 const saving = ref(false)
-const form = reactive({ school_name: '', competitor_name: '', signed_on: null, expires_on: null, initial_update: '' })
-const dateError = computed(() => form.signed_on && form.expires_on && form.expires_on < form.signed_on
-  ? '到期时间不能早于签订合同时间' : '')
 
 function openEditor(row = null) {
   editing.value = row
-  Object.assign(form, {
-    school_name: row?.school_name || '', competitor_name: row?.competitor_name || '',
-    signed_on: row?.signed_on || null, expires_on: row?.expires_on || null, initial_update: '',
-  })
   editorOpen.value = true
 }
 
-async function saveProject() {
-  if (saving.value || dateError.value) return
+async function saveProject({ latest_update, ...fields }) {
+  if (saving.value) return
   saving.value = true
   try {
-    if (!await editorForm.value.validate().catch(() => false)) return
-    const { initial_update, ...fields } = form
     if (editing.value) {
-      const row = await api.put(`${endpoint}/${editing.value.id}`, { ...fields, expected_revision: editing.value.revision })
+      const row = await api.put(`${endpoint}/${editing.value.id}`, {
+        ...fields, latest_update, expected_revision: editing.value.revision,
+      })
       if (detail.value?.id === row.id) {
         Object.assign(detail.value, row)
         await recordDialog.value?.reload()
       }
     } else {
-      await api.post(endpoint, { ...fields, initial_update })
+      await api.post(endpoint, { ...fields, initial_update: latest_update })
     }
     ElMessage.success('对手信息已保存')
     editorOpen.value = false
@@ -258,8 +227,6 @@ defineExpose({ load, loading })
 .text-link:hover { text-decoration: underline; }
 .latest-update { margin: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
 .update-actions .el-button { margin-right: 12px; margin-left: 0; }
-.date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.date-fields .el-date-editor { width: 100%; }
 @media (max-width: 720px) {
   .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filters .el-input, .filters .el-date-editor { width: 100%; }

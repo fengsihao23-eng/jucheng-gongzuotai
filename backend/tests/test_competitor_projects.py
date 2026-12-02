@@ -69,6 +69,26 @@ def test_register_search_and_keep_competitor_history(client, login, db):
                       headers=reader).status_code == 400
 
 
+def test_school_is_optional_and_edit_appends_to_competitor_history(client, login):
+    editor = login("admin")
+    name = "仅对手名-" + uuid4().hex[:8]
+    created = data(client.post(ENDPOINT, json={"competitor_name": name}, headers=editor))
+    assert created["school_name"] == "" and created["signed_on"] is None and created["expires_on"] is None
+    assert client.post(ENDPOINT, json={"competitor_name": "   "}, headers=editor).status_code == 400
+    route = f"{ENDPOINT}/{created['id']}"
+    edit = {"competitor_name": name, "expected_revision": created["revision"]}
+    first = data(client.put(route, json={**edit, "school_name": "核对学校", "signed_on": "2026-10-01",
+        "expires_on": "2026-11-01", "latest_update": "首条动态"}, headers=editor))
+    edit["expected_revision"] = first["revision"]
+    assert client.put(route, json={**edit, "signed_on": "2026-12-01"}, headers=editor).status_code == 400
+    cleared = data(client.put(route, json={**edit, "school_name": "", "latest_update": "追加动态"}, headers=editor))
+    assert cleared["school_name"] == "" and cleared["signed_on"] == "2026-10-01" and cleared["expires_on"] == "2026-11-01"
+    result = data(client.get(ENDPOINT, params={"keyword": name}, headers=editor))
+    assert result["stats"]["records"] == 1 and result["stats"]["schools"] == 0
+    assert result["items"][0]["latest_update"] == "追加动态"
+    assert [row["content"] for row in data(client.get(route, headers=editor))["updates"]] == ["追加动态", "首条动态"]
+
+
 def test_competitor_permissions_shared_progress_and_removal(client, login, db):
     admin = login("admin")
     user = SysUser(wecom_userid="competitor_workflow", name="对手跟进专员", password_hash=hash_password(settings.demo_password))
@@ -99,6 +119,11 @@ def test_competitor_permissions_shared_progress_and_removal(client, login, db):
     assert client.post(ENDPOINT, json=fields, headers=actor).status_code == 403
 
     project = data(client.post(ENDPOINT, json={**fields, "initial_update": "旧动态"}, headers=admin))
+    grant(["competitor_projects"], ["competitor_projects:write"])
+    denied = client.put(f"{ENDPOINT}/{project['id']}", json={**fields, "expected_revision": project["revision"],
+        "latest_update": "越权追加"}, headers=actor)
+    assert denied.status_code == 403
+    grant(["competitor_projects"], ["competitor_projects:feedback"])
     target = f"/api/v1/record-followups/competitor-project/{project['id']}"
     existing = data(client.get(target, headers=actor))
     assert existing["can_feedback"] and existing["can_discuss"] and existing["legacy"][0]["content"] == "旧动态"

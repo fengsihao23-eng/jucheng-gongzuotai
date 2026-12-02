@@ -279,7 +279,7 @@ def _delete_competitor(db, p, kind, ident, ip):
     _need(p, "competitor_projects:delete")
     if kind == "competitor-project":
         row = _by_id(db, m.MktCompetitorProject, ident, "竞争对手项目")
-        _mark(db, p, row, f"{row.school_name} · {row.competitor_name}", ip)
+        _mark(db, p, row, " · ".join(filter(None, (row.school_name, row.competitor_name))), ip)
         return
     if kind == "competitor-discussion":
         entry = db.get(m.RecordFollowup, records.number(ident))
@@ -308,7 +308,7 @@ def _delete_competitor(db, p, kind, ident, ip):
     ).with_for_update())
     if mirror is not None:
         _mark(db, p, mirror, "对手动态", ip)
-    _mark(db, p, update, f"{project.school_name} · {project.competitor_name} · 动态", ip)
+    _mark(db, p, update, " · ".join(filter(None, (project.school_name, project.competitor_name, "动态"))), ip)
 
 
 def _delete_technical_order(db, p, ident, ip):

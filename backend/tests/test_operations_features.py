@@ -139,6 +139,7 @@ def test_cross_project_manager_can_add_first_competitor_without_team_membership(
     assert detail["can_manage"] and "competitors" in detail["visible_sections"]
     assert data(client.get(path, headers=admin)) == {"items": [], "can_edit": True, "can_delete": False}
     row = data(client.post(path, headers=admin, json={"name": "体育服务商"}))
+    assert row["school_name"] == "" and row["signed_on"] is None and row["expires_on"] is None
     saved = data(client.put(f"{path}/{row['id']}", headers=admin, json={
         "name": row["name"], "response": "跟进实施方案", "expected_revision": row["revision"]}))
     assert saved["response"] == "跟进实施方案"
@@ -146,6 +147,24 @@ def test_cross_project_manager_can_add_first_competitor_without_team_membership(
     delete = client.request("DELETE", f"/api/v1/record-deletions/operation-competitor/{row['id']}",
                             headers=admin, json=deletion_body())
     assert delete.status_code == 403
+
+
+def test_operations_competitor_template_preserves_legacy_notes(client, login, db):
+    admin = login("admin")
+    project = data(client.post(BASE, headers=admin, json=project_body(db, enabled_sections=["competitors"])))
+    path = f"{BASE}/{project['id']}/competitors"
+    row = data(client.post(path, headers=admin, json={"name": "业务对手", "details": "已有对手情况", "response": "已有应对计划"}))
+    url = f"{path}/{row['id']}"
+    fields = {"name": row["name"], "school_name": None, "signed_on": "2026-10-01", "expires_on": "2026-11-01",
+              "latest_update": "新动态", "expected_revision": row["revision"]}
+    saved = data(client.put(url, headers=admin, json=fields))
+    assert saved["school_name"] == "" and saved["latest_update"] == "新动态"
+    assert saved["signed_on"] == "2026-10-01" and saved["expires_on"] == "2026-11-01"
+    assert saved["details"] == "已有对手情况" and saved["response"] == "已有应对计划"
+    assert client.put(url, headers=admin, json={
+        "name": row["name"], "signed_on": "2026-12-01", "expected_revision": saved["revision"]}).status_code == 400
+    assert client.post(path, headers=admin, json={"school_name": "某学校", "name": "  "}).status_code == 400
+    assert data(client.get(path, headers=admin))["items"] == [saved]
 
 
 def test_user_list_categories_project_and_personal_access(client, login, db):

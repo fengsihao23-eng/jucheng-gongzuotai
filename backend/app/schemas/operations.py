@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from app.core.permission_catalog import OPERATION_SECTIONS
+from app.schemas.competitors import CompetitorFields, CompetitorName, CompetitorUpdateText
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=6000)]
@@ -38,10 +39,11 @@ class ProjectIn(Input):
         default=None, ge=0, description="编辑标准功能时传入当前功能版本；未配置的历史项目为0。")
 
 
-class CompetitorIn(Input):
-    name: Name
+class CompetitorIn(CompetitorFields):
+    name: CompetitorName
     details: Note = ""
     response: Note = ""
+    latest_update: CompetitorUpdateText = ""
 
 
 class CompetitorEditIn(CompetitorIn):

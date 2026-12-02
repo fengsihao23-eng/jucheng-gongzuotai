@@ -4,9 +4,10 @@ from sqlalchemy import select
 from app.core.audit import snapshot
 from app.core.response import conflict, forbidden, not_found
 from app.models import OpsCompetitor, OpsMember, SysUser
+from app.schemas.competitors import validate_competitor_dates
 from app.services import operations_scope as scope, operations_service as ops
 
-FIELDS = ["name", "details", "response", "updated_by", "revision"]
+FIELDS = ["name", "school_name", "signed_on", "expires_on", "latest_update", "details", "response", "updated_by", "revision"]
 
 
 def _team_can_edit(db, p, project):
@@ -51,6 +52,7 @@ def save(db, p, project_id, body, competitor_id=None):
         if row.revision != body.expected_revision:
             raise conflict("对手信息已更新，请重新打开后保存")
         revision = row.revision + 1
-    values = body.model_dump(exclude={"expected_revision"})
+    values = body.model_dump(exclude={"expected_revision"}, exclude_unset=competitor_id is not None)
+    validate_competitor_dates(values, row)
     ops._write(db, p, row, {**values, "updated_by": p.id, "revision": revision}, FIELDS)
     return _item(row, p.user.name)

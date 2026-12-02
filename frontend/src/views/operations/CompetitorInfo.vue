@@ -12,7 +12,19 @@
           <h3>{{ row.name }}</h3>
           <el-button v-if="data.can_edit" type="primary" link :aria-label="`编辑对手 ${row.name}`" @click="openEditor(row)">编辑</el-button>
         </div>
-        <dl v-if="row.details || row.response">
+        <dl v-if="row.school_name || row.signed_on || row.expires_on || row.latest_update || row.details || row.response">
+          <template v-if="row.school_name">
+            <dt>学校名</dt><dd>{{ row.school_name }}</dd>
+          </template>
+          <template v-if="row.signed_on">
+            <dt>签订合同时间</dt><dd>{{ row.signed_on }}</dd>
+          </template>
+          <template v-if="row.expires_on">
+            <dt>到期时间</dt><dd>{{ row.expires_on }}</dd>
+          </template>
+          <template v-if="row.latest_update">
+            <dt>最新动态</dt><dd>{{ row.latest_update }}</dd>
+          </template>
           <template v-if="row.details">
             <dt>对手情况</dt><dd>{{ row.details }}</dd>
           </template>
@@ -25,34 +37,16 @@
     </div>
     <el-empty v-else-if="data" description="暂无对手信息" :image-size="64" />
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑对手信息' : '添加对手信息'"
-      width="min(580px, calc(100vw - 24px))" append-to-body destroy-on-close
-      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
-      <el-form ref="formRef" :model="form" label-position="top" @submit.prevent="save">
-        <el-form-item label="对手名称" prop="name" :rules="[{ required: true, whitespace: true, message: '填写对手名称' }]">
-          <el-input v-model="form.name" maxlength="128" aria-label="对手名称" />
-        </el-form-item>
-        <el-form-item label="对手情况">
-          <el-input v-model="form.details" type="textarea" :rows="4" maxlength="6000" aria-label="对手情况"
-            placeholder="填写对手的方案、进展或已知优势。" />
-        </el-form-item>
-        <el-form-item label="应对计划">
-          <el-input v-model="form.response" type="textarea" :rows="3" maxlength="6000" aria-label="应对计划" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="saving" @click="editorOpen = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
-      </template>
-    </el-dialog>
+    <CompetitorEditor v-model="editorOpen" :record="editing" :saving="saving" @save="save" />
   </section>
 </template>
 
 <script setup>
 import { recordRemoval } from '@/composables/useRecordDeletion'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import CompetitorEditor from '@/components/CompetitorEditor.vue'
 import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 
@@ -87,22 +81,19 @@ async function load(quiet = false) {
 const editorOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
-const formRef = ref()
-const form = reactive({ name: '', details: '', response: '' })
 
 function openEditor(row = null) {
-  editing.value = row
-  Object.assign(form, { name: row?.name || '', details: row?.details || '', response: row?.response || '' })
+  editing.value = row ? { ...row, competitor_name: row.name } : null
   editorOpen.value = true
 }
 
-async function save() {
-  if (saving.value || !await formRef.value.validate().catch(() => false)) return
+async function save({ competitor_name: name, ...fields }) {
+  if (saving.value) return
   saving.value = true
   try {
     const row = editing.value
-    if (row) await api.put(`${endpoint.value}/${row.id}`, { ...form, expected_revision: row.revision })
-    else await api.post(endpoint.value, form)
+    if (row) await api.put(`${endpoint.value}/${row.id}`, { ...fields, name, expected_revision: row.revision })
+    else await api.post(endpoint.value, { ...fields, name })
     editorOpen.value = false
     ElMessage.success('对手信息已保存')
     load()
