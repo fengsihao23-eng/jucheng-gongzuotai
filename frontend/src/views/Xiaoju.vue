@@ -474,7 +474,7 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .field-hint, .credential-note { font-size: 11px; line-height: 1.7; color: var(--jc-ink-3); }
 .setup-actions, .callback-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .setup-actions :deep(.el-button), .callback-actions :deep(.el-button) { margin-left: 0; }
-.workbuddy-output pre { padding: 12px; margin: 10px 0; border-radius: 8px; background: #202637; color: #e9e5dc; font: 11px/1.7 Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workbuddy-output pre { padding: 12px; margin: 10px 0; border-radius: 8px; background: #202637; color: #e9e5dc; font: 11px/1.7 var(--jc-font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .output-heading { display: flex; justify-content: space-between; font-size: 12px; }
 .connection-result { margin-top: 16px; padding: 12px; border: 1px solid var(--jc-line); border-radius: 8px; font-size: 12px; line-height: 1.8; }
 .connection-result.success { border-left: 3px solid var(--jc-up); }

@@ -60,7 +60,7 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
 .md :deep(hr) { margin: 28px 0; border: 0; border-top: 1px solid var(--jc-line); }
 .md :deep(a) { color: #295da8; text-decoration: underline; text-decoration-color: #295da850; text-underline-offset: 3px; }
 .md :deep(a:hover) { text-decoration-color: currentColor; }
-.md :deep(code) { padding: 2px 5px; border: 1px solid #e8e8e8; border-radius: 5px; background: #f5f5f5; font: .85em/1.6 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; }
+.md :deep(code) { padding: 2px 5px; border: 1px solid #e8e8e8; border-radius: 5px; background: #f5f5f5; font: .85em/1.6 var(--jc-font); }
 .md :deep(pre) { margin: 16px 0; padding: 18px; overflow-x: auto; border-radius: 12px; background: #f7f7f8; line-height: 1.65; tab-size: 4; }
 .md :deep(pre code) { padding: 0; border: 0; border-radius: 0; background: transparent; color: #24292f; font-size: 13px; white-space: pre; overflow-wrap: normal; }
 .md :deep(.md-code) { margin: 20px 0; overflow: hidden; border: 1px solid #e8e8e8; border-radius: 14px; background: #f7f7f8; }

@@ -229,7 +229,7 @@ onMounted(load)
 <style scoped>
 .token-box { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--jc-surface-2); border: 1px solid var(--jc-line); border-radius: 6px; }
 .token-box code { flex: 1; word-break: break-all; }
-.code { margin: 0; padding: 14px; background: #1f2230; color: #e8e4da; border-radius: 8px; font: 12.5px/1.6 "SF Mono", Menlo, monospace; overflow: auto; max-height: 260px; }
+.code { margin: 0; padding: 14px; background: #1f2230; color: #e8e4da; border-radius: 8px; font: 12.5px/1.6 var(--jc-font); overflow: auto; max-height: 260px; }
 .test { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
 .test.ok { background: var(--jc-up-bg); color: var(--jc-up); }
 .test.bad { background: var(--jc-down-bg); color: var(--jc-down); }

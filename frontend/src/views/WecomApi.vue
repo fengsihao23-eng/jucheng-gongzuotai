@@ -352,9 +352,9 @@ onMounted(loadAll)
 .result { margin-top: 18px; border-top: 1px dashed var(--jc-line-2); padding-top: 14px; }
 .err { color: var(--jc-down); font-size: 13px; margin: 8px 0 0; }
 .json { margin: 10px 0 0; padding: 12px 14px; background: var(--jc-bg-2); border-radius: 8px; max-height: 420px; overflow: auto;
-  font-family: var(--jc-mono-font, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+  font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
 .empty { padding: 60px 20px; text-align: center; font-size: 13px; }
-.mono :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.mono :deep(textarea) { font-size: 12px; }
 @media (max-width: 980px) {
   .console { grid-template-columns: 1fr; }
   .tree-panel { min-height: 320px; }
