@@ -76,7 +76,7 @@
         { label: '合同金额', value: item.contract.amount_note || (moneyText(item.contract.amount) + ' 元') },
         { label: '待回款金额', value: moneyText(item.contract.outstanding) + ' 元' },
       ] : []" :history-entries="nativeHistory" :close-locked="saving" progress-hint="说明客户沟通、付款审批和预计到账情况。">
-      <template v-if="!item">
+      <template v-if="!item" #default>
         <el-alert v-if="unavailable" :title="unavailable" type="warning" :closable="false" show-icon>
           <el-button link type="primary" @click="load()">重试</el-button>
         </el-alert>
