@@ -117,7 +117,9 @@ try {
     })
   }
   await step('03d', '一般项目可记录问题和下次跟进安排', async () => {
-    const project = (await call('admin', 'GET', '/projects', { scope: 'general' })).items[0]
+    const project = await call('admin', 'POST', '/projects', {
+      name: '一般项目跟进验收', business_line: 'XY', customer_name: '演示学校', owner_id: admin.id, is_key: false,
+    })
     await desktop.goto(`${WEB}/projects/${project.project_code}`)
     const panel = desktop.locator('section.panel').filter({ has: desktop.getByRole('heading', { name: '项目跟踪反馈' }) })
     await panel.getByPlaceholder('填写今日进展、重点事件或风险').fill('已核对本期交付记录。')
