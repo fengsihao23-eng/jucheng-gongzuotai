@@ -2,6 +2,11 @@
   <div v-loading="loading">
     <div class="tools">
       <h3>{{ label }}</h3>
+      <div v-if="kind === 'device_maintenance'" class="category-buttons" role="group" aria-label="设备运维类别">
+        <el-button v-for="(name, key) in deviceCustomerCategories" :key="key"
+          :type="customerCategory === key ? 'primary' : 'default'" :aria-pressed="customerCategory === key"
+          @click="customerCategory = customerCategory === key ? '' : key">{{ name }}</el-button>
+      </div>
       <el-input v-model="keyword" clearable :placeholder="searchPlaceholder" aria-label="维护记录搜索" />
       <el-select v-model="status" clearable placeholder="跟进状态" aria-label="维护记录状态">
         <el-option v-for="(name, key) in statuses" :key="key" :value="key" :label="name" />
@@ -9,7 +14,7 @@
       <span class="jc-spacer" />
       <el-button v-if="data?.can_manage" type="primary" @click="edit()">新增{{ label }}</el-button>
     </div>
-    <AlarmMaintenanceLedger v-if="hasWorkbook || kind === 'customers'" :kind="kind" :rows="filtered" :keyword="keyword" :status="status"
+    <AlarmMaintenanceLedger v-if="hasWorkbook || kind === 'customers'" :kind="kind" :rows="filtered" :keyword="keyword" :status="status" :category="customerCategory"
       :row-class-name="rowClassName" @row-contextmenu="maintenanceMenu">
       <template #action="{ row }">
         <el-button link type="primary" @click="edit(row)">{{ row.can_edit ? '查看 / 更新' : '查看详情' }}</el-button>
@@ -19,6 +24,9 @@
       <p v-if="['arrears', 'collection_maintenance'].includes(kind)" class="jc-small jc-muted">按项目维护欠费与回款跟进记录。登记金额用于运营跟踪，财务到账及合同统计仍以原财务来源为准。</p>
       <el-table :data="filtered" empty-text="暂无维护记录" :row-class-name="rowClassName" @row-contextmenu="maintenanceMenu">
       <el-table-column prop="title" label="事项 / 客户资料" min-width="180" /><el-table-column prop="customer_name" label="客户" min-width="130" />
+      <el-table-column v-if="kind === 'device_maintenance'" label="类别" width="86">
+        <template #default="{ row }">{{ deviceCustomerCategories[row.customer_category] || '—' }}</template>
+      </el-table-column>
       <el-table-column v-if="kind === 'device_maintenance'" prop="device_name" label="设备" min-width="130" />
       <el-table-column v-if="['arrears','collection_maintenance'].includes(kind)" label="金额（元）" min-width="130" align="right"><template #default="{row}">{{ row.amount == null ? '未登记' : money(row.amount) }}</template></el-table-column>
       <el-table-column prop="owner_name" label="负责人" width="105" /><el-table-column prop="due_on" label="下次处理日期" width="120" />
@@ -71,7 +79,7 @@ import api from '@/api/client'
 import { money, datetime } from '@/utils/format'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import AlarmMaintenanceLedger from './AlarmMaintenanceLedger.vue'
-import { alarmColumns, formatAlarmValue } from './alarmMaintenance'
+import { alarmColumns, deviceCustomerCategories, formatAlarmValue } from './alarmMaintenance'
 import { announceChange } from './shared'
 const removalAuth = useAuth()
 
@@ -79,6 +87,7 @@ const props=defineProps({project:Object,active:Boolean,kind:String,label:String}
 const statuses={open:'待处理',processing:'处理中',done:'已完成'}
 const data=ref(null),keyword=ref(''),status=ref(''),loading=ref(false),saving=ref(false),opened=ref(false),formRef=ref(),form=reactive({}),history=ref([]),readOnly=ref(false)
 const sourceRow = ref(null)
+const customerCategory = ref('')
 const hasWorkbook = computed(() => data.value?.items.some(row => row.workbook_row))
 const searchPlaceholder = computed(() => {
   if (props.kind === 'customers') return '搜索单位 / 联系人 / 电话'
@@ -93,6 +102,7 @@ const amountLabel = computed(() => {
 const filtered = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   const rows = (data.value?.items || []).filter(row => {
+    if (props.kind === 'device_maintenance' && customerCategory.value && row.customer_category !== customerCategory.value) return false
     if (status.value && row.status !== status.value) return false
     if (!query) return true
     const fields = [row.title, row.customer_name, row.owner_name, row.device_name]
@@ -131,4 +141,6 @@ const maintenanceMenu = rowDeletion(row => (removalAuth.hasDeleteGrant || row.ca
 .workbook-source dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(176px,1fr)); gap:12px; margin:0; }
 .workbook-source dt { color:var(--jc-ink-3); font-size:12px; }
 .workbook-source dd { margin:4px 0 0; overflow-wrap:anywhere; }
+.category-buttons { display:flex; gap:6px; }
+.category-buttons .el-button + .el-button { margin-left:0; }
 </style>

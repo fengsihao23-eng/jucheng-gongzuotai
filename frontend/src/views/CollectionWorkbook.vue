@@ -85,8 +85,7 @@
           >
             <el-table-column label="合同名称 / 客户" width="220">
               <template #default="{ row }">
-                <button type="button" class="contract-link-btn jc-ellipsis" :title="row.name"
-                  aria-haspopup="dialog" @click.stop="showFeedback(row, periodData.source.revision)">{{ row.name }}</button>
+                <CollectionContractName :name="row.name" @open="showFeedback(row, periodData.source.revision)" />
                 <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
               </template>
             </el-table-column>
@@ -110,7 +109,7 @@
                 </div>
               </template>
             </el-table-column>
-            <LatestFollowupColumns />
+            <LatestFollowupColumns :preview="false" />
             <el-table-column label="操作" width="100" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" aria-haspopup="dialog"
@@ -173,8 +172,7 @@
             <el-table-column label="合同名称 / 客户" :width="receipts ? undefined : 220" :min-width="receipts ? 270 : undefined">
               <template #default="{ row }">
                 <router-link v-if="receipts" :to="detailLink(row)" :title="row.name" class="contract-link jc-ellipsis" @click.stop>{{ row.name }}</router-link>
-                <button v-else type="button" class="contract-link-btn jc-ellipsis" :title="row.name"
-                  aria-haspopup="dialog" @click.stop="showFeedback(row)">{{ row.name }}</button>
+                <CollectionContractName v-else :name="row.name" @open="showFeedback(row)" />
                 <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
               </template>
             </el-table-column>
@@ -202,7 +200,7 @@
             <el-table-column v-if="receipts" label="来源" min-width="116" show-overflow-tooltip>
               <template #default="{ row }">{{ row.profile === 'sales' ? '2026年销售合同' : '2026年前合同' }}</template>
             </el-table-column>
-            <LatestFollowupColumns v-else />
+            <LatestFollowupColumns v-else :preview="false" />
             <el-table-column label="操作" :width="receipts ? 145 : 100" :fixed="receipts ? false : 'right'">
               <template #default="{ row }">
                 <div v-if="receipts" class="row-ops">
@@ -235,6 +233,7 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import CollectionReportSection from '@/components/CollectionReportSection.vue'
 import CollectionHeaderActions from '@/components/CollectionHeaderActions.vue'
+import CollectionContractName from '@/components/CollectionContractName.vue'
 import CollectionOverduePanel from '@/components/CollectionOverduePanel.vue'
 import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
@@ -450,20 +449,6 @@ onBeforeUnmount(() => { requestId++; periodRequest++ })
 .collection-results { scroll-margin-top: calc(var(--jc-header-h) + 16px); }.collection-results:focus { outline: none; }
 .collection-table :deep(.el-table__row) { cursor: pointer; }
 .contract-link { display: block; font-weight: 600; }
-.contract-link-btn {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  font-weight: 600;
-  color: var(--jc-brand);
-  text-align: left;
-  cursor: pointer;
-}
-.contract-link-btn:hover { text-decoration: underline; }
 .owner-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
 .row-ops { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pagination { display: flex; justify-content: flex-end; overflow: auto; padding: 14px 16px; }

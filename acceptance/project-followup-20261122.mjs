@@ -213,7 +213,8 @@ try {
     await card.scrollIntoViewIfNeeded()
     const result = await snap(mobile, '08-待开拓学校任务卡')
     await card.click()
-    await mobile.getByRole('heading', { name: '跟进反馈', exact: true }).waitFor()
+    await mobile.getByRole('dialog', { name: '跟进反馈', exact: true })
+      .getByRole('heading', { name: '青禾实验学校', exact: true }).waitFor()
     return result
   })
 } finally { await browser.close() }

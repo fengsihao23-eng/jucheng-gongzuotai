@@ -39,7 +39,8 @@ try {
   const operations = await call('wujun', 'POST', '/operations', { name: `团队权限验收 ${marker}`, owner_id: managerId })
   const operationPath = `/operations/${operations.id}`
   await call('wujun', 'POST', operationPath + '/members', { user_id: teammate.id, role: 'member' })
-  const school = await call('wujun', 'POST', operationPath + '/schools', { name: '智慧教室试点学校' })
+  const schoolName = '智慧教室试点学校'
+  const school = await call('wujun', 'POST', operationPath + '/schools', { name: schoolName })
   const opsTask = await call('wujun', 'POST', operationPath + '/tasks', {
     title: taskTitle, owner_id: managerId, due_date: '2026-12-09', description: '确认交接资料的份数和签收情况。',
   })
@@ -48,10 +49,10 @@ try {
     await manager.goto(WEB + operationPath)
     await manager.getByRole('tab', { name: '市场开拓', exact: true }).click()
     await button(manager, '查看学校跟进：智慧教室试点学校').click()
-    const schoolDialog = dialog(manager, school.name)
-    assert.equal(await schoolDialog.locator('.el-drawer').count(), 0)
-    await button(schoolDialog, '填写跟进反馈').click()
+    const schoolDialog = dialog(manager, schoolName)
     const feedback = dialog(manager, '跟进反馈')
+    await wait(feedback.getByRole('heading', { name: schoolName, exact: true }))
+    assert.equal(await schoolDialog.count(), 0)
     await feedback.getByRole('radiogroup', { name: '完成情况', exact: true }).getByText('已完成', { exact: true }).click()
     await feedback.getByRole('textbox', { name: '完成结果', exact: true }).fill('已与校方核对交接资料，校方确认首批设备清单。')
     await feedback.getByRole('textbox', { name: '下一步', exact: true }).fill('安排试点安装并保留签收记录。')
@@ -59,6 +60,8 @@ try {
     const evidence = await capture(manager, '01-学校跟进反馈弹窗')
     await button(feedback, '提交进展').click()
     await feedback.waitFor({ state: 'hidden' })
+    await button(manager, '查看学校跟进：智慧教室试点学校').click()
+    await button(feedback, '学校档案与过程').click()
     await wait(schoolDialog.getByText('已与校方核对交接资料，校方确认首批设备清单。', { exact: true }))
     assert.equal((await call('wujun', 'GET', `${operationPath}/schools/${school.id}/visits`)).items[0].status, 'done')
     return evidence

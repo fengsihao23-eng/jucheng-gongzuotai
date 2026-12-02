@@ -113,11 +113,13 @@ try {
     await manager.getByRole('tab', { name: '市场开拓', exact: true }).click()
     await button(manager, `查看学校跟进：${schoolName}`).click()
     const schoolDialog = dialog(manager, schoolName)
-    await button(schoolDialog, '填写跟进反馈').click()
     const feedback = dialog(manager, '跟进反馈')
     await feedback.getByRole('textbox', { name: '目前进度情况', exact: true }).fill('校方已核对现场签到记录。')
     await selectFiles(manager, feedback, [files[0]])
     await submit(manager, feedback, '提交进展', `/schools/${school.id}/visits`)
+    await feedback.waitFor({ state: 'hidden' })
+    await button(manager, `查看学校跟进：${schoolName}`).click()
+    await button(feedback, '学校档案与过程').click()
     await download(manager, schoolDialog, files[0])
   })
 
@@ -126,7 +128,7 @@ try {
       name: '零星回款附件验收', customer: '试点客户', owner_id: admin.id, expected_amount: 100, due_on: '2026-12-05',
     })
     await manager.goto(`${WEB}/collections/sporadic?project=${project.id}`)
-    const feedback = dialog(manager, '零星回款任务详情')
+    const feedback = dialog(manager, '跟踪反馈')
     await feedback.getByRole('textbox', { name: '目前进度情况', exact: true }).fill('已和客户确认回款安排。')
     await selectFiles(manager, feedback, [files[0]])
     await submit(manager, feedback, '提交进展', `/record-followups/sporadic-collection/${project.id}`)

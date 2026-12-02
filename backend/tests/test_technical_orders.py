@@ -9,7 +9,7 @@ from app.core.security import hash_password
 from app.core.timeutil import TZ
 from app.integration.wecom.mock import put_approval
 from app.models import SyncWecomApproval, SysDepartment, SysUser, SysUserPermission
-from app.services import dispatch_service, technical_orders
+from app.services import dict_service, dispatch_service, technical_orders
 from app.services.technical_order_source import DETAIL_KEY
 from conftest import data, deletion_body
 
@@ -174,3 +174,56 @@ def test_reconcile_refreshes_existing_work_orders_and_preserves_missing_node(db,
     assert original.status == 2 and original.detail[DETAIL_KEY]["completed_at"] is None
     assert original.detail["approved_time"] is not None
     assert db.scalar(select(SyncWecomApproval).where(SyncWecomApproval.sp_no == initial["sp_no"])).id == original.id
+
+
+def test_type_breakdown_and_department_lead(client, login, db):
+    department = SysDepartment(dept_code="TQATYPE", name="技术服务部")
+    db.add(department)
+    db.flush()
+    password_hash = hash_password(settings.demo_password)
+    worker = SysUser(wecom_userid="tech_type_worker", name="分类验收工程师", department_id=department.id,
+                     position="技术支持工程师", password_hash=password_hash)
+    lead = SysUser(wecom_userid="tech_type_lead", name="牵头人验收", password_hash=password_hash)
+    db.add_all([worker, lead])
+    db.flush()
+    db.add(SysUserPermission(user_id=lead.id, menus=["technical_orders"],
+                             buttons=["technical_orders:department"], data_scope="self", sections={}))
+    dict_service.put(db, "technical_orders", "lead", {"userid": lead.wecom_userid})
+    db.commit()
+
+    orders = [
+        (_approval("type-form", worker.wecom_userid, _time(2, 8, month=4), _time(2, 10, month=4), _time(2, 15, month=4)),
+         {"工单主题": "设备故障", "工单类型": "现场确认", "备注": "已确认交接"}),
+        (_approval("type-carryover", worker.wecom_userid, _time(31, 15, month=3), _time(1, 10, month=4), _time(1, 13, month=4)),
+         {"工单主题": "设备安装调试"}),
+        (_approval("type-unclear", worker.wecom_userid, _time(3, 13, month=4)),
+         {"工单主题": "安装及故障维修", "单选": "智慧校园"}),
+        (_approval("type-external", "admin", _time(2, 9, month=4)), {"工单主题": "设备巡检"}),
+    ]
+    for approval, fields in orders:
+        approval["fields"].update(fields)
+        _deliver(client, approval)
+
+    endpoint = "/api/v1/technical-orders"
+    params = {"month": "2026-04", "scope": "all", "page_size": 1}
+    report = data(client.get(endpoint, params=params, headers=login(lead.wecom_userid)))
+    assert report["scope"] == "department" and report["lead_name"] == lead.name
+    assert report["total"] == 2 and len(report["items"]) == 1
+    breakdown = {row["order_type"]: row for row in report["type_breakdown"]}
+    assert set(breakdown) == {"现场确认", "安装调试", "未分类"}
+    assert all(row["owner_id"] == worker.wecom_userid for row in breakdown.values())
+    assert sum(row["order_count"] for row in breakdown.values()) == report["totals"]["order_count"] == 2
+    assert sum(row["completed_count"] for row in breakdown.values()) == report["totals"]["completed_count"] == 2
+    assert breakdown["安装调试"]["carryover_completed_count"] == 1
+
+    filtered = data(client.get(endpoint, params={**params, "basis": "completed", "order_type": "现场确认"},
+                               headers=login(lead.wecom_userid)))
+    assert filtered["type_breakdown"] == report["type_breakdown"]
+    [order] = filtered["items"]
+    assert order["sp_no"] == "TECH-TEST-type-form" and order["order_type_source"] == "form"
+    assert order["remarks"] == "已确认交接"
+    own = data(client.get(endpoint, params={**params, "basis": "completed", "order_type": "安装调试"},
+                          headers=login(worker.wecom_userid)))
+    assert own["scope"] == "mine" and own["items"][0]["order_type_source"] == "subject"
+    admin = data(client.get(endpoint, params={**params, "order_type": "巡检维护"}, headers=login("admin")))
+    assert admin["total"] == 1 and admin["items"][0]["owner_id"] == "admin"

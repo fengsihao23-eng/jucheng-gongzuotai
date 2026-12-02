@@ -1,6 +1,7 @@
 <template>
   <div>
-    <OutreachGoals v-if="mode === 'outreach' && can('tasks')" :project="project" @saved="emit('saved')" @open-task="t => emit('open-task',t)" />
+    <OutreachGoals v-if="mode === 'outreach' && can('tasks')" :project="project"
+      @saved="emit('saved')" @open-goal="openGoal" @open-task="t => emit('open-task', t)" />
     <IncomeOverview v-if="mode === 'income'" :project="project" @open-school="id => selectedId=id" @saved="emit('saved')" />
     <div class="jc-grid c3">
       <Kpi label="项目学校" :value="project.schools.length" unit="所" :hint="can('outreach') ? `高意向 ${project.schools.filter(s => s.potential === 'high' && !['lost', 'operating', 'won'].includes(s.stage)).length} 所` : ''" />
@@ -14,7 +15,7 @@
     <template v-if="mode === 'outreach' && lifecycle === 'prospect'">
       <div v-if="schools.length" class="prospect-cards" aria-label="待开拓学校任务卡">
         <button v-for="school in schools" :key="school.id" type="button" class="prospect-card"
-          :aria-label="`查看学校跟进：${school.name}`" @click="selectedId = school.id" @contextmenu.prevent="openMenu(school, null, $event)">
+          :aria-label="`查看学校跟进：${school.name}`" @click="openSchool(school)" @contextmenu.prevent="openMenu(school, null, $event)">
           <span class="jc-row between"><strong>{{ school.name }}</strong><StatusPill :text="STAGES[school.stage]" tone="brand" /></span>
           <span class="jc-muted jc-small">{{ school.region }} · {{ POTENTIAL[school.potential] }}意向</span>
           <span>{{ school.latest_visit?.content || '尚未登记实际跟进' }}</span>
@@ -25,7 +26,7 @@
       </div>
       <el-empty v-else description="没有符合条件的待开拓学校" :image-size="60" />
     </template>
-    <el-table v-else :data="schools" @row-click="s => selectedId = s.id" @row-contextmenu="openMenu">
+    <el-table v-else :data="schools" @row-click="openSchool" @row-contextmenu="openMenu">
       <el-table-column prop="name" label="学校" min-width="190" />
       <el-table-column v-if="mode !== 'procurement'" prop="region" label="区域" width="100" />
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="阶段 / 意向" width="150"><template #default="{ row }">{{ STAGES[row.stage] }}<div class="jc-small jc-muted">意向 · {{ POTENTIAL[row.potential] }}</div></template></el-table-column>
@@ -39,13 +40,16 @@
         </template>
       </el-table-column>
       <el-table-column v-if="mode === 'outreach'" label="最近实际跟进" min-width="200"><template #default="{ row }"><template v-if="row.latest_visit">{{ row.latest_visit.occurred_on }} · {{ row.latest_visit.author }}<p class="jc-small">{{ row.latest_visit.content }}</p></template><span v-else class="jc-muted">尚未登记</span></template></el-table-column>
-      <el-table-column width="105"><template #default="{ row }"><el-button link type="primary" @click.stop="selectedId = row.id">{{ labels[mode] }}</el-button></template></el-table-column>
+      <el-table-column width="105"><template #default="{ row }"><el-button link type="primary" @click.stop="openSchool(row)">{{ labels[mode] }}</el-button></template></el-table-column>
     </el-table>
     <p v-if="mode !== 'outreach'" class="jc-muted jc-small">{{ project.financials.note }}</p>
     <el-alert v-if="mode === 'procurement' && (project.financials.unpriced_count || project.financials.review_count)" :title="`${project.financials.unpriced_count || 0} 条未标价，${project.financials.review_count || 0} 条需核对金额或设备去向，请打开学校清单查看说明。`" type="warning" :closable="false" />
     <el-collapse v-if="mode === 'directory' && project.import_batches?.length" class="mt-16"><el-collapse-item title="已导入资料与核对说明" name="sources"><div v-for="b in project.import_batches" :key="b.id"><b>{{ b.source_name }}</b><p class="jc-small">{{ b.result.rows }} 条记录 · 已登记金额 {{ money(b.result.amount) }}</p><p v-for="(n, i) in b.result.notes" :key="i" class="jc-muted jc-small">{{ n }}</p></div></el-collapse-item></el-collapse>
     <Panel v-if="mode === 'income' && project.financials.daily.length" title="每日收入" class="mt-16"><Chart :option="incomeChart" height="240px" /></Panel>
     <Panel v-if="mode === 'income' && project.unassigned_incomes?.length" title="项目公共收入（未分摊学校）" :sub="`合计 ${money(project.financials.unassigned_income)}，已计入累计登记收入`" class="mt-16"><el-table :data="project.unassigned_incomes" max-height="300" @row-contextmenu="projectIncomeMenu"><el-table-column prop="income_date" label="收款日期" width="130" /><el-table-column label="金额（元）" width="130"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="note" label="来源与说明" min-width="300" show-overflow-tooltip /></el-table></Panel>
+
+    <SchoolFollowup v-if="feedbackSchool && project.can_record_visits" :key="feedbackSchool.id"
+      :project="project" :school="feedbackSchool" direct @saved="emit('saved')" @closed="closeFeedback" />
 
     <el-dialog :model-value="!!selected" @update:model-value="v => { if (!v) selectedId = null }"
       :title="selected?.name || '学校资料'" class="ops-task-dialog" width="min(1050px, calc(100vw - 40px))"
@@ -166,6 +170,21 @@ const schoolTab = ref(initialTab())
 // 待开拓只列已判定阶段的学校；来源为采购清单、阶段未判定的学校不进入开拓视图（在「全部学校」仍可查）。
 const schools = computed(() => props.project.schools.filter(s => s.name.includes(search.value) && (!can('outreach') || ((!stage.value || stage.value === s.stage) && (!highOnly.value || s.potential === 'high'))) && (props.mode !== 'outreach' || lifecycle.value === 'all' || (lifecycle.value === 'existing' ? ['won', 'operating'].includes(s.stage) : !['won', 'operating', 'lost', 'unknown'].includes(s.stage)))))
 const selected = computed(() => props.project.schools.find(s => s.id === selectedId.value))
+const feedbackSchoolId = ref(null)
+const feedbackSchool = computed(() => props.project.schools.find(s => s.id === feedbackSchoolId.value))
+function openSchool(school) {
+  if (props.mode === 'outreach' && props.project.can_record_visits) feedbackSchoolId.value = school.id
+  else selectedId.value = school.id
+}
+function openGoal(goal) {
+  const school = props.project.schools.find(s => s.id === goal.school_id)
+  if (school) openSchool(school)
+  else emit('open-task', goal)
+}
+function closeFeedback(showDetails) {
+  if (showDetails) selectedId.value = feedbackSchoolId.value
+  feedbackSchoolId.value = null
+}
 const marketTasks = id => props.project.tasks.filter(t => t.school_id === id && t.kind === 'outreach')
 const schoolTasks = computed(() => props.mode === 'outreach' ? marketTasks(selectedId.value) : props.project.tasks.filter(t => t.school_id === selectedId.value))
 function assignSchool() { const row = selected.value; selectedId.value = null; emit('assign-school', row) }

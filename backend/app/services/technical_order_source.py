@@ -1,5 +1,7 @@
 """从企微「项目工单」的流程节点提取统计所需的字段。"""
 from datetime import datetime
+import re
+import unicodedata
 
 from app.integration.wecom.base import ApprovalDto
 
@@ -9,6 +11,27 @@ ACTIVE_STATUSES = (1, 2)
 HANDLING, APPROVAL = 3, 1
 HANDLED, AGREED = 14, 2
 TRANSFER_ACTIONS = (15, 4)
+TYPE_FIELDS = ("工单类型", "工单类别", "工单分类", "服务类型")
+SUBJECT_TYPES = {
+    "故障维修": re.compile(r"故障|维修|报修|修复|排障|掉线|离线|异常|黑屏|无法|损坏"),
+    "安装调试": re.compile(r"安装|部署|调试|布线|开通|更换|升级|拆机|迁移"),
+    "巡检维护": re.compile(r"巡检|巡查|保养|维护|维保"),
+    "培训指导": re.compile(r"培训|教学指导|操作指导"),
+    "方案设计": re.compile(r"方案设计|方案编制|现场勘察|现场勘测"),
+    "验收交付": re.compile(r"验收|交付"),
+    "技术支持": re.compile(r"技术支持|技术协助|现场支持"),
+}
+
+
+def order_type(fields):
+    for key in TYPE_FIELDS:
+        if label := str(fields.get(key) or "").strip():
+            return label[:128], "form"
+    subject = unicodedata.normalize("NFKC", str(fields.get("工单主题") or ""))
+    matches = [label for label, pattern in SUBJECT_TYPES.items() if pattern.search(subject)]
+    if len(matches) == 1:
+        return matches[0], "subject"
+    return "未分类", "unclassified"
 
 
 def _actions(node: dict, action: int, since: int) -> list[tuple[int, str]]:

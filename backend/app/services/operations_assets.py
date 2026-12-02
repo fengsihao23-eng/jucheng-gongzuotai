@@ -1,5 +1,6 @@
 """Project-locked inventory transitions; procurement and approved withdrawals share one ledger."""
 from collections import defaultdict
+import re
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from app.core.deps import build_principal
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import today
 from app.models import (OpsAssetMovement as Movement, OpsEquipment, OpsMaintenanceRecord as Record,
-                        OpsMaintenanceUpdate as Update, OpsProduct, OpsSchool, SysUser)
+                        OpsMaintenanceUpdate as Update, OpsProduct, OpsProjectUser, OpsSchool, SysUser)
 from app.services import dict_service, operations_scope as scope, operations_service as ops
 
 ACTIONS = {"inbound": "入库", "outbound": "出库投入运营", "return": "退回仓库",
@@ -19,6 +20,7 @@ KINDS = {"device_maintenance": "设备运维", "arrears": "欠费维护",
 FIELDS = ["kind", "title", "customer_name", "contact_name", "phone", "address", "device_name", "amount",
           "due_on", "owner_id", "status", "content", "problems", "next_step"]
 CONTACT_FIELDS = ["contact_position", "contact_gender"]
+EDUCATION_NAME = re.compile(r"学校|小学|中学|幼儿园|幼稚园|托儿所|教学点|学院|大学|教育局|教育中心|职校|技校|书院|中专|托育")
 
 
 def _balance(rows):
@@ -168,6 +170,27 @@ def approved_stock_out(db, approval, fields):
     return str(row.id)
 
 
+def _device_categories(db, project_id, rows):
+    def name_key(value):
+        return "".join(str(value or "").split())
+
+    categories = defaultdict(set)
+    for name, category in db.execute(select(OpsProjectUser.name, OpsProjectUser.category)
+                                     .where(OpsProjectUser.project_id == project_id)):
+        categories[name_key(name)].add(category)
+    schools = {name_key(name) for name in db.scalars(select(OpsSchool.name).where(OpsSchool.project_id == project_id))}
+    result = {}
+    for record in rows:
+        source = (record.workbook_row or {}).get("values") or {}
+        name = name_key(record.customer_name or source.get("school_name") or record.title)
+        known = categories.get(name, ())
+        if len(known) == 1:
+            result[record.id] = next(iter(known))
+        else:
+            result[record.id] = "education" if name in schools or EDUCATION_NAME.search(name) else "other"
+    return result
+
+
 def records(db, p, project_id, kind):
     project = ops.get_project(db, p, project_id)
     scope.require(db, p, project, kind)
@@ -177,8 +200,10 @@ def records(db, p, project_id, kind):
     users = {m["user_id"]: m["name"] for m in members}
     rows = db.scalars(select(Record).where(Record.project_id == project_id, Record.kind == kind).order_by(Record.id.desc())).all()
     fields = FIELDS + CONTACT_FIELDS if kind == "customers" else FIELDS
+    device_categories = _device_categories(db, project_id, rows) if kind == "device_maintenance" and rows else {}
     return {"items": [{"id": r.id, **snapshot(r, fields), "revision": r.revision, "owner_name": users.get(r.owner_id, "历史成员"),
                        **({"workbook_row": r.workbook_row} if r.workbook_row else {}),
+                       **({"customer_category": device_categories[r.id]} if kind == "device_maintenance" else {}),
                        "updated_at": r.updated_at, "can_edit": active and (role == "manager" or
                        (r.owner_id == p.id and role in ops.EXECUTION_ROLES))} for r in rows],
             "members": [m for m in members if m["active"] and m["role"] != "viewer"],

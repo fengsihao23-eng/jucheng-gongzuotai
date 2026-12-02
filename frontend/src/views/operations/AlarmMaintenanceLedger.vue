@@ -21,6 +21,9 @@
       max-height="min(55dvh, 560px)"
       empty-text="暂无符合条件的记录" scrollbar-always-on
       @row-contextmenu="(...args) => emit('row-contextmenu', ...args)">
+      <el-table-column v-if="kind === 'device_maintenance'" label="类别" width="86">
+        <template #default="{ row }">{{ deviceCustomerCategories[row.customer_category] || '—' }}</template>
+      </el-table-column>
       <el-table-column v-for="column in columns" :key="column.key" :label="column.label"
         :min-width="column.width" :fixed="column.fixed"
         :align="column.format === 'money' ? 'right' : 'left'" show-overflow-tooltip>
@@ -42,13 +45,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { money, thousands } from '@/utils/format'
-import { alarmColumns, alarmValue, formatAlarmValue } from './alarmMaintenance'
+import { alarmColumns, alarmValue, deviceCustomerCategories, formatAlarmValue } from './alarmMaintenance'
 
 const props = defineProps({
   kind: String,
   rows: Array,
   keyword: String,
   status: String,
+  category: String,
   rowClassName: Function,
 })
 const emit = defineEmits(['row-contextmenu'])
@@ -90,6 +94,11 @@ const installedOffline = computed(() => installed.value.filter(row => alarmValue
 const amount = computed(() => imported.value.reduce((cents, row) => cents + Math.round(Number(row.amount) * 100), 0) / 100)
 
 watch([primary, secondary, () => props.keyword, () => props.status], () => { page.value = 1 })
+watch(() => props.category, () => {
+  page.value = 1
+  if (!primaryOptions.value.includes(primary.value)) primary.value = ''
+  if (!secondaryOptions.value.includes(secondary.value)) secondary.value = ''
+})
 watch(page, () => table.value?.setScrollTop(0))
 watch(() => matches.value.length, count => {
   page.value = Math.min(page.value, Math.max(1, Math.ceil(count / pageSize)))

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.deps import build_principal
 from app.core.response import BizError
-from app.models import OpsImportBatch, OpsMaintenanceRecord, SysUser
+from app.models import OpsImportBatch, OpsMaintenanceRecord, OpsProjectUser, SysUser
 from app.services.alarm_maintenance_import import import_workbook
 from tests.conftest import data
 
@@ -36,7 +36,7 @@ def workbook(total=310.03):
         "G2": "验收学校别名", "I2": "已安装", "K2": "192.0.2.10", "O2": "在线", "P2": "离线", "Q2": "#N/A",
         "R2": 1, "AD2": date(2023, 6, 1), "AE2": date(2026, 9, 1), "AF2": 280, "AG2": 39,
         "AH2": 0, "AJ2": "#VALUE!", "AK2": 41, "AL2": -2, "AN2": 999, "BA2": 0,
-        "A3": "移动总体", "B3": 2, "C3": "验收区域", "D3": "验收学校分点", "E3": 1, "H3": "撤校",
+        "A3": "移动总体", "B3": 2, "C3": "验收区域", "D3": "验收服务中心", "E3": 1, "H3": "撤校",
         "I3": "撤校", "J3": date(2024, 12, 4), "R3": 2, "AE3": date(2026, 9, 1), "BA3": 840,
     }.items():
         sites[cell] = value
@@ -81,6 +81,7 @@ def test_alarm_workbook_import_and_permissions(client, login, db):
         return data(client.get(path, params={"kind": kind}, headers=headers))["items"]
 
     devices = sorted(items("device_maintenance"), key=lambda row: row["workbook_row"]["row_number"])
+    assert [row["customer_category"] for row in devices] == ["education", "other"]
     assert devices[0]["workbook_row"]["values"]["alarm_box_status"] == "#N/A"
     assert devices[0]["workbook_row"]["values"]["camera_ip"] == "192.0.2.10"
     assert devices[1]["workbook_row"]["values"]["removal_date"] == "2024-12-04"
@@ -95,11 +96,14 @@ def test_alarm_workbook_import_and_permissions(client, login, db):
     assert receipts[0]["workbook_row"]["values"]["receipt_date"] == "2026-02-14"
 
     row = devices[0]
+    db.add(OpsProjectUser(project_id=target["id"], name="验收 学校", category="other"))
+    db.commit()
     body = {"kind": row["kind"], "title": row["title"], "owner_id": actor.id,
             "content": "验收跟进", "expected_revision": row["revision"]}
     data(client.put(f"{path}/{row['id']}", headers=admin, json=body))
     updated = next(r for r in items("device_maintenance") if r["id"] == row["id"])
     assert updated["workbook_row"] == row["workbook_row"]
+    assert updated["customer_category"] == "other"
     assert data(client.get(f"{path}/{row['id']}/history", headers=admin))["items"][0]["content"] == "验收跟进"
     outsider = login("xiekai")
     assert client.get(path, params={"kind": "device_maintenance"}, headers=outsider).status_code in (403, 404)
