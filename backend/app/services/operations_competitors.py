@@ -9,12 +9,16 @@ from app.services import operations_scope as scope, operations_service as ops
 FIELDS = ["name", "details", "response", "updated_by", "revision"]
 
 
-def _can_edit(db, p, project):
+def _team_can_edit(db, p, project):
     if project.owner_id == p.id:
         return True
     member_role = db.scalar(select(OpsMember.role).where(
         OpsMember.project_id == project.id, OpsMember.user_id == p.id))
     return member_role in ops.EXECUTION_ROLES
+
+
+def can_delete(db, p, project):
+    return p.has_delete_grant or _team_can_edit(db, p, project)
 
 
 def _item(row, editor):
@@ -26,14 +30,17 @@ def listing(db, p, project_id):
     scope.require(db, p, project, "competitors")
     query = (select(OpsCompetitor, SysUser.name).join(SysUser, SysUser.id == OpsCompetitor.updated_by)
              .where(OpsCompetitor.project_id == project.id).order_by(OpsCompetitor.updated_at.desc(), OpsCompetitor.id.desc()))
-    return {"items": [_item(row, name) for row, name in db.execute(query)], "can_edit": _can_edit(db, p, project)}
+    team_can_edit = _team_can_edit(db, p, project)
+    return {"items": [_item(row, name) for row, name in db.execute(query)],
+            "can_edit": ops.can_manage_all(p) or team_can_edit,
+            "can_delete": p.has_delete_grant or team_can_edit}
 
 
 def save(db, p, project_id, body, competitor_id=None):
     project = ops.get_project(db, p, project_id, lock=True)
     scope.require(db, p, project, "competitors")
-    if not _can_edit(db, p, project):
-        raise forbidden("仅本项目有编辑权限的团队成员可维护对手信息")
+    if not (ops.can_manage_all(p) or _team_can_edit(db, p, project)):
+        raise forbidden("仅运营项目管理员或有编辑权限的团队成员可维护对手信息")
     if competitor_id is None:
         row = OpsCompetitor(project_id=project.id)
         revision = 1

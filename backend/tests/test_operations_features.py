@@ -112,7 +112,7 @@ def test_competitors_are_project_local_and_writable_by_execution_members(client,
     payload = {"name": "验收对手", "details": "对方计划提交实施方案", "response": "跟进业主的评审安排"}
     row = data(client.post(url, headers=member, json=payload))
     assert row["revision"] == 1 and row["updated_by"] == member_id
-    assert data(client.get(url, headers=viewer)) == {"items": [row], "can_edit": False}
+    assert data(client.get(url, headers=viewer)) == {"items": [row], "can_edit": False, "can_delete": False}
     assert client.post(url, headers=viewer, json=payload).status_code == 403
     assert client.get(url, headers=outsider).status_code == 404
     result = data(client.put(f"{url}/{row['id']}", headers=admin, json={
@@ -127,6 +127,25 @@ def test_competitors_are_project_local_and_writable_by_execution_members(client,
     data(client.put(path + f"/member-visibility/{member_id}", headers=admin,
                     json={"sections": ["tasks"], "expected_revision": 0}))
     assert client.get(url, headers=member).status_code == 403
+
+
+def test_cross_project_manager_can_add_first_competitor_without_team_membership(client, login, db):
+    admin, owner = login("admin"), login("wujun")
+    project = data(client.post(BASE, headers=owner, json=project_body(
+        db, category="其他运营", owner_id=user(db, "wujun"), enabled_sections=["competitors"])))
+    path = f"{BASE}/{project['id']}/competitors"
+
+    detail = data(client.get(f"{BASE}/{project['id']}", headers=admin))
+    assert detail["can_manage"] and "competitors" in detail["visible_sections"]
+    assert data(client.get(path, headers=admin)) == {"items": [], "can_edit": True, "can_delete": False}
+    row = data(client.post(path, headers=admin, json={"name": "体育服务商"}))
+    saved = data(client.put(f"{path}/{row['id']}", headers=admin, json={
+        "name": row["name"], "response": "跟进实施方案", "expected_revision": row["revision"]}))
+    assert saved["response"] == "跟进实施方案"
+    assert data(client.get(path, headers=owner))["items"] == [saved]
+    delete = client.request("DELETE", f"/api/v1/record-deletions/operation-competitor/{row['id']}",
+                            headers=admin, json=deletion_body())
+    assert delete.status_code == 403
 
 
 def test_user_list_categories_project_and_personal_access(client, login, db):

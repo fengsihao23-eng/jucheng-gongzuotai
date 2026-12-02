@@ -137,11 +137,11 @@ def _project_record(db, p, kind, ident, ip):
     elif kind == "operation-import":
         section = {"income": "income", "alarm_contacts": "customers"}.get(row.kind, "procurement")
     operations_scope.require(db, p, project, section)
-    if not p.has_delete_grant or kind == "operation-goal":
-        if kind == "operation-competitor":
-            if not operations_competitors._can_edit(db, p, project):
-                raise forbidden("仅本项目有编辑权限的团队成员可删除对手信息")
-        elif kind == "maintenance" and row.owner_id == p.id and operations_service.role(db, p, project) in operations_service.EXECUTION_ROLES:
+    if kind == "operation-competitor":
+        if not operations_competitors.can_delete(db, p, project):
+            raise forbidden("仅本项目有编辑权限的团队成员可删除对手信息")
+    elif not p.has_delete_grant or kind == "operation-goal":
+        if kind == "maintenance" and row.owner_id == p.id and operations_service.role(db, p, project) in operations_service.EXECUTION_ROLES:
             operations_service.active(project)
         else:
             operations_service.manage(db, p, project)
