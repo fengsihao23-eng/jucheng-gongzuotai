@@ -205,6 +205,12 @@ def test_monthly_plans_use_source_totals_and_merged_anchor_once(db, client, logi
     assert shared['amount'] == '200.00'  # The contract amount is never replaced by a monthly plan.
     details = data(client.get(BASE + '/items/sales-sheet/4/report', params={'revision': '1'}, headers=headers))
     assert details['plans'][0]['plan_shared'] and details['contract']['amount'] == '200.00'
+    execution = BASE + '/items/sales-sheet/3/execution'
+    progress = data(client.post(execution, headers=headers, json={'revision': '1', 'content': '已核对回款计划'}))['latest']
+    for path in (BASE, BASE + '/periods/2026-11'):
+        tracked = data(client.get(path, headers=headers))['items']
+        row = next(r for r in tracked if r['sheet_id'] == 'sales-sheet' and r['row'] == 3)
+        assert row['latest_feedback'] == {'content': progress['content'], 'created_at': progress['created_at']}
     assert client.get(BASE + '/periods/2026-11', headers=login('xiekai')).status_code == 403
     assert client.get(BASE + '/periods/2026-13', headers=headers).status_code == 400
     assert not bucket(wb, '2027-11')['available']  # An old column cannot be relabeled for a new year.
@@ -231,6 +237,9 @@ def test_progress_history_contract_context_and_notifications(db, client, login, 
     assert context['contract']['name'] == '本周项目' and context['contract_link'] is None
     first = data(client.post(endpoint + '/reply', json={'content': '已联系客户', 'stage': 'contact'}, headers=recipient))
     assert [r['stage'] for r in first['reports']] == ['contact']
+    another = data(client.post(BASE + '/items/sales-sheet/3/followups', headers=manager,
+        json={'revision': '1', 'recipient_id': recipient_id, 'content': '核对验收资料'}))
+    data(client.post(f"{TASK}/{another['id']}/reply", headers=recipient, json={'content': '验收资料已提交'}))
     revision = first['reports'][-1]['id']
     body = {'stage': 'approval', 'content': '客户已经递交付款审批', 'expected_on': '2026-12-05', 'expected_report_id': revision}
     assert client.post(endpoint + '/progress', json=body, headers=manager).status_code == 403
@@ -247,6 +256,8 @@ def test_progress_history_contract_context_and_notifications(db, client, login, 
     final = data(client.post(endpoint + '/progress', json={**body, 'stage': 'reported_paid', 'content': '客户反馈已付款，等待核对',
         'expected_report_id': updated['reports'][-1]['id']}, headers=recipient))
     assert not final['can_update'] and len(final['reports']) == 3
-    assert data(client.get(BASE, headers=manager))['summary'] == initial
+    listing = data(client.get(BASE, headers=manager))
+    assert listing['summary'] == initial
+    assert listing['items'][0]['latest_feedback']['content'] == '客户反馈已付款，等待核对'
     notices = list(db.scalars(select(SysNotify).where(SysNotify.msg_type == tasks.NOTICE_PROGRESS)))
     assert notices and all(n.user_id != recipient_id for n in notices)

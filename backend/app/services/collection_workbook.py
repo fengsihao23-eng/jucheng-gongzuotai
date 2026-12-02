@@ -153,6 +153,23 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
 
 
 def _add_followups(db, wb, p, items):
+    from app.services.record_followup_targets import workbook_record_key
+    from app.services.record_followups import latest_progress_by_key
+
     latest = followups.summaries(db, wb, p, items)
+    sheets = {s.id: s for s in source.collection_sheets(wb)}
+    keys = {}
     for row in items:
-        row['followup'] = latest.get(row['id'])
+        sheet = sheets.get(row['sheet_id'])
+        identity = source.workbook_identity(sheet.rows.get(row['group_row'])) if sheet else ''
+        if identity:
+            keys[row['id']] = workbook_record_key(wb.id, sheet.id, identity)
+    shared = latest_progress_by_key(db, 'workbook-collections', keys.values())
+    for row in items:
+        followup = latest.get(row['id'])
+        row['followup'] = followup
+        feedback = followup['latest_feedback'] if followup else None
+        progress = shared.get(keys.get(row['id']))
+        if progress and (not feedback or progress.created_at > feedback['created_at']):
+            feedback = {'created_at': progress.created_at, 'content': progress.content}
+        row['latest_feedback'] = feedback

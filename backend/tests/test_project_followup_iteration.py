@@ -42,8 +42,12 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
     feedback = f"{BASE}/{view}/rows/{sheet}/{group}/feedback"
     record = f"/api/v1/record-followups/workbook-{view}/{archive_row}"
     archive = record + "/archive"
+    summary_path = f"{BASE}/{view}/archives"
+    assert client.get(summary_path, headers=login("xiekai")).status_code == 403
     doing = data(client.post(feedback, headers=admin, json={"revision": wb.revision, "content": "正在协调"}))
     first_id = doing["items"][0]["id"]
+    listed = data(client.get(f"{BASE}/{view}", headers=admin, params={"sheet": sheet}))["items"]
+    assert {item["latest_feedback"]["content"] for item in listed if item["group_row"] == group} == {"正在协调"}
     body = {"category": category, "expected_latest_id": first_id}
     assert not doing["can_archive"]
     assert client.put(archive, headers=admin, params=location, json=body).status_code == 409
@@ -84,6 +88,14 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
     archived = data(client.get(f"{BASE}/{view}", headers=admin, params={"sheet": sheet, "archive_category": category}))
     assert {item["group_row"] for item in archived["items"]} == {group}
     assert all(item["archive_category"] == category for item in archived["items"])
+    summary = data(client.get(summary_path, headers=admin, params={"category": category}))
+    assert summary["counts"] == {category: 1} and summary["total"] == 1
+    [project] = summary["items"]
+    assert (project["sheet_id"], project["row"]) == (sheet, group)
+    assert project["archived_at"] == result["archive"]["archived_at"]
+    assert project["latest_feedback"]["content"] == "已确认处理结果"
+    empty = data(client.get(summary_path, headers=admin, params={"category": "canceled"}))
+    assert empty["items"] == [] and empty["counts"] == summary["counts"]
     active = data(client.get(f"{BASE}/{view}", headers=admin, params={"sheet": sheet, "archive_category": "unarchived"}))
     assert all(item["group_row"] != group for item in active["items"])
 
@@ -96,6 +108,7 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
     assert client.put(archive, headers=admin, params=location, json=body).status_code == 409
     moved = feedback.replace(f"/{group}/feedback", "/19/feedback")
     assert data(client.get(moved, headers=admin, params={"revision": wb.revision}))["archive"]["category"] == category
+    assert data(client.get(summary_path, headers=admin))["items"][0]["row"] == 19
 
 
 @pytest.mark.parametrize("view,sheet,row", [("opportunities", "market", 3), ("tender", "tender-sheet", 2)])

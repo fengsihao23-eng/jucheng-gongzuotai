@@ -55,7 +55,7 @@
     </div>
 
     <div v-if="data?.active || canViewCompetitors" class="jc-grid project-modules"
-         :class="{ c3: canViewProjects && canViewCompetitors, c2: canViewProjects && !canViewCompetitors }"
+         :class="canViewProjects ? (canViewCompetitors ? 'c4' : 'c3') : undefined"
          role="group" aria-label="项目分类">
         <button v-for="mod in modules" :key="mod.key" type="button" class="jc-card project-module"
           :aria-pressed="!viewingCompetitors && activeModule?.key === mod.key" :disabled="!mod.sheet"
@@ -77,6 +77,10 @@
           <span v-if="competitorSummary" class="module-meta jc-small jc-muted">
             30 天内到期 <b>{{ competitorSummary.expiring }} 条</b>
           </span>
+        </button>
+        <button v-if="data?.active && canViewProjects" type="button" class="jc-card project-module archive-module"
+          aria-haspopup="dialog" @click="archiveOpen = true">
+          <span class="module-label">归档总汇</span>
         </button>
     </div>
 
@@ -102,39 +106,40 @@
 
           <p class="project-scroll-hint jc-small jc-muted">列表可左右滑动，点击项目名称查看详情。</p>
           <el-table v-if="shown.length" :data="shown" row-key="group" class="project-table" @row-click="openProject" @row-contextmenu="sourceMenu">
-            <el-table-column label="序号" width="70" align="center">
+            <el-table-column label="序号" width="56" align="center">
               <template #default="{ row }"><span class="jc-num jc-muted">{{ row.sequence ?? '—' }}</span></template>
             </el-table-column>
-            <el-table-column label="项目名称" min-width="280">
+            <el-table-column label="项目名称" min-width="215">
               <template #default="{ row }">
                 <button type="button" class="project-name" :aria-label="`查看项目：${row.name}`" @click.stop="openProject(row)">{{ row.name }}</button>
-                <div v-if="row.lots.length > 1" class="jc-small jc-muted">{{ row.lots.length }} 条标段明细</div>
+                <div v-if="row.lots.length > 1 || row.archiveCategory" class="jc-row wrap">
+                  <span v-if="row.lots.length > 1" class="jc-small jc-muted">{{ row.lots.length }} 条标段明细</span>
+                  <StatusPill v-if="row.archiveCategory" :text="ARCHIVE_CATEGORIES[row.archiveCategory]" tone="info" />
+                </div>
               </template>
             </el-table-column>
-            <el-table-column :label="isTender ? '运营商' : '对接单位'" min-width="110">
+            <el-table-column :label="isTender ? '运营商' : '对接单位'" min-width="88">
               <template #default="{ row }">{{ row.customers || '—' }}</template>
             </el-table-column>
-            <el-table-column :label="isTender ? '进度' : '项目类型'" min-width="230">
+            <el-table-column v-if="!isTender" label="项目类型" min-width="96">
               <template #default="{ row }"><span class="project-progress">{{ row.progress || '—' }}</span></template>
             </el-table-column>
-            <el-table-column v-if="isTender" label="开标时间" min-width="130">
+            <LatestFollowupColumns content-label="最新跟进进度" :source-progress="isTender" />
+            <el-table-column v-if="isTender" label="开标时间" min-width="112">
               <template #default="{ row }"><span class="jc-num">{{ row.dates || '待定' }}</span></template>
             </el-table-column>
-            <el-table-column v-else label="我方签约主体" min-width="150">
+            <el-table-column v-else label="我方签约主体" min-width="115">
               <template #default="{ row }">{{ row.parties || '—' }}</template>
             </el-table-column>
-            <el-table-column :label="isTender ? '责任人' : '实际跟进人'" min-width="110">
+            <el-table-column :label="isTender ? '责任人' : '实际跟进人'" min-width="94">
               <template #default="{ row }">{{ row.owners || '—' }}</template>
             </el-table-column>
-            <el-table-column label="归档分类" min-width="125">
-              <template #default="{ row }"><StatusPill v-if="row.archiveCategory" :text="ARCHIVE_CATEGORIES[row.archiveCategory]" tone="info" /><span v-else class="jc-muted">—</span></template>
-            </el-table-column>
-            <el-table-column v-if="hasAmounts" :label="isTender ? '预计金额（元）' : '合同金额（元）'" min-width="145" align="right">
+            <el-table-column v-if="hasAmounts" :label="isTender ? '预计金额（元）' : '合同金额（元）'" min-width="118" align="right">
               <template #default="{ row }"><span v-if="row.lots.length === 1 && row.amount != null" class="jc-num">{{ moneyText(row.amount) }}</span><span v-else class="jc-muted">{{ row.lots.length > 1 ? '见标段' : '—' }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="140">
+            <el-table-column label="操作" width="134" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" @click.stop="openProject(row)">{{ row.lots.length > 1 ? '查看标段' : '查看详情' }}</el-button>
+                <el-button link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row)">跟踪反馈</el-button>
                 <el-button v-if="!row.archiveCategory" link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row, true)">归档</el-button>
               </template>
             </el-table-column>
@@ -151,12 +156,15 @@
     <el-empty v-else-if="data" description="暂无已同步的项目数据" />
 
   </div>
-  <WorkbookFeedbackDialog ref="feedbackDialog" />
+  <WorkbookArchiveSummary v-model="archiveOpen" view="tender" />
+  <WorkbookFeedbackDialog ref="feedbackDialog" :dialog-title="selected ? '互动反馈' : '跟踪反馈'" />
 </template>
 
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
 import WorkbookArchiveFilter from '@/components/WorkbookArchiveFilter.vue'
+import WorkbookArchiveSummary from '@/components/WorkbookArchiveSummary.vue'
 import WorkbookFeedbackDialog from '@/components/WorkbookFeedbackDialog.vue'
 import CompetitorProjects from './tender/CompetitorProjects.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -179,6 +187,7 @@ const sourceMenu = rowDeletion(row => auth.canDelete('project:key', 'milestone:w
   }))
 const data = ref(null), loading = ref(false), syncing = ref(false), error = ref('')
 const feedbackDialog = ref(null)
+const archiveOpen = ref(false)
 const keyword = ref(''), progress = ref(''), year = ref(''), archiveCategory = ref(''), page = ref(1)
 const detailLoading = ref(false), detailError = ref(''), detail = ref(null)
 const competitorPanel = ref(null), competitorSummary = ref(null)
@@ -213,7 +222,8 @@ const projects = computed(() => {
     const lead = lots.find(row => row.row === group) || lots[0]
     return { group, lots, name: lead.name, sequence: lead.sequence, progress: joined(lots, 'progress'),
       amount: lead.amount, customers: joined(lots, 'customer'), owners: joined(lots, 'owner'),
-      parties: joined(lots, 'party'), dates: joined(lots, 'date'), archiveCategory: lead.archive_category }
+      parties: joined(lots, 'party'), dates: joined(lots, 'date'), archiveCategory: lead.archive_category,
+      latest_feedback: lead.latest_feedback }
   })
 })
 const selected = computed(() => {
@@ -371,6 +381,7 @@ onBeforeUnmount(() => { request++; detailRequest++; summaryRequest++ })
 .project-module[aria-pressed='true'], .project-module:hover:not(:disabled) { border-color: var(--jc-brand); }
 .project-module[aria-pressed='true'] .module-label { color: var(--jc-brand); }
 .project-module:disabled { opacity: .65; cursor: default; }
+.archive-module { justify-content: center; min-height: 62px; }
 .module-label { font-size: 15px; font-weight: 600; }
 .module-value { font-size: 28px; font-weight: 600; line-height: 1.2; }
 .module-value small { font-size: 13px; font-weight: normal; color: var(--jc-ink-3); }
@@ -403,7 +414,6 @@ onBeforeUnmount(() => { request++; detailRequest++; summaryRequest++ })
 }
 @media (max-width: 560px) {
   .project-modules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .competitor-module { grid-column: 1 / -1; }
   .project-module { padding: 12px; }
   .module-value { font-size: 24px; }
   .project-search { width: 100%; }

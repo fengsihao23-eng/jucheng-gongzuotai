@@ -17,6 +17,7 @@ from app.models import FinLedgerEntry, FinLedgerImport, SysUser
 from app.services import finance_ledger_fields as f, finance_ledger_source as source
 
 DRAFT_TTL = timedelta(hours=24)
+INVOICE_FOLLOWUP_KIND = "finance-ledger-invoice"
 
 
 def require_access(principal, kind, *, write=False):
@@ -370,7 +371,17 @@ def list_entries(db, principal, kind, period, account, keyword, project, page, s
     order = (m.period.desc(), m.ledger_date.asc().nulls_first(), m.import_id, m.source_row, m.id) if kind == "cash_journal" else (m.ledger_date.desc(), m.id.desc())
     rows = db.execute(select(m, batch).join(batch, batch.id == m.import_id).where(*filters)
                       .order_by(*order).offset((page - 1) * size).limit(size))
-    return page_data([entry_row(r, b, principal) for r, b in rows], total, page, size, totals={
+    items = [entry_row(r, b, principal) for r, b in rows]
+    if kind == "invoice":
+        from app.services.record_followup_targets import record_key
+        from app.services.record_followups import latest_progress_by_key
+
+        keys = {item["id"]: record_key(str(item["id"])) for item in items}
+        latest = latest_progress_by_key(db, INVOICE_FOLLOWUP_KIND, keys.values())
+        for item in items:
+            progress = latest.get(keys[item["id"]])
+            item["latest_feedback"] = {"created_at": progress.created_at, "content": progress.content} if progress else None
+    return page_data(items, total, page, size, totals={
         "inflow": (inflow or f.ZERO) if direction != "expense" else f.ZERO,
         "outflow": (outflow or f.ZERO) if direction != "income" else f.ZERO, "fee": fee or f.ZERO},
         accounts=list(db.scalars(select(m.account).where(*base, m.account.is_not(None)).distinct().order_by(m.account).limit(300))))

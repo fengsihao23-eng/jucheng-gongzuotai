@@ -10,7 +10,7 @@ from openpyxl.utils import get_column_letter
 from app.core.response import bad_request, conflict, not_found
 from app.core.timeutil import month_range, today, week_range
 from app.services import business_workbook as source, workbook_metrics as metrics
-from app.services.workbook_project_feedback import categorize
+from app.services.workbook_project_feedback import tracked_rows
 
 COLUMNS = (
     ("sequence", "工单编号", 24), ("template", "工单模板", 18), ("contact", "联系人", 20),
@@ -68,7 +68,7 @@ def page(db, wb, p, *, sheet_id="", page=1, size=30, raw=False, archive_category
     rows = sheet.items if sheet else []
     displayed = _filtered(rows, **filters)
     if sheet:
-        displayed = categorize(db, wb, "opportunities", [sheet], displayed, archive_category)
+        displayed = tracked_rows(db, wb, [sheet], displayed, archive_category)
     total = len(displayed)
     page = min(page, max(1, (total + size - 1) // size))
 
@@ -100,7 +100,7 @@ def export(db, wb, *, sheet_id="", revision="", archive_category="", **filters):
         raise not_found("市场商机子表")
     rows = _filtered(sheet.items, **filters)
     if archive_category:
-        rows = categorize(db, wb, "opportunities", [sheet], rows, archive_category)
+        rows = tracked_rows(db, wb, [sheet], rows, archive_category)
     book = Workbook()
     out = book.active
     out.title = source.OPPORTUNITY_SHEET

@@ -80,12 +80,13 @@
             :data="periodData.items"
             row-key="id"
             class="collection-table"
-            @row-click="openExecution"
+            @row-click="row => showFeedback(row, periodData.source.revision)"
             @row-contextmenu="planMenu"
           >
-            <el-table-column label="合同名称 / 客户" min-width="260">
+            <el-table-column label="合同名称 / 客户" width="220">
               <template #default="{ row }">
-                <button type="button" class="contract-link-btn jc-ellipsis" :title="row.name" @click.stop="openExecution(row)">{{ row.name }}</button>
+                <button type="button" class="contract-link-btn jc-ellipsis" :title="row.name"
+                  aria-haspopup="dialog" @click.stop="showFeedback(row, periodData.source.revision)">{{ row.name }}</button>
                 <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
               </template>
             </el-table-column>
@@ -109,12 +110,11 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="150">
+            <LatestFollowupColumns />
+            <el-table-column label="操作" width="100" fixed="right">
               <template #default="{ row }">
-                <div class="row-ops">
-                  <el-button link type="primary" @click.stop="openExecution(row)">执行情况</el-button>
-                  <router-link :to="reportLink(row)" @click.stop>项目报告</router-link>
-                </div>
+                <el-button link type="primary" aria-haspopup="dialog"
+                  @click.stop="showFeedback(row, periodData.source.revision)">跟踪反馈</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -170,10 +170,11 @@
             @row-click="onRowClick"
             @row-contextmenu="collectionMenu"
           >
-            <el-table-column label="合同名称 / 客户" min-width="270">
+            <el-table-column label="合同名称 / 客户" :width="receipts ? undefined : 220" :min-width="receipts ? 270 : undefined">
               <template #default="{ row }">
                 <router-link v-if="receipts" :to="detailLink(row)" :title="row.name" class="contract-link jc-ellipsis" @click.stop>{{ row.name }}</router-link>
-                <button v-else type="button" class="contract-link-btn jc-ellipsis" :title="row.name" @click.stop="openExecution(row)">{{ row.name }}</button>
+                <button v-else type="button" class="contract-link-btn jc-ellipsis" :title="row.name"
+                  aria-haspopup="dialog" @click.stop="showFeedback(row)">{{ row.name }}</button>
                 <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
               </template>
             </el-table-column>
@@ -198,15 +199,17 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="来源" min-width="116" show-overflow-tooltip>
+            <el-table-column v-if="receipts" label="来源" min-width="116" show-overflow-tooltip>
               <template #default="{ row }">{{ row.profile === 'sales' ? '2026年销售合同' : '2026年前合同' }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="145">
+            <LatestFollowupColumns v-else />
+            <el-table-column label="操作" :width="receipts ? 145 : 100" :fixed="receipts ? false : 'right'">
               <template #default="{ row }">
-                <div class="row-ops">
+                <div v-if="receipts" class="row-ops">
                   <el-button link type="primary" @click.stop="openExecution(row)">执行情况</el-button>
                   <router-link :to="reportLink(row)" @click.stop>项目报告</router-link>
                 </div>
+                <el-button v-else link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row)">跟踪反馈</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -220,44 +223,49 @@
     <el-skeleton v-else-if="loading" :rows="8" animated />
 
   </div>
+  <CollectionExecution v-if="feedbackTarget" :target="feedbackTarget" :model-value="true"
+    @update:model-value="feedbackTarget = null" />
 </template>
 
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import CollectionReportSection from '@/components/CollectionReportSection.vue'
 import CollectionHeaderActions from '@/components/CollectionHeaderActions.vue'
 import CollectionOverduePanel from '@/components/CollectionOverduePanel.vue'
+import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
+import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 
 const LegacyCollections = defineAsyncComponent(() => import('./Collections.vue'))
+const CollectionExecution = defineAsyncComponent(() => import('./CollectionExecution.vue'))
 const route = useRoute(), router = useRouter(), auth = useAuth()
-const planMenu = rowDeletion(row =>
-  auth.canDelete('contracts:write', 'collections:request', 'receivables:correct') &&
-  recordRemoval('workbook-collections', row.row, row.name, async () => {
-    await load()
-    if (periodOpen.value) await loadPeriod()
-  }, {
-    query: { sheet: row.sheet_id, revision: data.value?.source.revision }, title: '删除工作台回款项目',
+const collectionRemoval = (row, revision) =>
+  revision && auth.canDelete('contracts:write', 'collections:request', 'receivables:correct') &&
+  recordRemoval('workbook-collections', row.row, row.name, () => load(), {
+    query: { sheet: row.sheet_id, revision }, title: '删除工作台回款项目',
     description: `确认从工作台移除「${row.name}」？企微原表及历史记录保留供核对。`,
-  }))
+  })
+const planMenu = rowDeletion(row => collectionRemoval(row, periodData.value?.source.revision))
+const contractMenu = rowDeletion(row => collectionRemoval(row, data.value?.source.revision))
 const receiptMenu = rowDeletion(row => row.deletion_key && auth.canDelete('contracts:write', 'receivables:correct') &&
   recordRemoval('workbook-receipt', row.id, row.name, () => load(), {
     query: { sheet: row.sheet_id, revision: data.value?.source.revision }, title: '删除工作台到账记录',
     description: `确认从工作台移除「${row.name}」的这笔到账？工作台汇总会重新计算，企微原表保留供核对。`,
   }))
-const collectionMenu = (row, column, event) => (receipts.value ? receiptMenu : planMenu)(row, column, event)
+const collectionMenu = (row, column, event) => (receipts.value ? receiptMenu : contractMenu)(row, column, event)
 const data = ref(null), error = ref(''), loading = ref(false), syncing = ref(false), list = ref(null)
+const feedbackTarget = ref(null)
 const periodSection = ref(null)
 const followupStates = { pending: '待回复', replied: '已回复', cancelled: '已撤回' }
 const defaults = { keyword: '', customer: '', owner: '', collection_state: '', sheet: 'all' }
 const draft = reactive({ ...defaults })
 const periodKeys = ['start', 'end', 'basis', 'period', 'period_kind']
-let requestId = 0, timer, scrollOnLoad = false
+let requestId = 0, scrollOnLoad = false
 const query = key => typeof route.query[key] === 'string' ? route.query[key] : ''
 const applied = () => Object.fromEntries([...Object.keys(defaults), ...periodKeys, 'page'].map(key => [key, query(key)]))
 const clean = input => Object.fromEntries(Object.entries(input).filter(([key, value]) => value && value !== defaults[key] && !(key === 'page' && String(value) === '1')))
@@ -273,7 +281,7 @@ const moneyText = value => value == null ? '—' : Number(value).toLocaleString(
 
 const periodSubTitle = computed(() => {
   if (!periodData.value) return '读取原表月度预估回款明细…'
-  return `共 ${periodData.value.total} 个项目 · 原表预估合计 ${moneyText(periodData.value.amount)} 元 · 点击条目可记录执行情况`
+  return `共 ${periodData.value.total} 个项目 · 原表预估合计 ${moneyText(periodData.value.amount)} 元`
 })
 
 function followupBadgeText(f) {
@@ -341,7 +349,10 @@ async function loadPeriod(page = 1, { quiet = false } = {}) {
 
 function onRowClick(row) {
   if (receipts.value) return router.push(detailLink(row))
-  openExecution(row)
+  showFeedback(row)
+}
+function showFeedback(row, revision = data.value.source.revision) {
+  feedbackTarget.value = { sheet: row.sheet_id, row: row.row, revision, name: row.name }
 }
 function openExecution(row) {
   if (!row?.sheet_id || !row?.row) return
@@ -365,12 +376,12 @@ async function load({ quiet = false, scroll = false } = {}) {
     const result = await api.get('/business-workbook/collections', { ...clean(params), basis, unpaid_only: true,
       page: /^[1-9]\d*$/.test(params.page) ? params.page : 1 }, { silent: true })
     if (id !== requestId) return
-    if (periodOpen.value && periodData.value?.source?.revision && periodData.value.source.revision !== result.source?.revision) {
-      loadPeriod(periodData.value?.page || 1, { quiet: true })
-    }
     data.value = result
     error.value = ''
     if (scroll) await showList()
+    if (periodOpen.value && !periodLoading.value) {
+      await loadPeriod(periodData.value?.page || 1, { quiet: true })
+    }
   } catch (e) {
     if (id === requestId) {
       if (!quiet) data.value = null
@@ -411,11 +422,9 @@ watch(() => route.fullPath, () => {
   scrollOnLoad = false
   load({ scroll })
 }, { immediate: true })
-onMounted(() => {
-  timer = setInterval(() => { if (!document.hidden && !loading.value && !syncing.value && data.value?.active) load({ quiet: true }) }, 30000)
-})
+useBusinessRefresh(() => load({ quiet: true }), { interval: 30000, enabled: () => !loading.value && !syncing.value && data.value?.active })
 watch(periodOpen, open => { if (!open) { periodRequest++; periodLoading.value = false } })
-onBeforeUnmount(() => { clearInterval(timer); requestId++; periodRequest++ })
+onBeforeUnmount(() => { requestId++; periodRequest++ })
 </script>
 
 <style scoped>
