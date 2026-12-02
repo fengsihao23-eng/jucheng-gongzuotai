@@ -449,8 +449,8 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
     if status:
         items = [r for r in items if r.get("progress") == status]
     if view == "tender" and not raw:
-        from app.services.workbook_project_feedback import categorize
-        items = categorize(db, wb, view, sheets, items, archive_category)
+        from app.services.workbook_project_feedback import tracked_rows
+        items = tracked_rows(db, wb, sheets, items, archive_category)
     summary = selected.summary(items)
     if raw and sheet_id == "all":
         raise bad_request("逐格查看请先选择一张具体子表")

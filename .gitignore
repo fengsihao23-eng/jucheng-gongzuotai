@@ -37,3 +37,6 @@ deploy/backups/
 !/backend/samples/dirty_contracts.xlsx
 !/backend/samples/dirty_contracts_expected.json
 !/backend/samples/dirty_opportunities.xlsx
+
+# 验收脚本生成的截图和运行结果
+/acceptance/evidence/

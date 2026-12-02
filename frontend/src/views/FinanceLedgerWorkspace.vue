@@ -63,10 +63,12 @@
               <span v-else>{{ row.values[field.key] || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" :width="showsExpense && canAllocate ? 134 : 96" fixed="right">
+          <LatestFollowupColumns v-if="tracksInvoices" />
+          <el-table-column label="操作" :width="tracksInvoices ? 126 : showsExpense && canAllocate ? 134 : 96" fixed="right">
             <template #default="{ row }">
               <div class="ledger-actions">
-                <el-button link type="primary" @click="selected = row">明细</el-button>
+                <el-button v-if="tracksInvoices" link type="primary" aria-haspopup="dialog" @click="invoiceFeedback = row">跟踪反馈</el-button>
+                <el-button v-else link type="primary" @click="selected = row">明细</el-button>
                 <el-button v-if="showsExpense && canAllocate && Number(row.values.payment)" link type="primary" @click="openAllocation(row)">归集</el-button>
                 <el-button v-if="row.can_delete" link type="danger" @click="openEntryRemoval(row)">删除</el-button>
               </div>
@@ -111,6 +113,25 @@
     </el-dialog>
     <FinanceLedgerImport v-if="activeLedger" v-model="importOpen" :kind="importKind" :ledgers="schema"
       :resume-id="resumeId" @confirmed="afterImport" @history="historyAfterImport" @finished="openImportedLedger" />
+    <RecordDetailDialog v-if="invoiceFeedback" :model-value="true" dialog-title="跟踪反馈"
+      :target="{ kind: 'finance-ledger-invoice', id: invoiceFeedback.id }"
+      :heading="invoiceFeedback.values.project || invoiceFeedback.values.customer"
+      context-title="开票备注" progress-hint="记录这笔开票的对账、回款进展或待协调事项。" @update:model-value="invoiceFeedback = null">
+      <template v-if="invoiceFeedback.can_delete" #actions>
+        <el-button plain type="danger" :loading="loadingBatch" @click="openBatchRemoval(invoiceFeedback.source.batch)">撤销本批导入</el-button>
+      </template>
+      <template #workspace>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item v-for="field in schema.invoice.fields" :key="field.key" :label="field.label">
+            {{ field.type === 'money' ? money(invoiceFeedback.values[field.key]) : invoiceFeedback.values[field.key] || '—' }}
+          </el-descriptions-item>
+        </el-descriptions>
+        <div class="ledger-source">
+          <b>导入来源</b><span>{{ invoiceFeedback.source.filename }} · {{ invoiceFeedback.source.sheet }} · 第 {{ invoiceFeedback.source.row }} 行</span>
+          <span>{{ datetime(invoiceFeedback.source.imported_at) }}</span>
+        </div>
+      </template>
+    </RecordDetailDialog>
     <el-dialog :model-value="!!selected" :title="selected ? schema[selected.kind]?.label + ' · 明细' : '账表明细'"
       width="min(610px, 94vw)" @close="selected = null">
       <template v-if="selected">
@@ -179,6 +200,9 @@ import { ArrowLeft, Clock, Document, Memo, Money, Search, Upload, Wallet } from 
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import FinanceLedgerImport from '@/components/finance/FinanceLedgerImport.vue'
+import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
+import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
+import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime, money, thousands } from '@/utils/format'
 
 const Journal = defineAsyncComponent(() => import('@/views/Journal.vue'))
@@ -217,8 +241,10 @@ const visibleTotals = computed(() => {
 const showReconciliation = computed(() => isJournal.value
   ? route.query.ledger === 'reconciliation' || Boolean(route.query.new) || (!loadingSchema.value && !tabs.value.length)
   : !route.query.ledger && ['tab', 'contract_no', 'state', 'keyword', 'period'].some((key) => key in route.query))
-const mainFields = computed(() => activeLedger.value.fields.filter((field) => field.visible))
+const tracksInvoices = computed(() => activeKind.value === 'invoice')
+const mainFields = computed(() => activeLedger.value.fields.filter(field => field.visible && (!tracksInvoices.value || field.key !== 'note')))
 const importOpen = ref(false), importKind = ref(''), resumeId = ref(''), importedKind = ref(''), selected = ref(null)
+const invoiceFeedback = ref(null)
 const historyOpen = ref(false), historyLoading = ref(false), historyPage = ref(1)
 const history = ref({ items: [], total: 0 })
 const allocationOpen = ref(false), allocationRow = ref(null), allocationProject = ref(''), allocating = ref(false)
@@ -260,6 +286,7 @@ onMounted(async () => {
 })
 
 watch([activeKind, cashDirection, showReconciliation], ([kind, , reconciliation], [previousKind]) => {
+  if (kind !== previousKind || reconciliation) invoiceFeedback.value = null
   if (kind !== previousKind) {
     filters.account = ''
     filters.keyword = ''
@@ -270,6 +297,7 @@ watch([activeKind, cashDirection, showReconciliation], ([kind, , reconciliation]
   requestId++
   if (kind && !reconciliation) search()
 }, { immediate: true })
+useBusinessRefresh(loadEntries, { enabled: () => tracksInvoices.value && !showReconciliation.value })
 
 function go(kind, direction = '') {
   if (kind !== activeKind.value || direction !== cashDirection.value || showReconciliation.value) {
@@ -406,6 +434,7 @@ async function openBatchRemoval(token) {
     const data = await api.get(`/finance-ledgers/imports/${token}/revoke`)
     if (!data.total) {
       selected.value = null
+      invoiceFeedback.value = null
       ElMessage.info('本批记录已撤销')
       if (historyOpen.value) await loadHistory()
       await search()
@@ -430,7 +459,10 @@ async function saveRemoval() {
       : await api.del(`/finance-ledgers/entries/${target.row.id}`, undefined, { data: body })
     removalOpen.value = false
     removalPassword.value = ''
-    if (target.batch) selected.value = null
+    if (target.batch) {
+      selected.value = null
+      invoiceFeedback.value = null
+    }
     if (historyOpen.value) await loadHistory()
     ElMessage.success(result.removed ? `已移除 ${result.removed} 笔台账记录` : '记录已移除')
     await search()

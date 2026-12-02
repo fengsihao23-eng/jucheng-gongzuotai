@@ -15,7 +15,7 @@ from app.core.deps import Principal, client_ip, get_principal, require_menu
 from app.core.response import forbidden, not_found, ok
 from app.core.timeutil import today
 from app.services import business_workbook as svc, collection_followups as followups, contract_workbook_sync as sync
-from app.services.workbook_project_feedback import ArchiveFilter
+from app.services.workbook_project_feedback import ArchiveCategory, ArchiveFilter, archive_overview
 
 router = APIRouter(prefix="/business-workbook", tags=["固定表格经营数据"])
 View = Literal["contracts", "collections", "opportunities", "tender", "board"]
@@ -32,6 +32,13 @@ class ProjectFeedbackIn(BaseModel):
     problems: str = Field(default="", max_length=2000)
     next_step: str = Field(default="", max_length=2000)
     next_due_on: date | None = None
+
+
+@router.get("/{view}/archives")
+def project_archives(view: TrackedView, category: ArchiveCategory | None = None,
+                     page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+                     p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    return ok(archive_overview(db, p, view, category=category, page=page, size=size), headers=HEADERS)
 
 
 @router.get("/{view}/rows/{sheet}/{row_number}/feedback")

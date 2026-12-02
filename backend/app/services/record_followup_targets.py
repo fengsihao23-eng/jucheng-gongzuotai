@@ -9,9 +9,10 @@ from sqlalchemy import or_, select
 from app import models as m
 from app.core.db import get_or_404
 from app.core.response import bad_request, conflict, forbidden, not_found
-from app.services import (business_workbook, collection_followups, collection_service, contract_service,
+from app.services import (business_workbook, collection_followups, collection_service, contract_service, finance_ledgers,
                           import_service, kb_service, key_projects, operations_scope, operations_service,
                           project_service, report_service, sporadic_collections)
+from app.services.finance_ledger_fields import can_import as can_import_ledger
 from app.services.workbook_project_feedback import tracking_key
 
 
@@ -101,8 +102,9 @@ class Record:
 
     @property
     def key(self):
-        value = f"{self.workbook}\n{self.sheet}\n{self.identity}" if self.workbook else self.ident
-        return record_key(value)
+        if self.workbook:
+            return workbook_record_key(self.workbook, self.sheet, self.identity)
+        return record_key(self.ident)
 
     @property
     def reference(self):
@@ -119,6 +121,10 @@ def menu(p, *values):
 
 def record_key(value: str) -> str:
     return sha256(value.encode()).hexdigest()
+
+
+def workbook_record_key(workbook_id, sheet_id, identity):
+    return record_key(f"{workbook_id}\n{sheet_id}\n{identity}")
 
 
 def number(value):
@@ -212,6 +218,21 @@ def resolve(db, p, kind, ref, *, lock=False):
                       facts=values, path="/tender-projects?view=competitors", legacy=("competitor", row.id))
     if kind in {"workbook-contracts", "workbook-collections", "workbook-opportunities", "workbook-tender"}:
         return workbook_record(db, p, kind, ref)
+    if kind == finance_ledgers.INVOICE_FOLLOWUP_KIND:
+        finance_ledgers.require_access(p, "invoice")
+        entry = m.FinLedgerEntry
+        query = select(entry).where(entry.id == number(ident), entry.kind == "invoice", entry.deleted_at.is_(None))
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        row = db.scalar(query)
+        if row is None:
+            raise not_found("开票台账记录")
+        values = row.values
+        fields = [("客户", "customer"), ("开票日期", "date"), ("借方（元）", "net")]
+        return Record(kind, str(row.id), "开票台账跟踪反馈", values.get("project") or values["customer"], "开票回款",
+                      writer=can_import_ledger(p, "invoice"), path="/receivables?ledger=invoice",
+                      context=values.get("note") or "",
+                      facts=[{"label": label, "value": values[key]} for label, key in fields if values.get(key)])
     if kind in {"project", "key-project", "project-profit"}:
         if kind == "project-profit":
             from app.api.reports import _profit_principal, _scope_codes

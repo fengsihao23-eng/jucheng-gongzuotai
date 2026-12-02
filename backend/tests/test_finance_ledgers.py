@@ -2,6 +2,7 @@
 import io
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -341,6 +342,32 @@ def test_year_filters_and_human_selection(client, login):
     assert show(client, finance, "bank_receipt", account="年度测试账户", period="2026-08")["total"] == 1
     year = data(client.get("/api/v1/journal", headers=finance, params={"mode": "year", "period": "2026"}))
     assert year["start"] == "2026-01-01" and year["end"] == "2026-12-31"
+
+
+def test_invoice_feedback_updates_ledger_and_respects_removal(client, login):
+    finance, cashier, other = (login(account) for account in ("chenjing", "zhaoli", "xiekai"))
+    content = ("开票日期,开票单位,客户,项目名称,借方,备注,发票号码\n"
+               "2026-06-03,测试单位,跟踪测试客户,学校设备项目,120.00,分期,JC-TRACK-001\n"
+               "2026-06-04,测试单位,跟踪测试客户,学校设备项目,140.00,分期,JC-TRACK-002")
+    batch = data(upload(client, finance, "invoice", content))
+    assert data(confirm(client, finance, batch))["inserted"] == 2
+    before = show(client, finance, "invoice", keyword="跟踪测试客户")
+    [target, other_invoice] = before["items"]
+    path = f"/api/v1/record-followups/finance-ledger-invoice/{target['id']}"
+    initial = data(client.get(path, headers=finance))
+    assert initial["can_feedback"] and not initial["latest"]
+    body = {"action": "progress", "status": "doing", "content": "采购部门正在核对开票信息",
+            "client_id": str(uuid4()), "expected_progress": initial["progress_revision"]}
+    assert not data(client.get(path, headers=cashier))["can_feedback"]
+    assert client.post(path, headers=cashier, json=body).status_code == 403
+    assert client.get(path, headers=other).status_code == 403
+    saved = data(client.post(path, headers=finance, json=body))["latest"]
+    after = show(client, cashier, "invoice", keyword="跟踪测试客户")
+    assert after["totals"] == before["totals"]
+    assert after["items"][0]["latest_feedback"] == {"created_at": saved["created_at"], "content": body["content"]}
+    assert after["items"][1] == {**other_invoice, "can_delete": False}
+    data(client.request("DELETE", f"{API}/entries/{target['id']}", headers=finance, json=deletion_body()))
+    assert client.get(path, headers=finance).status_code == 404
 
 
 def test_import_history_drafts_confirmations_and_removal(client, login):

@@ -24,7 +24,7 @@ BUTTON_MENUS = {
     "opportunities": ["opp:write"], "submissions": ["submissions:remind"], "clean": ["clean:import"],
     "imports": ["imports:handle"], "tender": ["tender:write"], "kb": ["kb:manage"],
     "hr": ["hr:write", "hr:attendance"], "service": ["ticket:write"],
-    "technical_orders": ["technical_orders:team"],
+    "technical_orders": ["technical_orders:team", "technical_orders:department"],
     "competitor_projects": ["competitor_projects:write", "competitor_projects:feedback", "competitor_projects:delete"],
 }
 PROJECT_ACTIONS = ("milestone:write", "feedback:write", "project:weekly")

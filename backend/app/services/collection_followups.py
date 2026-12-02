@@ -2,7 +2,7 @@
 import logging
 import re
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import defer
 
 from app.core.audit import log_op
@@ -117,19 +117,21 @@ def summaries(db, wb, p, items):
     if not all_rows_for_pairs:
         return {}
     req_ids = [r.id for r in all_rows_for_pairs]
-    latest_by_req = {}
-    for prog in db.scalars(select(Progress).where(Progress.request_id.in_(req_ids)).order_by(Progress.id.desc())):
-        if prog.request_id not in latest_by_req:
-            latest_by_req[prog.request_id] = prog
+    latest_ids = select(func.max(Progress.id)).where(Progress.request_id.in_(req_ids)).group_by(Progress.request_id)
+    latest_by_req = {prog.request_id: prog for prog in db.scalars(select(Progress).where(Progress.id.in_(latest_ids)))}
 
     matches = {}
     latest_prog_by_pair = {}
+    latest_reply_by_pair = {}
     for row in all_rows_for_pairs:
         pair = (row.sheet_id, row.row_key)
         if pair not in matches or (_state(row) == 'pending' and _state(matches[pair]) != 'pending'):
             matches[pair] = row
-        if pair not in latest_prog_by_pair and row.id in latest_by_req:
-            latest_prog_by_pair[pair] = latest_by_req[row.id]
+        prog = latest_by_req.get(row.id)
+        if prog and (pair not in latest_prog_by_pair or prog.id > latest_prog_by_pair[pair].id):
+            latest_prog_by_pair[pair] = prog
+        if not prog and row.reply and row.replied_at and (pair not in latest_reply_by_pair or row.replied_at > latest_reply_by_pair[pair].replied_at):
+            latest_reply_by_pair[pair] = row
 
     result = {}
     for item_id, identities in keys.items():
@@ -137,8 +139,15 @@ def summaries(db, wb, p, items):
         if rows:
             chosen = max(rows, key=lambda r: (_state(r) == 'pending', r.id))
             progs = [latest_prog_by_pair[pair] for pair in identities if pair in latest_prog_by_pair]
-            latest_prog = max(progs, key=lambda pr: pr.id) if progs else latest_by_req.get(chosen.id)
-            result[item_id] = _brief(chosen, p, latest_prog=latest_prog)
+            latest_prog = max(progs, key=lambda pr: pr.id, default=None)
+            replies = [latest_reply_by_pair[pair] for pair in identities if pair in latest_reply_by_pair]
+            reply = max(replies, key=lambda req: req.replied_at, default=None)
+            latest_feedback = None
+            if reply and (not latest_prog or reply.replied_at > latest_prog.created_at):
+                latest_feedback = {'created_at': reply.replied_at, 'content': reply.reply}
+            elif latest_prog:
+                latest_feedback = {'created_at': latest_prog.created_at, 'content': latest_prog.content}
+            result[item_id] = {**_brief(chosen, p, latest_prog=latest_prog), 'latest_feedback': latest_feedback}
     return result
 
 

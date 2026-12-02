@@ -1,6 +1,6 @@
 <template>
-  <div class="jc-page collection-execution" v-loading="loading && !item">
-    <PageHeader eyebrow="回款情况 · 执行情况" :title="item?.contract.name || '回款执行情况'"
+  <div class="collection-execution" :class="{ 'jc-page': !target }" v-loading="!target && loading && !item">
+    <PageHeader v-if="!target" eyebrow="回款情况 · 执行情况" :title="item?.contract.name || '回款执行情况'"
       :desc="item ? [item.contract.customer, item.contract.party].filter(Boolean).join(' · ') : ''">
       <template v-if="item" #meta>
         <div class="jc-row wrap mt-6">
@@ -13,10 +13,10 @@
       <el-button v-if="item" @click="withXiaoju">用小聚办理</el-button>
       <el-button v-if="item" type="primary" plain aria-haspopup="dialog" @click="openFeedback">互动反馈</el-button>
     </PageHeader>
-    <el-empty v-if="unavailable && !loading" description="无法读取该项目执行情况，请刷新后重试。">
+    <el-empty v-if="!target && unavailable && !loading" :description="unavailable">
       <el-button @click="load()">重试</el-button>
     </el-empty>
-    <template v-if="item">
+    <template v-if="!target && item">
       <div class="jc-grid c3">
         <Kpi label="负责人" :value="item.contract.owner || '待确认'" />
         <Kpi label="合同金额" :value="item.contract.amount_note || moneyText(item.contract.amount)" :unit="item.contract.amount_note ? '' : '元'" />
@@ -66,7 +66,8 @@
         </details>
       </div>
     </template>
-    <RecordDetailDialog v-model="visible" dialog-title="互动反馈" :heading="item?.contract.name"
+    <RecordDetailDialog v-model="visible" :dialog-title="target ? '跟踪反馈' : '互动反馈'"
+      :heading="item?.contract.name || target?.name"
       :subtitle="[item?.contract.customer, item?.contract.party].filter(Boolean).join(' · ')"
       :status="item?.status_label" :status-tone="item?.status_tone || 'brand'"
       :target="item ? { kind: 'workbook-collections', id: row, sheet, revision: item.revision } : null"
@@ -75,6 +76,16 @@
         { label: '合同金额', value: item.contract.amount_note || (moneyText(item.contract.amount) + ' 元') },
         { label: '待回款金额', value: moneyText(item.contract.outstanding) + ' 元' },
       ] : []" :history-entries="nativeHistory" :close-locked="saving" progress-hint="说明客户沟通、付款审批和预计到账情况。">
+      <template v-if="!item" #default>
+        <el-alert v-if="unavailable" :title="unavailable" type="warning" :closable="false" show-icon>
+          <el-button link type="primary" @click="load()">重试</el-button>
+        </el-alert>
+        <el-skeleton v-else :rows="4" animated />
+      </template>
+      <template v-if="target && item" #actions>
+        <el-button plain @click="goExecution">回款安排</el-button>
+        <el-button plain @click="goReport">项目报告</el-button>
+      </template>
       <template v-if="item?.can_feedback && !unavailable" #progress>
         <h3>执行情况反馈</h3>
         <el-form ref="formRef" :model="form" label-position="top">
@@ -186,22 +197,31 @@ import CollectionReminderPanel from '@/components/CollectionReminderPanel.vue'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
 
+const props = defineProps({ target: Object, modelValue: Boolean })
+const emit = defineEmits(['update:modelValue'])
 const router = useRouter()
 const route = useRoute()
 const assistant = useAssistant()
 
-const sheet = computed(() => route.params.sheet)
-const row = computed(() => Number(route.params.row))
-const revision = computed(() => typeof route.query.revision === 'string' ? route.query.revision : '')
+const sheet = computed(() => props.target?.sheet || route.params.sheet)
+const row = computed(() => props.target?.row || Number(route.params.row))
+const revision = computed(() => props.target?.revision ?? (typeof route.query.revision === 'string' ? route.query.revision : ''))
 const endpoint = computed(() => `/business-workbook/collections/items/${encodeURIComponent(sheet.value)}/${row.value}`)
-const backTarget = computed(() => detailBackTarget(route.query.back, '/collections'))
-const visible = ref(false)
+const backTarget = computed(() => props.target ? route.fullPath : detailBackTarget(route.query.back, '/collections'))
+const detailOpen = ref(false)
+const visible = computed({
+  get: () => props.target ? props.modelValue : detailOpen.value,
+  set: value => {
+    if (props.target) emit('update:modelValue', value)
+    else detailOpen.value = value
+  },
+})
 const item = ref(null)
 const nativeHistory = computed(() => (item.value?.updates || []).map(update => ({
   ...update, key: `collection-${update.id}`, author: update.author_name, next_due_on: update.expected_on,
 })))
 const loading = ref(false)
-const unavailable = ref(false)
+const unavailable = ref('')
 const saving = ref(false)
 const attachments = ref([])
 const drafting = ref(false)
@@ -269,7 +289,7 @@ function resetForm(data) {
 }
 
 async function load(quiet = false) {
-  if (!sheet.value || !row.value) { unavailable.value = true; return }
+  if (!sheet.value || !row.value) { unavailable.value = '无法读取该项目执行情况，请刷新后重试。'; return }
   const ver = ++reqVersion
   if (!quiet) loading.value = true
   try {
@@ -280,13 +300,16 @@ async function load(quiet = false) {
     )
     if (ver !== reqVersion) return
     item.value = res
-    unavailable.value = false
-    if (!quiet) reqForm.recipient_id = res.suggested_recipient_id || null
-  } catch {
+    unavailable.value = ''
+    if (!quiet) {
+      reqForm.recipient_id = res.suggested_recipient_id || null
+      if (props.target) resetForm(res)
+    }
+  } catch (e) {
     if (ver === reqVersion) {
       item.value = null
-      unavailable.value = true
-      visible.value = false
+      unavailable.value = e.message || '无法读取该项目执行情况，请刷新后重试。'
+      if (!props.target) visible.value = false
     }
   } finally {
     if (ver === reqVersion) loading.value = false
@@ -296,8 +319,8 @@ async function load(quiet = false) {
 watch([sheet, row, revision], () => {
   reqVersion++
   item.value = null
-  unavailable.value = false
-  visible.value = false
+  unavailable.value = ''
+  if (!props.target) visible.value = false
   reqForm.content = ''
   draftText.value = ''
   attachments.value = []
@@ -318,10 +341,17 @@ async function refreshExecution() {
 
 function goReport() {
   if (!item.value) return
+  visible.value = false
   router.push({
     path: item.value.report_path,
     query: { revision: item.value.revision, back: backTarget.value },
   })
+}
+
+function goExecution() {
+  visible.value = false
+  router.push({ name: 'collection-execution', params: { sheet: sheet.value, row: row.value },
+    query: { revision: item.value.revision, back: backTarget.value } })
 }
 
 function withXiaoju() {

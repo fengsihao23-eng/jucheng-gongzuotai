@@ -61,13 +61,16 @@
         </RouterLink>
       </div>
 
-      <Panel v-if="data.statuses.length" class="mt-16" title="工单状态分布" sub="点击卡片按状态筛选列表">
+      <Panel class="mt-16" title="工单状态分布" sub="点击状态筛选商机">
         <div class="status-cards">
           <button v-for="state in data.statuses" :key="state.value" type="button" class="status-card"
             :class="{ active: filters.status === state.value }" :aria-pressed="filters.status === state.value"
             @click="applyQuery(filters.status === state.value ? {} : { status: state.value })">
             <span class="jc-muted jc-small">{{ state.value }}</span>
             <b class="jc-num">{{ state.count }} <small>个</small></b>
+          </button>
+          <button type="button" class="status-card archive-card" aria-haspopup="dialog" @click="archiveOpen = true">
+            归档总汇
           </button>
         </div>
       </Panel>
@@ -98,29 +101,25 @@
         <el-table :data="data.items" row-key="id" v-loading="loading" empty-text="暂无符合条件的商机"
           class="opportunity-table" @row-click="openDetail" @row-contextmenu="opportunityMenu">
           <el-table-column prop="sequence" label="工单编号" min-width="142" show-overflow-tooltip />
-          <el-table-column label="工单主题" min-width="260">
+          <el-table-column label="工单主题" min-width="225">
             <template #default="{ row }">
               <button type="button" class="subject" :title="row.name" @click.stop="openDetail(row)">{{ row.name }}</button>
+              <StatusPill v-if="row.archive_category" :text="ARCHIVE_CATEGORIES[row.archive_category]" tone="info" />
             </template>
           </el-table-column>
           <el-table-column prop="contact" label="联系人" min-width="110" show-overflow-tooltip>
             <template #default="{ row }">{{ row.contact || '—' }}</template>
           </el-table-column>
-          <el-table-column label="工单状态" min-width="112">
-            <template #default="{ row }"><StatusPill v-if="row.progress" :text="row.progress" tone="info" /><span v-else>—</span></template>
-          </el-table-column>
-          <el-table-column label="归档分类" min-width="125">
-            <template #default="{ row }"><StatusPill v-if="row.archive_category" :text="ARCHIVE_CATEGORIES[row.archive_category]" tone="info" /><span v-else class="jc-muted">—</span></template>
-          </el-table-column>
+          <LatestFollowupColumns />
           <el-table-column prop="owner" label="责任人" min-width="110" show-overflow-tooltip>
             <template #default="{ row }">{{ row.owner || '—' }}</template>
           </el-table-column>
           <el-table-column prop="date" label="发起时间" min-width="168" show-overflow-tooltip>
             <template #default="{ row }">{{ row.date || '—' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="140">
+          <el-table-column label="操作" width="140" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click.stop="openDetail(row)">查看详情</el-button>
+              <el-button link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row)">跟踪反馈</el-button>
               <el-button v-if="!row.archive_category" link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row, true)">归档</el-button>
             </template>
           </el-table-column>
@@ -135,12 +134,15 @@
     <el-skeleton v-else-if="loading" :rows="8" animated />
 
   </div>
-  <WorkbookFeedbackDialog ref="feedbackDialog" />
+  <WorkbookArchiveSummary v-model="archiveOpen" view="opportunities" />
+  <WorkbookFeedbackDialog ref="feedbackDialog" :dialog-title="detail ? '互动反馈' : '跟踪反馈'" />
 </template>
 
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
 import WorkbookArchiveFilter from '@/components/WorkbookArchiveFilter.vue'
+import WorkbookArchiveSummary from '@/components/WorkbookArchiveSummary.vue'
 import WorkbookFeedbackDialog from '@/components/WorkbookFeedbackDialog.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -160,6 +162,7 @@ const opportunityMenu = rowDeletion(row => auth.canDelete('opp:write') && record
 }))
 const data = ref(null), error = ref(''), loading = ref(false), syncing = ref(false), exporting = ref(false)
 const feedbackDialog = ref(null)
+const archiveOpen = ref(false)
 const page = ref(1), size = ref(30), range = ref(null)
 const detailItem = ref(null)
 const detailRow = computed(() => typeof route.query.row === 'string' && /^[1-9]\d*$/.test(route.query.row) ? Number(route.query.row) : null)
@@ -293,6 +296,7 @@ onBeforeUnmount(() => { requestId++ })
 }
 .status-card:hover, .status-card.active { border-color: var(--jc-brand); }
 .status-card.active { background: var(--jc-brand-50); }
+.archive-card { align-content: center; font-weight: 600; min-height: 59px; }
 .status-card b { font-size: 22px; }
 .status-card small { font-size: 12px; font-weight: normal; color: var(--jc-ink-3); }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--jc-line-2); }

@@ -5,7 +5,7 @@ from sqlalchemy.orm import selectinload
 from app.core.audit import log_op, snapshot
 from app.core.deps import build_principal, owner_scope
 from app.core.response import bad_request, conflict, forbidden, not_found
-from app.models import RecordFollowup, SporadicCollectionProject as Project, SysUser
+from app.models import SporadicCollectionProject as Project, SysUser
 from app.services.collection_service import can_request
 
 KIND = "sporadic-collection"
@@ -71,14 +71,13 @@ def save(db, p, body, project_id=None):
 
 def _rows(db, query):
     from app.services.record_followup_targets import record_key
+    from app.services.record_followups import latest_progress_by_key
 
     projects = db.execute(query.add_columns(SysUser.name).join(SysUser, SysUser.id == Project.owner_id)).all()
     if not projects:
         return []
     keys = {p.id: record_key(str(p.id)) for p, _ in projects}
-    latest_ids = select(func.max(RecordFollowup.id)).where(RecordFollowup.target_kind == KIND,
-        RecordFollowup.target_key.in_(keys.values()), RecordFollowup.action == "progress").group_by(RecordFollowup.target_key)
-    latest = {r.target_key: r for r in db.scalars(select(RecordFollowup).where(RecordFollowup.id.in_(latest_ids)))}
+    latest = latest_progress_by_key(db, KIND, keys.values())
     rows = []
     for project, owner in projects:
         progress = latest.get(keys[project.id])

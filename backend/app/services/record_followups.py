@@ -57,6 +57,15 @@ def _entries(record):
     return select(Entry).where(Entry.target_kind == record.kind, Entry.target_key == record.key)
 
 
+def latest_progress_by_key(db, kind, keys):
+    keys = set(keys)
+    if not keys:
+        return {}
+    ids = select(func.max(Entry.id)).where(Entry.target_kind == kind, Entry.action == "progress",
+                                          Entry.target_key.in_(keys)).group_by(Entry.target_key)
+    return {row.target_key: row for row in db.scalars(select(Entry).where(Entry.id.in_(ids)))}
+
+
 def _can_request(p, record):
     return _can_discuss(record) and (
         p.is_admin or "ZB-01" in p.role_codes or p.can("record:manage") or record.manager or p.id in record.owner_ids)

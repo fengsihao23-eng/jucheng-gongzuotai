@@ -1,5 +1,7 @@
 import { money } from '@/utils/format'
 
+export const deviceCustomerCategories = { education: '教育类', other: '其他' }
+
 const school = { key: 'school_name', label: '学校名称', width: 240, fixed: 'left' }
 const area = { key: 'area', label: '区域', width: 72 }
 const group = { key: 'group', label: '分组', width: 104 }

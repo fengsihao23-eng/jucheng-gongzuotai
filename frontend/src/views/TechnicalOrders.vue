@@ -4,13 +4,15 @@
       <template #meta>
         <p class="source">
           <span>{{ report?.source_mode === 'mock' ? '企业微信项目工单 · 联调数据' : '企业微信 · 项目工单审批' }}</span>
+          <span v-if="report?.lead_name">牵头人 {{ report.lead_name }}</span>
           <span v-if="report?.last_synced_at">最近同步 {{ timestamp(report.last_synced_at) }}</span>
           <span v-if="report">每 30 秒自动刷新</span>
         </p>
       </template>
       <el-select v-if="canViewTeam" v-model="scope" aria-label="统计范围" style="width: 152px" @change="reloadScope">
         <el-option label="售后工程师工单" value="after_sales" />
-        <el-option label="全部项目工单" value="all" />
+        <el-option label="技术服务部工单" value="department" />
+        <el-option v-if="canViewAll" label="全部项目工单" value="all" />
       </el-select>
       <el-date-picker v-model="month" type="month" format="YYYY 年 MM 月" value-format="YYYY-MM"
                       aria-label="统计月份" :clearable="false" style="width: 164px" @change="reloadScope" />
@@ -86,6 +88,33 @@
       </el-table>
     </Panel>
 
+    <Panel v-if="report" class="mt-16" title="人员工单类型统计" sub="按工单负责人统计，点击数量查看明细"
+           :padding="false" :loading="loading">
+      <el-table :data="report.type_breakdown || []" :row-key="row => JSON.stringify([row.owner_id, row.order_type])"
+                empty-text="该月暂无工单" max-height="420">
+        <el-table-column prop="owner_name" label="工单负责人" min-width="112" />
+        <el-table-column prop="order_type" label="工单类型" min-width="124" show-overflow-tooltip />
+        <el-table-column label="本月提交" min-width="100" align="right">
+          <template #default="{ row }">
+            <button v-if="row.order_count" type="button" class="text-button jc-num"
+              :aria-label="`${row.owner_name} ${row.order_type} 本月提交 ${row.order_count} 张`"
+              @click="showType(row, 'submitted')">{{ row.order_count }}</button>
+            <span v-else>0</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="accepted_count" label="其中已接单" min-width="100" align="right" />
+        <el-table-column label="当月完成" min-width="100" align="right">
+          <template #default="{ row }">
+            <button v-if="row.completed_count" type="button" class="text-button jc-num"
+              :aria-label="`${row.owner_name} ${row.order_type} 当月完成 ${row.completed_count} 张`"
+              @click="showType(row, 'completed')">{{ row.completed_count }}</button>
+            <span v-else>0</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="carryover_completed_count" label="其中跨月完成" min-width="110" align="right" />
+      </el-table>
+    </Panel>
+
     <Panel ref="details" class="mt-16" title="工单明细" :sub="detailSummary"
            :padding="false" :loading="loading">
       <template #extra>
@@ -97,6 +126,7 @@
             <li>从接单到完成节点同意，24 小时内为按时完成。完成率的分母为本月派单中已完成或已到完成时限的工单。</li>
             <li>售后部门月工单总数为在职售后工程师的「月工单数量」之和。人均工单为该总数除以在职售后工程师人数，包含零单人员。</li>
             <li>当月实际完成按节点完成时间归月，包含以前月份提交的工单。达部门人均工单率为个人当月实际完成量除以人均工单。</li>
+            <li>工单类型优先取企微表单。历史工单按主题中明确且唯一的类别关键词归类，其余列为「未分类」。</li>
           </ul>
         </el-popover>
       </template>
@@ -106,10 +136,15 @@
           <el-radio-button value="completed">按完成月</el-radio-button>
         </el-radio-group>
         <el-input v-model.trim="keyword" clearable class="search" aria-label="搜索工单"
-                  placeholder="审批编号、主题或项目" maxlength="100" @change="search" />
+                  placeholder="审批编号、主题、项目或类型" maxlength="100" @change="search" />
         <el-select v-if="report?.after_sales" v-model="owner" clearable filterable class="filter-control"
+                   :empty-values="[null, undefined]" :value-on-clear="null"
                    aria-label="工单负责人" placeholder="全部负责人" @change="reloadDetails">
           <el-option v-for="person in report.owners" :key="person.id" :label="person.name" :value="person.id" />
+        </el-select>
+        <el-select v-model="orderType" clearable filterable class="filter-control" :value-on-clear="''"
+                   aria-label="工单类型" placeholder="全部工单类型" @change="reloadDetails">
+          <el-option v-for="type in report?.order_types || []" :key="type" :label="type" :value="type" />
         </el-select>
         <el-select v-if="basis === 'submitted'" v-model="stage" clearable class="filter-control" aria-label="工单状态"
                    placeholder="全部状态" @change="reloadDetails">
@@ -123,6 +158,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="subject" label="工单主题" min-width="215" show-overflow-tooltip />
+        <el-table-column prop="order_type" label="工单类型" min-width="112" show-overflow-tooltip />
         <el-table-column prop="project" label="所属项目" min-width="115" show-overflow-tooltip />
         <el-table-column prop="owner_name" label="工单负责人" min-width="112" show-overflow-tooltip />
         <el-table-column v-for="column in timeColumns" :key="column.key" :label="column.label" width="126">
@@ -151,6 +187,10 @@
           <dt>审批编号</dt><dd>{{ selected.sp_no }}</dd>
           <dt>所属项目</dt><dd>{{ selected.project || '—' }}</dd>
           <dt>工单负责人</dt><dd>{{ selected.owner_name }}</dd>
+          <dt>工单类型</dt><dd>{{ selected.order_type }} <small class="jc-muted">{{ typeOrigins[selected.order_type_source] }}</small></dd>
+          <template v-if="selected.urgency"><dt>紧急程度</dt><dd>{{ selected.urgency }}</dd></template>
+          <template v-if="selected.expected_completion"><dt>期望完成时间</dt><dd>{{ selected.expected_completion }}</dd></template>
+          <template v-if="selected.remarks"><dt>备注</dt><dd class="order-remarks">{{ selected.remarks }}</dd></template>
         </dl>
         <ol class="timeline">
           <li>
@@ -207,16 +247,19 @@ const stages = {
   unverified: { label: '待核对', type: 'info' },
 }
 const timingLabels = { on_time: '按时', late: '超时', overdue: '已超时', pending: '计时中', not_started: '等待接单', unknown: '待核对' }
+const typeOrigins = { form: '企微表单', subject: '主题识别', unclassified: '待核对' }
 
+const auth = useAuth()
+const canViewAll = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
+const canViewTeam = computed(() => canViewAll.value || auth.can('technical_orders:department'))
+const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
 const month = ref(monthFormatter.format(new Date()))
-const scope = ref('after_sales')
+const scope = ref(canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales')
 const basis = ref('submitted')
-const owner = ref('')
+const owner = ref(null)
+const orderType = ref('')
 const stage = ref('')
 const keyword = ref('')
-const auth = useAuth()
-const canViewTeam = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
-const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
 const page = ref(1)
 const pageSize = 15
 const report = ref(null)
@@ -253,8 +296,8 @@ async function load(background = false) {
   }
   try {
     const data = await api.get('/technical-orders', {
-      month: month.value, scope: scope.value, basis: basis.value, owner: owner.value || undefined,
-      stage: stage.value || undefined,
+      month: month.value, scope: scope.value, basis: basis.value, owner: owner.value ?? undefined,
+      stage: stage.value || undefined, order_type: orderType.value || undefined,
       keyword: appliedKeyword || undefined, page: page.value, page_size: pageSize,
     }, { silent: true })
     if (request !== requestNumber) return
@@ -303,7 +346,8 @@ function search() {
 }
 
 function reloadScope() {
-  owner.value = ''
+  owner.value = null
+  orderType.value = ''
   report.value = null
   reloadDetails()
 }
@@ -319,6 +363,14 @@ function showOwner(id) {
   details.value?.$el.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
+function showType(row, periodBasis) {
+  basis.value = periodBasis
+  orderType.value = row.order_type
+  stage.value = ''
+  keyword.value = appliedKeyword = ''
+  showOwner(row.owner_id)
+}
+
 onMounted(load)
 useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.value && !document.hidden })
 </script>
@@ -330,6 +382,7 @@ useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.
 .filters { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; }
 .search { width: 230px; }
 .filter-control { width: 150px; }
+.order-remarks { white-space: pre-wrap; overflow-wrap: anywhere; }
 .text-button { font: inherit; background: none; border: 0; padding: 0; color: var(--jc-brand); cursor: pointer; }
 .text-button:hover { text-decoration: underline; }
 .score-value, .score-total { font-weight: 600; }

@@ -26,20 +26,14 @@
         <el-table-column label="预计回款（元）" width="145" align="right">
           <template #default="{ row }"><span class="jc-num">{{ row.expected_amount == null ? '—' : money(row.expected_amount) }}</span></template>
         </el-table-column>
-        <el-table-column label="截止日期" width="115">
-          <template #default="{ row }">{{ row.due_on || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="跟进状态" width="128">
+        <LatestFollowupColumns />
+        <el-table-column label="操作" :width="data?.can_manage ? 128 : 98" fixed="right">
           <template #default="{ row }">
-            <StatusPill :text="statusText[row.latest_feedback?.status] || '待反馈'"
-              :tone="statusTone[row.latest_feedback?.status] || 'neutral'" />
+            <div class="task-actions">
+              <el-button link type="primary" aria-haspopup="dialog" @click.stop="openTask(row)">跟踪反馈</el-button>
+              <el-button v-if="data?.can_manage" link @click.stop="openEditor(row)">编辑</el-button>
+            </div>
           </template>
-        </el-table-column>
-        <el-table-column label="最近进展" min-width="200" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.latest_feedback?.content || '—' }}</template>
-        </el-table-column>
-        <el-table-column v-if="data?.can_manage" label="操作" width="76">
-          <template #default="{ row }"><el-button link @click.stop="openEditor(row)">编辑</el-button></template>
         </el-table-column>
       </el-table>
       <el-pagination v-if="data && data.total > data.size" class="pagination"
@@ -48,7 +42,7 @@
     </Panel>
 
     <RecordDetailDialog v-if="projectId" :key="projectId" v-model="taskOpen"
-      :target="{ kind: 'sporadic-collection', id: projectId }" dialog-title="零星回款任务详情"
+      :target="{ kind: 'sporadic-collection', id: projectId }" dialog-title="跟踪反馈"
       feedback-title="任务反馈" context-title="跟进要求" progress-hint="填写催收进度、客户回复或回款完成情况。" />
 
     <el-dialog v-model="editorOpen" :title="editing ? '编辑零星回款项目' : '登记零星回款项目'"
@@ -90,6 +84,7 @@
 
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -107,8 +102,6 @@ const draftKeyword = ref('')
 const keyword = ref('')
 const loading = ref(false)
 const error = ref('')
-const statusText = { doing: '推进中', blocked: '遇到阻碍', done: '已完成' }
-const statusTone = { doing: 'brand', blocked: 'down', done: 'up' }
 let version = 0
 
 const projectId = computed(() => /^\d{1,18}$/.test(String(route.query.project)) ? String(route.query.project) : null)
@@ -220,6 +213,8 @@ const sporadicMenu = rowDeletion(row => data.value?.can_delete && recordRemoval(
 .search .el-input { width: min(235px, 50vw); }
 .load-error, .pagination { margin: 12px 16px; }
 .project-link { max-width: 100%; white-space: normal; height: auto; text-align: left; padding: 2px 0; overflow-wrap: anywhere; }
+.task-actions { display: flex; align-items: center; gap: 8px; }
+.task-actions .el-button + .el-button { margin-left: 0; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .el-select, .el-date-editor { width: 100%; }
 @media (max-width: 540px) {

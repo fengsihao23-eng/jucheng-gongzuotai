@@ -41,6 +41,7 @@ BUTTONS = {
     "imports:handle": "处理待整理资料", "tender:write": "编辑标书资料", "kb:manage": "管理知识库",
     "hr:write": "维护人事资料", "hr:attendance": "维护考勤", "ticket:write": "处理客服工单",
     "technical_orders:team": "查看全部项目工单和售后汇总",
+    "technical_orders:department": "查看技术服务部工单和售后汇总",
     "competitor_projects:write": "添加和编辑对手信息",
     "competitor_projects:feedback": "追加对手动态和留言",
     "competitor_projects:delete": "删除对手信息和动态",

@@ -11,7 +11,8 @@ from app.core.permissions import TECHNICAL_DEPARTMENT
 from app.core.response import bad_request
 from app.core.timeutil import TZ, month_range, now
 from app.models import SyncWecomApproval, SysUser
-from app.services.technical_order_source import ACTIVE_STATUSES, DETAIL_KEY, TEMPLATE_NAME
+from app.services import dict_service
+from app.services.technical_order_source import ACTIVE_STATUSES, DETAIL_KEY, TEMPLATE_NAME, order_type
 
 RESPONSE_LIMIT = timedelta(hours=3)
 COMPLETION_LIMIT = timedelta(hours=24)
@@ -53,6 +54,7 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
     payload = row.detail or {}
     detail = payload.get(DETAIL_KEY) or {}
     fields = payload.get("fields") or {}
+    category, category_source = order_type(fields)
     submitted = row.apply_time.astimezone(TZ)
     accepted = _at(detail.get("accepted_at"))
     completed = _at(detail.get("completed_at"))
@@ -75,7 +77,12 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
     return {
         "sp_no": row.sp_no,
         "subject": fields.get("工单主题") or TEMPLATE_NAME,
+        "order_type": category,
+        "order_type_source": category_source,
         "project": fields.get("其他（项目名称）") or fields.get("所属项目") or "",
+        "urgency": fields.get("紧急程度") or "",
+        "expected_completion": fields.get("期望完成时间") or "",
+        "remarks": fields.get("备注") or "",
         "owner_id": owner,
         "owner_name": names.get(owner) or detail.get("owner_name") or owner or "未识别负责人",
         "submitted_at": submitted,
@@ -114,7 +121,7 @@ def _totals(submitted: list[dict], completed: int, carryover: int) -> dict:
 
 def report(db: Session, principal: Principal, month: str | None, owner: str | None, stage: str | None,
            keyword: str | None, page: int, page_size: int, *, scope: str = "after_sales",
-           basis: str = "submitted", sp_no: str | None = None) -> dict:
+           basis: str = "submitted", sp_no: str | None = None, category: str | None = None) -> dict:
     as_of = now()
     month = month or as_of.strftime("%Y-%m")
     try:
@@ -124,7 +131,9 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     except (ValueError, OverflowError):
         raise bad_request("请选择有效的统计月份") from None
     team_view = can_view_team(principal)
-    scope = scope if team_view else "mine"
+    department_view = principal.can("technical_orders:department")
+    if not team_view:
+        scope = ("after_sales" if scope == "after_sales" else "department") if department_view else "mine"
     approval = SyncWecomApproval
     completed_at = approval.detail[DETAIL_KEY]["completed_at"].as_integer()
     query = select(approval).where(
@@ -134,36 +143,47 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     )
     users = db.scalars(select(SysUser).where(SysUser.is_deleted.is_(False))).unique().all()
     names = {u.wecom_userid: u.name for u in users}
-    roster = sorted((u for u in users if u.status == 1 and u.position == "售后工程师"
-                     and u.department and u.department.name == TECHNICAL_DEPARTMENT), key=lambda u: u.name)
+    department_users = [u for u in users if u.department and u.department.name == TECHNICAL_DEPARTMENT]
+    department_ids = {u.wecom_userid for u in department_users}
+    roster = sorted((u for u in department_users if u.status == 1 and u.position == "售后工程师"), key=lambda u: u.name)
     roster_ids = {u.wecom_userid for u in roster}
     submitted = defaultdict(list)
     completed = defaultdict(int)
     carryover = defaultdict(int)
     items = []
     owners = {}
+    breakdown = {}
     last_synced_at = None
     for row in db.scalars(query.order_by(approval.apply_time.desc(), approval.id.desc())):
         item = _item(row, names, as_of)
         key = item["owner_id"]
-        if (scope == "mine" and key != principal.user.wecom_userid) or (scope == "after_sales" and key not in roster_ids):
+        if ((scope == "mine" and key != principal.user.wecom_userid)
+                or (scope == "after_sales" and key not in roster_ids)
+                or (scope == "department" and key not in department_ids)):
             continue
-        if key:
-            owners[key] = item["owner_name"]
+        owners[key] = item["owner_name"]
         if item["checked_at"] and (last_synced_at is None or item["checked_at"] > last_synced_at):
             last_synced_at = item["checked_at"]
         submitted_here = start <= item["submitted_at"] < end
         completed_here = item["completed_at"] is not None and start <= item["completed_at"] < end
+        bucket = breakdown.setdefault((key, item["order_type"]), {
+            "owner_id": key, "owner_name": item["owner_name"], "order_type": item["order_type"],
+            "order_count": 0, "accepted_count": 0, "completed_count": 0, "carryover_completed_count": 0,
+        })
         if submitted_here:
             submitted[key].append(item)
+            bucket["order_count"] += 1
+            bucket["accepted_count"] += item["accepted_at"] is not None
         if completed_here:
             completed[key] += 1
             carryover[key] += not submitted_here
+            bucket["completed_count"] += 1
+            bucket["carryover_completed_count"] += not submitted_here
         if basis == "either" or (basis == "submitted" and submitted_here) or (basis == "completed" and completed_here):
             items.append(item)
     assigned = [item for rows in submitted.values() for item in rows]
     after_sales = None
-    if team_view:
+    if team_view or department_view:
         headcount = len(roster)
         order_count = sum(len(submitted[u.wecom_userid]) for u in roster)
         average = order_count / headcount if headcount else None
@@ -183,16 +203,22 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     filtered = [item for item in items if (owner is None or item["owner_id"] == owner)
                 and (not stage or item["stage"] == stage)
                 and (not sp_no or item["sp_no"] == sp_no)
-                and (not term or any(term in item[key].casefold() for key in ("sp_no", "subject", "project")))]
+                and (not category or item["order_type"] == category)
+                and (not term or any(term in item[key].casefold() for key in ("sp_no", "subject", "project", "order_type")))]
+    lead = dict_service.get(db, "technical_orders", "lead") or {}
+    lead_name = names.get(lead.get("userid")) if isinstance(lead, dict) else None
     return {
         "month": month,
         "scope": scope,
         "basis": basis,
         "source_mode": settings.source_mode("wecom"),
         "last_synced_at": last_synced_at,
+        "lead_name": lead_name,
         "totals": _totals(assigned, sum(completed.values()), sum(carryover.values())),
         "unverified_count": sum(item["stage"] == "unverified" for item in assigned),
         "after_sales": after_sales,
+        "type_breakdown": sorted(breakdown.values(), key=lambda row: (row["owner_name"], -row["completed_count"], row["order_type"])),
+        "order_types": sorted({row["order_type"] for row in breakdown.values()}),
         "owners": [{"id": key, "name": name} for key, name in sorted(owners.items(), key=lambda item: item[1])],
         "total": len(filtered),
         "items": filtered[(page - 1) * page_size:page * page_size],

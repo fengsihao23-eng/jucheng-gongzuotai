@@ -6,6 +6,7 @@ let registered = false
 export function registerTheme(echarts) {
   if (registered) return
   registered = true
+  const fontFamily = getComputedStyle(document.documentElement).getPropertyValue('--jc-font').trim()
   const axis = {
     axisLine: { lineStyle: { color: INK.line } },
     axisTick: { show: false },
@@ -15,7 +16,7 @@ export function registerTheme(echarts) {
   echarts.registerTheme('jc', {
     color: PALETTE,
     backgroundColor: 'transparent',
-    textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif', color: INK.ink2 },
+    textStyle: { fontFamily, color: INK.ink2 },
     title: { textStyle: { color: INK.ink, fontSize: 14, fontWeight: 600 } },
     legend: { textStyle: { color: INK.ink3, fontSize: 12 }, icon: 'roundRect', itemWidth: 10, itemHeight: 10 },
     tooltip: {
