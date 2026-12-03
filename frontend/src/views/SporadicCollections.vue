@@ -1,7 +1,10 @@
 <template>
-  <div class="jc-page">
+  <SporadicCollectionWorkbook v-if="!manual" @manual="router.replace({ query: { view: 'manual' } })"
+    @unconfigured="sourceAvailable = false" />
+  <div v-else class="jc-page">
     <el-button link @click="router.push('/collections')">← 回款情况</el-button>
-    <PageHeader eyebrow="回款情况" title="零星回款" desc="查看零星回款项目、负责人和跟进进展。">
+    <PageHeader eyebrow="回款情况" :title="sourceAvailable ? '手工零星回款跟进' : '零星回款'" desc="查看手工登记的零星回款项目、负责人和跟进进展。">
+      <el-button v-if="sourceAvailable" @click="router.replace({ query: {} })">查看企微小额零星回款</el-button>
       <el-button v-if="data?.can_manage" type="primary" @click="openEditor()">登记零星回款</el-button>
     </PageHeader>
     <Panel title="项目列表" :loading="loading" :padding="false">
@@ -85,11 +88,12 @@
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
+import SporadicCollectionWorkbook from './SporadicCollectionWorkbook.vue'
 import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { money } from '@/utils/format'
 
@@ -102,15 +106,17 @@ const draftKeyword = ref('')
 const keyword = ref('')
 const loading = ref(false)
 const error = ref('')
+const sourceAvailable = ref(true)
 let version = 0
 
 const projectId = computed(() => /^\d{1,18}$/.test(String(route.query.project)) ? String(route.query.project) : null)
+const manual = computed(() => !sourceAvailable.value || route.query.view === 'manual' || Boolean(projectId.value))
 const taskOpen = computed({
   get: () => Boolean(projectId.value),
   set: value => {
     if (!value) {
       const { project, ...query } = route.query
-      router.replace({ query })
+      router.replace({ query: { ...query, view: 'manual' } })
     }
   },
 })
@@ -201,8 +207,11 @@ async function save() {
   }
 }
 
-load()
-useBusinessRefresh(() => load(true), { interval: 15000, enabled: () => !loading.value && !editorOpen.value })
+watch(manual, active => {
+  if (active) load()
+  else { version++; loading.value = false }
+}, { immediate: true })
+useBusinessRefresh(() => load(true), { interval: 15000, enabled: () => manual.value && !loading.value && !editorOpen.value })
 onBeforeUnmount(() => { version++ })
 
 const sporadicMenu = rowDeletion(row => data.value?.can_delete && recordRemoval('sporadic-collection', row.id, row.name, () => load(), { title: '删除零星回款项目' }))

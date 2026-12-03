@@ -42,7 +42,7 @@ DEFAULTS = {"tender": "tender"}
 # anchor once, even when several contracts share the same receipts cell.
 FIELDS = {
     "sales": dict(name=2, customer=3, owner=4, party=5, amount=6, date=8, received=9, outstanding=10),
-    "older": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9, outstanding=10, note=14),
+    "older": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9, outstanding=10),
     "longterm": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9, outstanding=10, note=11),
     "paid": dict(name=2, customer=3, owner=5, party=6, amount=7, date=8, received=9),
     "pending": dict(name=2, customer=4, owner=6, party=5, amount=7, note=8, progress=3),
@@ -99,9 +99,9 @@ class Sheet:
         self.rows = {r["row"]: r for r in self.source["rows"]}
         self.header = layout.PROFILES.get(profile, (1, {}))[0]
         self.fields = FIELDS.get(profile, {})
-        if profile == "sales":
-            columns = layout.sales_columns(self.source)
-            self.fields = {**self.fields, "region": columns["region"], "note": columns["note"]}
+        trailing = layout.contract_trailing_columns(self.source, profile) if profile in {"sales", "older"} else {}
+        self.fields = {**self.fields, **{key: trailing[key] for key in ("region", "note") if key in trailing}}
+        self.attachment_col = trailing.get("attachment", 15)
         self.anchors = {}
         for area in source.get("merges", []):
             left, top, right, bottom = range_boundaries(area)
@@ -112,6 +112,10 @@ class Sheet:
         width = max((len(r["cells"]) for r in self.rows.values()), default=0)
         self.columns = [c for c in range(1, width + 1)
                         if any(occupied(self.raw(r, c)) for r in self.rows)]
+        self.sporadic_columns = [c for c in self.columns if any(
+            layout.norm(self.value(r, c, inherit=True)) == layout.SPORADIC_RECEIPT_HEADER
+            for r in range(1, self.header + 1))] if profile in {"sales", "older"} else []
+        self.search_columns = [c for c in self.columns if c not in self.sporadic_columns]
         aliases = {"business_line": {"业务线"}, "contract_status": {"合同状态", "状态"}}
         self.extra_fields = {}
         for field, names in aliases.items():
@@ -192,7 +196,7 @@ class Sheet:
         if all(result.get(f) is not None for f in METRICS):
             if Decimal(result["amount"]) != Decimal(result["received"]) + Decimal(result["outstanding"]):
                 result["issues"].append("原表合同金额与已收、未收之和不同，按原值分别展示")
-        result["_search"] = layout.norm(" ".join(self.display(n, c, inherit=True) or "" for c in self.columns))
+        result["_search"] = layout.norm(" ".join(self.display(n, c, inherit=True) or "" for c in self.search_columns))
         return result
 
     def summary(self, items=None):
