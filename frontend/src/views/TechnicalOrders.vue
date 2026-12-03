@@ -88,32 +88,8 @@
       </el-table>
     </Panel>
 
-    <Panel v-if="report" class="mt-16" title="人员工单类型统计" sub="按工单负责人统计，点击数量查看明细"
-           :padding="false" :loading="loading">
-      <el-table :data="report.type_breakdown || []" :row-key="row => JSON.stringify([row.owner_id, row.order_type])"
-                empty-text="该月暂无工单" max-height="420">
-        <el-table-column prop="owner_name" label="工单负责人" min-width="112" />
-        <el-table-column prop="order_type" label="工单类型" min-width="124" show-overflow-tooltip />
-        <el-table-column label="本月提交" min-width="100" align="right">
-          <template #default="{ row }">
-            <button v-if="row.order_count" type="button" class="text-button jc-num"
-              :aria-label="`${row.owner_name} ${row.order_type} 本月提交 ${row.order_count} 张`"
-              @click="showType(row, 'submitted')">{{ row.order_count }}</button>
-            <span v-else>0</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="accepted_count" label="其中已接单" min-width="100" align="right" />
-        <el-table-column label="当月完成" min-width="100" align="right">
-          <template #default="{ row }">
-            <button v-if="row.completed_count" type="button" class="text-button jc-num"
-              :aria-label="`${row.owner_name} ${row.order_type} 当月完成 ${row.completed_count} 张`"
-              @click="showType(row, 'completed')">{{ row.completed_count }}</button>
-            <span v-else>0</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="carryover_completed_count" label="其中跨月完成" min-width="110" align="right" />
-      </el-table>
-    </Panel>
+    <TechnicalOrderMatrix v-if="report?.service_matrix" class="mt-16" :matrix="report.service_matrix"
+                          :loading="loading" @select="showMatrixCell" />
 
     <Panel ref="details" class="mt-16" title="工单明细" :sub="detailSummary"
            :padding="false" :loading="loading">
@@ -126,7 +102,7 @@
             <li>从接单到完成节点同意，24 小时内为按时完成。完成率的分母为本月派单中已完成或已到完成时限的工单。</li>
             <li>售后部门月工单总数为在职售后工程师的「月工单数量」之和。人均工单为该总数除以在职售后工程师人数，包含零单人员。</li>
             <li>当月实际完成按节点完成时间归月，包含以前月份提交的工单。达部门人均工单率为个人当月实际完成量除以人均工单。</li>
-            <li>工单类型优先取企微表单。历史工单按主题中明确且唯一的类别关键词归类，其余列为「未分类」。</li>
+            <li>横表按企微「所属项目」和「工单主题」分类。表单有「售后内容」时优先取该字段。空白或未匹配的分类归入「其他」。</li>
           </ul>
         </el-popover>
       </template>
@@ -136,20 +112,25 @@
           <el-radio-button value="completed">按完成月</el-radio-button>
         </el-radio-group>
         <el-input v-model.trim="keyword" clearable class="search" aria-label="搜索工单"
-                  placeholder="审批编号、主题、项目或类型" maxlength="100" @change="search" />
+                  placeholder="审批编号、主题、项目或售后内容" maxlength="100" @change="search" />
         <el-select v-if="report?.after_sales" v-model="owner" clearable filterable class="filter-control"
                    :empty-values="[null, undefined]" :value-on-clear="null"
                    aria-label="工单负责人" placeholder="全部负责人" @change="reloadDetails">
           <el-option v-for="person in report.owners" :key="person.id" :label="person.name" :value="person.id" />
         </el-select>
-        <el-select v-model="orderType" clearable filterable class="filter-control" :value-on-clear="''"
-                   aria-label="工单类型" placeholder="全部工单类型" @change="reloadDetails">
-          <el-option v-for="type in report?.order_types || []" :key="type" :label="type" :value="type" />
+        <el-select v-model="serviceContent" clearable filterable class="filter-control service-filter" :value-on-clear="''"
+                   aria-label="售后内容" placeholder="全部售后内容" @change="reloadDetails">
+          <el-option v-for="content in report?.service_matrix?.contents || []" :key="content" :label="content" :value="content" />
+        </el-select>
+        <el-select v-model="projectCategory" clearable filterable class="filter-control" :value-on-clear="''"
+                   aria-label="项目类别" placeholder="全部项目类别" @change="reloadDetails">
+          <el-option v-for="project in report?.service_matrix?.projects || []" :key="project" :label="project" :value="project" />
         </el-select>
         <el-select v-if="basis === 'submitted'" v-model="stage" clearable class="filter-control" aria-label="工单状态"
                    placeholder="全部状态" @change="reloadDetails">
           <el-option v-for="(status, key) in stages" :key="key" :value="key" :label="status.label" />
         </el-select>
+        <el-tag v-if="detailSubset" closable @close="clearSubset">{{ detailSubset === 'accepted' ? '仅已接单' : '仅跨月完成' }}</el-tag>
       </div>
       <el-table :data="detailReport?.items || []" row-key="sp_no" empty-text="该条件下暂无工单" @row-contextmenu="orderMenu">
         <el-table-column label="审批编号" width="140">
@@ -158,7 +139,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="subject" label="工单主题" min-width="215" show-overflow-tooltip />
-        <el-table-column prop="order_type" label="工单类型" min-width="112" show-overflow-tooltip />
+        <el-table-column prop="service_content" label="售后内容" min-width="150" show-overflow-tooltip />
         <el-table-column prop="project" label="所属项目" min-width="115" show-overflow-tooltip />
         <el-table-column prop="owner_name" label="工单负责人" min-width="112" show-overflow-tooltip />
         <el-table-column v-for="column in timeColumns" :key="column.key" :label="column.label" width="126">
@@ -187,7 +168,8 @@
           <dt>审批编号</dt><dd>{{ selected.sp_no }}</dd>
           <dt>所属项目</dt><dd>{{ selected.project || '—' }}</dd>
           <dt>工单负责人</dt><dd>{{ selected.owner_name }}</dd>
-          <dt>工单类型</dt><dd>{{ selected.order_type }} <small class="jc-muted">{{ typeOrigins[selected.order_type_source] }}</small></dd>
+          <dt>项目类别</dt><dd>{{ selected.project_category }}</dd>
+          <dt>售后内容</dt><dd>{{ selected.service_content }}</dd>
           <template v-if="selected.urgency"><dt>紧急程度</dt><dd>{{ selected.urgency }}</dd></template>
           <template v-if="selected.expected_completion"><dt>期望完成时间</dt><dd>{{ selected.expected_completion }}</dd></template>
           <template v-if="selected.remarks"><dt>备注</dt><dd class="order-remarks">{{ selected.remarks }}</dd></template>
@@ -217,6 +199,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import api from '@/api/client'
+import TechnicalOrderMatrix from '@/components/TechnicalOrderMatrix.vue'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
@@ -247,8 +230,6 @@ const stages = {
   unverified: { label: '待核对', type: 'info' },
 }
 const timingLabels = { on_time: '按时', late: '超时', overdue: '已超时', pending: '计时中', not_started: '等待接单', unknown: '待核对' }
-const typeOrigins = { form: '企微表单', subject: '主题识别', unclassified: '待核对' }
-
 const auth = useAuth()
 const canViewAll = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
 const canViewTeam = computed(() => canViewAll.value || auth.can('technical_orders:department'))
@@ -257,7 +238,9 @@ const month = ref(monthFormatter.format(new Date()))
 const scope = ref(canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales')
 const basis = ref('submitted')
 const owner = ref(null)
-const orderType = ref('')
+const serviceContent = ref('')
+const projectCategory = ref('')
+const detailSubset = ref('')
 const stage = ref('')
 const keyword = ref('')
 const page = ref(1)
@@ -297,7 +280,8 @@ async function load(background = false) {
   try {
     const data = await api.get('/technical-orders', {
       month: month.value, scope: scope.value, basis: basis.value, owner: owner.value ?? undefined,
-      stage: stage.value || undefined, order_type: orderType.value || undefined,
+      stage: stage.value || undefined, service_content: serviceContent.value || undefined,
+      project_category: projectCategory.value || undefined, detail_subset: detailSubset.value || undefined,
       keyword: appliedKeyword || undefined, page: page.value, page_size: pageSize,
     }, { silent: true })
     if (request !== requestNumber) return
@@ -347,28 +331,35 @@ function search() {
 
 function reloadScope() {
   owner.value = null
-  orderType.value = ''
+  serviceContent.value = projectCategory.value = detailSubset.value = ''
   report.value = null
   reloadDetails()
 }
 
 function changeBasis() {
-  stage.value = ''
+  detailSubset.value = stage.value = ''
   reloadDetails()
 }
 
-function showOwner(id) {
+function clearSubset() {
+  detailSubset.value = ''
+  reloadDetails()
+}
+
+function showOwner(id, cell = {}) {
   owner.value = id
+  serviceContent.value = cell.content || ''
+  projectCategory.value = cell.project || ''
+  detailSubset.value = cell.subset || ''
+  stage.value = ''
+  keyword.value = appliedKeyword = ''
   reloadDetails()
   details.value?.$el.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
-function showType(row, periodBasis) {
-  basis.value = periodBasis
-  orderType.value = row.order_type
-  stage.value = ''
-  keyword.value = appliedKeyword = ''
-  showOwner(row.owner_id)
+function showMatrixCell(cell) {
+  basis.value = cell.basis
+  showOwner(cell.ownerId, cell)
 }
 
 onMounted(load)
@@ -379,9 +370,10 @@ useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () =>
 .source { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--jc-ink-3); }
 .source span + span { padding-left: 14px; border-left: 1px solid var(--jc-line); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.filters { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+.filters { padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .search { width: 230px; }
 .filter-control { width: 150px; }
+.service-filter { width: 228px; }
 .order-remarks { white-space: pre-wrap; overflow-wrap: anywhere; }
 .text-button { font: inherit; background: none; border: 0; padding: 0; color: var(--jc-brand); cursor: pointer; }
 .text-button:hover { text-decoration: underline; }

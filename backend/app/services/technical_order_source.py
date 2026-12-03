@@ -12,6 +12,20 @@ HANDLING, APPROVAL = 3, 1
 HANDLED, AGREED = 14, 2
 TRANSFER_ACTIONS = (15, 4)
 TYPE_FIELDS = ("工单类型", "工单类别", "工单分类", "服务类型")
+PROJECT_CATEGORIES = ("智慧校园", "一键报警", "体育综合", "英语听说", "无人机", "阳光饭堂", "学科运营", "安全管理中心", "其他")
+SERVICE_CONTENTS = (
+    "售前现场勘查",
+    "设备/线路安装、调试、升级",
+    "设备/线路拆除、迁移",
+    "设备配送、清点",
+    "软件安装、升级",
+    "日常运维、设备保养",
+    "设备故障（售后报修、检修）",
+    "技术支撑（技术、培训等支撑）",
+    "高级中学售后",
+    "一中售后",
+    "其他",
+)
 SUBJECT_TYPES = {
     "故障维修": re.compile(r"故障|维修|报修|修复|排障|掉线|离线|异常|黑屏|无法|损坏"),
     "安装调试": re.compile(r"安装|部署|调试|布线|开通|更换|升级|拆机|迁移"),
@@ -21,6 +35,22 @@ SUBJECT_TYPES = {
     "验收交付": re.compile(r"验收|交付"),
     "技术支持": re.compile(r"技术支持|技术协助|现场支持"),
 }
+
+
+def _label_key(value):
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")))
+
+
+PROJECT_LABELS = {_label_key(label): label for label in PROJECT_CATEGORIES}
+CONTENT_LABELS = {_label_key(label): label for label in SERVICE_CONTENTS}
+
+
+def service_dimensions(fields) -> tuple[str, str]:
+    project = PROJECT_LABELS.get(_label_key(fields.get("所属项目")), "其他")
+    for key in ("售后内容", "工单主题"):
+        if label := CONTENT_LABELS.get(_label_key(fields.get(key))):
+            return project, label
+    return project, "其他"
 
 
 def order_type(fields):
