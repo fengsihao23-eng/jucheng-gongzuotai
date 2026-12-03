@@ -45,7 +45,8 @@ class Settings(BaseSettings):
     file_link_ttl_seconds: int = 3600  # PRD FR-10-04：临时链接 1h
 
     scheduler_enabled: bool = True
-    approval_reconcile_enabled: bool = True  # 企微审批接口未授权时可关闭兜底对账，避免每 10 分钟失败告警
+    scheduler_sync_only: bool = False
+    approval_reconcile_enabled: bool = True  # 企微审批接口未授权时可关闭兜底对账
     timezone: str = "Asia/Shanghai"
 
     # 企业微信

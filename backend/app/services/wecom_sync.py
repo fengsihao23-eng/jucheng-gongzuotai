@@ -6,10 +6,12 @@ from datetime import timedelta
 from io import BytesIO
 
 from openpyxl import Workbook
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import log_op
+from app.core.config import settings
+from app.core.data_sync import MODULE_SYNC_MINUTE, SYNC_MINUTES, next_sync_at
 from app.core.db import SessionLocal
 from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found, page_data
@@ -75,7 +77,7 @@ def _check_binding(p, source=None):
     return binding["binding_id"], scope
 
 
-def create_source(db, p, key, spec, target, sheet_id, header_row, form, interval, alias):
+def create_source(db, p, key, spec, target, sheet_id, header_row, form, alias):
     binding_id, scope = _check_binding(p)
     snapshot = reader.read(p, target, sheet_id, header_row, binding_id=binding_id, inspect=True)
     configured = existing_workbook(db, p, spec)
@@ -88,7 +90,7 @@ def create_source(db, p, key, spec, target, sheet_id, header_row, form, interval
         module=key, resource_key=_resource(snapshot), sheet_id=snapshot.sheet_id,
         title=(alias.strip() or snapshot.title)[:200], location=snapshot.location, reader_id=p.id,
         binding_id=binding_id, scope=scope, mapping={**mapped, "sheet_name": snapshot.sheet_name},
-        audience=[], revision=1, automatic=False, interval_minutes=interval,
+        audience=[], revision=1, automatic=False, interval_minutes=SYNC_MINUTES,
     )
     db.add(source)
     try:
@@ -173,7 +175,11 @@ def reconfigure(db, p, source, expected, header_row, form):
     return source
 
 
-def configure(db, p, source, expected, automatic, interval, audience):
+def _next_run(now):
+    return next_sync_at(now, MODULE_SYNC_MINUTE + (60 if settings.scheduler_sync_only else 0))
+
+
+def configure(db, p, source, expected, automatic, audience):
     if source.revision != expected:
         raise conflict("来源配置已变化，请重新载入")
     approved = db.scalar(select(WecomSyncRun.id).where(
@@ -185,11 +191,11 @@ def configure(db, p, source, expected, automatic, interval, audience):
         raise bad_request("运营资料共享前请先指定固定运营项目，查看者须有该项目访问权限")
     if automatic or audience:
         _check_binding(p, source)
-    source.automatic, source.interval_minutes = automatic, interval
+    source.automatic, source.interval_minutes = automatic, SYNC_MINUTES
     source.audience = _check_audience(db, audience)
-    source.due_at = utcnow() + timedelta(minutes=interval) if automatic else None
+    source.due_at = _next_run(utcnow()) if automatic else None
     log_op(db, p.id, "wecom_sync.settings", "wecom_sync_source", source.id,
-           after={"automatic": automatic, "interval_minutes": interval, "departments": source.audience})
+           after={"automatic": automatic, "interval_minutes": SYNC_MINUTES, "departments": source.audience})
     db.commit()
     return source
 
@@ -369,10 +375,11 @@ def scheduled(db):
     queued = list(db.scalars(select(WecomSyncRun.id).where(WecomSyncRun.status == "queued")
                              .order_by(WecomSyncRun.id).limit(4)))
     due = list(db.scalars(select(WecomSyncSource).where(
-        WecomSyncSource.automatic.is_(True), WecomSyncSource.due_at <= now)
-        .order_by(WecomSyncSource.due_at, WecomSyncSource.id).limit(4).with_for_update(skip_locked=True)))
+        WecomSyncSource.automatic.is_(True), or_(WecomSyncSource.due_at <= now, WecomSyncSource.due_at.is_(None),
+                                                WecomSyncSource.interval_minutes != SYNC_MINUTES))
+        .order_by(WecomSyncSource.due_at, WecomSyncSource.id).with_for_update(skip_locked=True)))
     for source in due:
-        source.due_at = now + timedelta(minutes=source.interval_minutes)
+        source.interval_minutes, source.due_at = SYNC_MINUTES, _next_run(now)
         last = _current(db, source.id)
         if not last or last.status not in LIVE:
             queued.append(_enqueue(db, source, "automatic").id)
@@ -402,7 +409,9 @@ def source_view(db, p, source):
         output["original_url"] = reader.original_url(source.location.get("url"))
     if manage:
         output.update(revision=source.revision, audience=source.audience, automatic=source.automatic,
-                      interval_minutes=source.interval_minutes, due_at=source.due_at, current_run=run_view(current),
+                      interval_minutes=SYNC_MINUTES,
+                      due_at=source.due_at if source.interval_minutes == SYNC_MINUTES else _next_run(utcnow()) if source.automatic else None,
+                      current_run=run_view(current),
                       url=source.location.get("url", ""), file_id=source.location.get("file_id", ""),
                       sheet_id=source.sheet_id, mapping={key: source.mapping[key] for key in
                                                         ("header_row", "columns", "keys", "links", "fixed", "structure")})

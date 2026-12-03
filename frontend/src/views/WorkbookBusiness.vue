@@ -15,7 +15,7 @@
           <StatusPill :text="data.source.stale ? '需检查同步' : '自动同步中'" :tone="data.source.stale ? 'warn' : 'up'" />
         </div>
         <div class="jc-small jc-muted">最近检查 {{ datetime(data.source.checked_at) }} · 最近更新 {{ datetime(data.source.synced_at) }}
-          · 每 {{ data.source.poll_minutes }} 分钟检查，页面每 30 秒刷新</div>
+          · 每 {{ data.source.poll_minutes / 60 }} 小时检查，页面每 2 小时刷新</div>
       </div>
       <el-alert v-if="canManageSource && data.source.stale" type="warning" :closable="false" show-icon class="mb-16"
                 :title="data.source.last_error || (data.source.enabled ? '尚未确认最新版本，当前显示最近一次完整数据。' : '自动同步已暂停，当前显示最近一次完整数据。')">
@@ -73,6 +73,7 @@
             <span class="jc-muted jc-small">{{ card.count }} 份合同 · {{ card.drill.query.start }} 至 {{ card.drill.query.end }}</span>
           </button>
         </div>
+        <OperationsPerformance v-if="view === 'contracts'" />
         <Panel v-if="view === 'contracts'" class="performance-filter-panel mb-16">
           <div class="filters performance-filters">
             <el-select v-model="filters.year" aria-label="业绩年份" placeholder="年份" class="performance-year" @change="changePerformanceYear">
@@ -234,7 +235,9 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, r
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import OperationsPerformance from '@/components/OperationsPerformance.vue'
 import PerformanceReportSection from '@/components/PerformanceReportSection.vue'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime, percent } from '@/utils/format'
 
@@ -257,7 +260,7 @@ const canManageSource = computed(() => auth.profile?.is_admin === true && data.v
 const filters = reactive({ sheet: '', keyword: '', year: '', raw: false, start: '', end: '', basis: '', period: '', status: '',
   region: '', customer: '', owner: '', business_line: '', sign_month: '', source_type: '' })
 const drawer = ref(false), detail = ref(null), detailLoading = ref(false)
-let requestId = 0, detailId = 0, timer
+let requestId = 0, detailId = 0
 const sales = computed(() => data.value?.sheets?.find(s => s.profile === 'sales'))
 const metricFields = computed(() => ['amount', 'received', 'outstanding'].filter(f => data.value?.summary?.[f]?.available))
 const dateLabel = computed(() => ({ tender: '开标时间', opportunity: '发起时间', monthly_receipts: '回款日期' }[data.value?.sheet?.profile] || '签订时间'))
@@ -360,8 +363,9 @@ function reset() {
   load().then(() => { if (query('row') && data.value?.active) openRow({ row: Number(query('row')), sheet_id: query('sheet') || filters.sheet }) })
 }
 watch(() => route.fullPath, reset)
-onMounted(() => { reset(); timer = setInterval(() => { if (!document.hidden && data.value?.active && !syncing.value && !loading.value) load(true) }, 30000) })
-onBeforeUnmount(() => { clearInterval(timer); requestId++; detailId++ })
+onMounted(reset)
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => data.value?.active && !syncing.value && !loading.value })
+onBeforeUnmount(() => { requestId++; detailId++ })
 </script>
 
 <style scoped>

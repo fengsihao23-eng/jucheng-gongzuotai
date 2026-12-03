@@ -13,6 +13,7 @@ from sqlalchemy import func, select, text as sql
 from sqlalchemy.orm import defer, load_only
 
 from app.core.audit import log_op
+from app.core.data_sync import SYNC_MINUTES
 from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, forbidden, not_found
 from app.core.timeutil import today, utcnow
@@ -24,7 +25,7 @@ from app.services import (contract_service as contracts, contract_workbook_layou
 
 SOURCE_TYPE = 4
 JOB = "contracts_workbook_sync"
-POLL_MINUTES = 1
+POLL_MINUTES = SYNC_MINUTES
 MODELS = {"contract": BizContract, "opportunity": BizOpportunity}
 FIELDS = {
     "contract": ("name", "customer_name", "amount", "sign_date", "region", "owner_id", "business_line"),

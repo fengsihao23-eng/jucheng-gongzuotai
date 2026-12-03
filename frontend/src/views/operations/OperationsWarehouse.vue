@@ -37,7 +37,7 @@ import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { announceChange } from './shared'
 const removalAuth = useAuth()
 
@@ -69,7 +69,7 @@ async function save() {
   catch {} finally { saving.value = false }
 }
 watch(() => [props.project.id, props.active, props.scrapOnly], () => load(), { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 12000, enabled: () => props.active && !formOpen.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active && !formOpen.value })
 
 const movementMenu = rowDeletion(row => (props.project.can_manage || removalAuth.hasDeleteGrant) && recordRemoval('asset-movement', row.id, row.product_name, () => load(), { title: '删除设备流转记录' }))
 </script>

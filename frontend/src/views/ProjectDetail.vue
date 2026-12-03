@@ -205,7 +205,7 @@ import ProjectReportSources from '@/components/ProjectReportSources.vue'
 import FeedbackAttachmentList from '@/components/records/FeedbackAttachmentList.vue'
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
 import RecordFeedbackButton from '@/components/records/RecordFeedbackButton.vue'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
 import { detailBackTarget, returnToList } from '@/utils/detail-navigation'
@@ -282,7 +282,7 @@ async function load() {
     loading.value = false
   }
 }
-useBusinessRefresh(() => loadTasks(true), { interval: 12000, enabled: () => !!showTasks.value })
+useBusinessRefresh(() => loadTasks(true), { interval: AUTO_REFRESH_MS, enabled: () => !!showTasks.value })
 
 // 节点编辑
 const nodeDlg = ref(false)

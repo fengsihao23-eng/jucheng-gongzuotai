@@ -83,7 +83,7 @@
               <div class="active-title">
                 <h2>{{ active.title }}</h2>
                 <p>{{ active.published_at ? '最近发布 ' + when(active.published_at) : '待首次核对发布' }}
-                  <template v-if="active.automatic"> · 每 {{ active.interval_minutes }} 分钟</template></p>
+                  <template v-if="active.automatic"> · 每 {{ active.interval_minutes / 60 }} 小时</template></p>
               </div>
               <div class="inline-actions">
                 <el-button v-if="active.original_url" tag="a" :href="active.original_url" target="_blank" rel="noopener noreferrer"
@@ -197,11 +197,7 @@
               <el-tab-pane v-if="active.can_manage" label="同步设置" name="settings">
                 <div class="settings-form">
                   <label><strong>定时同步</strong><el-switch v-model="settings.automatic" /></label>
-                  <label><strong>读取间隔</strong>
-                    <el-select v-model="settings.interval_minutes" aria-label="读取间隔">
-                      <el-option v-for="[minutes, label] in intervals" :key="minutes" :value="minutes" :label="label" />
-                    </el-select>
-                  </label>
+                  <label><strong>读取间隔</strong><span>每 2 小时</span></label>
                   <label><strong>可查看的部门</strong>
                     <el-select v-model="settings.audience" multiple filterable placeholder="仅同步管理员可见" aria-label="可查看的部门">
                       <el-option v-for="dept in info.departments" :key="dept.id" :value="dept.id" :label="dept.name" />
@@ -278,7 +274,6 @@ const types = { sheet: '在线表格', smartsheet: '智能表格', smartpage: '�
 const runNames = { queued: '等待读取', running: '读取中', ready: '待核对', published: '已发布', unchanged: '无变更', error: '读取中断' }
 const rowStatus = { new: '新增', updated: '更新', unchanged: '一致', review: '待核对' }
 const stats = [['total', '读取行'], ['new', '新增'], ['updated', '更新'], ['unchanged', '一致'], ['review', '待核对'], ['missing', '源表移除']]
-const intervals = [[60, '每小时'], [120, '每 2 小时'], [240, '每 4 小时'], [1440, '每天']]
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 const when = time => time ? timeFormat.format(new Date(time)) : '—'
 const display = value => value === null || value === undefined || value === '' ? '—' : String(value)

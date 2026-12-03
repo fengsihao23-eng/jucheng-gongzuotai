@@ -46,7 +46,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
 
@@ -114,7 +114,7 @@ async function save() {
 
 watch(category, () => { data.value = null; error.value = '' })
 watch([category, () => props.active], () => { if (props.active) load() }, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 15000, enabled: () => props.active && !loading.value && !editorOpen.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active && !loading.value && !editorOpen.value })
 onBeforeUnmount(() => { version++ })
 </script>
 

@@ -182,7 +182,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { submitFeedback } from '@/api/feedback'
-import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 import WorkbookProjectArchive from '@/components/WorkbookProjectArchive.vue'
 import FeedbackAttachmentList from './FeedbackAttachmentList.vue'
@@ -283,7 +283,7 @@ watch([archiveRequested, archiveAction, () => data.value?.can_archive, saving, (
   archiveRequested.value = false
   archiveAction.value.openDialog()
 }, { flush: 'post' })
-useBusinessRefresh(() => load(true), { interval: 20000, enabled: () => visible.value && !!endpoint.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => visible.value && !!endpoint.value })
 
 async function older() {
   if (!before.value || moreLoading.value) return

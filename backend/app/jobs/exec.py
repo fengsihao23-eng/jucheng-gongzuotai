@@ -58,18 +58,16 @@ def journal_reminder(db, params):
     kinds = [params["kind"]] if params.get("kind") else _reminder_kinds(d)
     if not kinds:
         return {"rows": 0, "message": f"{d} 非周报/月报催交日，跳过"}
-    end = now()
-    sync = ss.sync_journals(db, end - timedelta(days=10), end)
     out, total = [], 0
     for k in kinds:
         period = params.get("period") or (week_no(d) if k == "weekly" else ss.current_period("monthly", d))
         r = ss.remind(db, k, period, summary_to_exec=True)
         total += r["count"]
         out.append(f"{ss.TYPES[k]} {period} 提醒 {r['count']} 人")
-    return {"rows": total, "message": f"同步汇报：{sync['message']}；" + "；".join(out)}
+    return {"rows": total, "message": "；".join(out)}
 
 
-@job("oa_journal_sync", "企微汇报记录同步", {"minute": 5}, "每小时")
+@job("oa_journal_sync", "企微汇报记录补同步", None, "手动")
 def oa_journal_sync(db, params):
     end = now()
     hours = int(params.get("hours", 3))

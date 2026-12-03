@@ -1,7 +1,7 @@
 """企业微信个人数据同步：把已绑定账号的待办、日程拉取成本地快照。
 
 企业微信对个人数据没有服务端推送，只能由本人授权后由服务端主动拉取，
-因此这里的"实时"是分钟级增量：绑定后立即同步一次，之后每 10 分钟刷新，
+因此使用增量同步：绑定后立即同步一次，之后每 2 小时刷新，
 用户打开页面时也可以点「立即同步」。数据按账号隔离，只有本人能读。
 """
 import json
@@ -176,7 +176,7 @@ def status(db: Session, user_id: int) -> dict:
     last_sync = max([value for value in (last, stamped) if value], default=None)
     return {"bound": bool(cli.binding(user_id)), "last_sync_at": last_sync,
             "counts": [{"service": key, "name": SERVICES[key], "items": counts.get(key, 0)} for key in SERVICES],
-            "note": "企业微信个人数据不支持服务端推送，绑定后立即同步，此后每 10 分钟增量刷新"}
+            "note": "绑定后立即同步，此后每 2 小时增量刷新"}
 
 
 def items(db: Session, user_id: int, service: str = "", limit: int = 50) -> list[dict]:

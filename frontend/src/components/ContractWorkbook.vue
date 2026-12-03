@@ -151,7 +151,7 @@ const linkedCount = computed(() => ['linked', 'created', 'updated'].reduce((coun
 const statusText = computed(() => {
   if (!detail.value) return ''
   const s = detail.value
-  return [s.enabled ? `自动同步 · 每 ${s.poll_minutes} 分钟检查` : '自动同步已暂停',
+  return [s.enabled ? `自动同步 · 每 ${s.poll_minutes / 60} 小时检查` : '自动同步已暂停',
     s.synced_at ? `最近更新 ${datetime(s.synced_at)}` : '尚未更新',
     s.checked_at ? `最近检查 ${datetime(s.checked_at)}` : ''].filter(Boolean).join(' · ')
 })

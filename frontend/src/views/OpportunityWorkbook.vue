@@ -148,7 +148,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 import { ARCHIVE_CATEGORIES } from '@/utils/workbookArchive'
@@ -279,7 +279,7 @@ watch(detailRow, row => {
   if (row && !detail.value && !loading.value && route.name === 'opportunities') load()
   if (!row) detailItem.value = null
 })
-useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !syncing.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !syncing.value })
 onBeforeUnmount(() => { requestId++ })
 </script>
 

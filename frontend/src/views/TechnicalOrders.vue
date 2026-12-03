@@ -6,7 +6,7 @@
           <span>{{ report?.source_mode === 'mock' ? '企业微信项目工单 · 联调数据' : '企业微信 · 项目工单审批' }}</span>
           <span v-if="report?.lead_name">牵头人 {{ report.lead_name }}</span>
           <span v-if="report?.last_synced_at">最近同步 {{ timestamp(report.last_synced_at) }}</span>
-          <span v-if="report">每 30 秒自动刷新</span>
+          <span v-if="report">每 2 小时自动刷新</span>
         </p>
       </template>
       <el-select v-if="canViewTeam" v-model="scope" aria-label="统计范围" style="width: 152px" @change="reloadScope">
@@ -217,7 +217,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
 import { formatWorkOrderRate as rate, workOrderPerformance } from './technicalOrderPerformance'
@@ -372,7 +372,7 @@ function showType(row, periodBasis) {
 }
 
 onMounted(load)
-useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.value && !document.hidden })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !document.hidden })
 </script>
 
 <style scoped>

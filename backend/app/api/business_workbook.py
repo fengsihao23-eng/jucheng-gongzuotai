@@ -23,6 +23,20 @@ HEADERS = {"Cache-Control": "no-store"}
 TrackedView = Literal["opportunities", "tender"]
 
 
+@router.get('/contracts/operations-performance')
+def operations_performance_view(p: Principal = Depends(require_menu("contracts")), db: Session = Depends(get_db)):
+    from app.services import operations_performance
+
+    return ok(operations_performance.view(db, p), headers=HEADERS)
+
+
+@router.post('/contracts/operations-performance/sync')
+def sync_operations_performance(p: Principal = Depends(require_menu("contracts")), db: Session = Depends(get_db)):
+    from app.services import operations_performance
+
+    return ok(operations_performance.sync(db, p), headers=HEADERS)
+
+
 class ProjectFeedbackIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     revision: str = Field(min_length=1, max_length=64)

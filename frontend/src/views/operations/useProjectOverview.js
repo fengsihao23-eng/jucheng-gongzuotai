@@ -1,6 +1,6 @@
 import { onMounted, reactive, ref } from 'vue'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 
 export function useProjectOverview(enabled = () => true) {
   const query = reactive({ keyword: '', category: '', key_only: false })
@@ -20,6 +20,6 @@ export function useProjectOverview(enabled = () => true) {
   }
 
   onMounted(() => { if (enabled()) load() })
-  useBusinessRefresh(() => load(true), { interval: 12000, enabled })
+  useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled })
   return { query, data, loading, load }
 }

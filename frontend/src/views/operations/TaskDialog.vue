@@ -99,7 +99,7 @@ import FeedbackAttachmentList from '@/components/records/FeedbackAttachmentList.
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
 import WecomDeliveryStatus from '@/components/WecomDeliveryStatus.vue'
 import { useAssistant } from '@/store/assistant'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 import { feedbackTime } from '@/utils/taskFeedback'
 import { TASK_SOURCES, TASK_STATUS, completionLabel, deadlineTone, statusLabel, taskProgress, tone, announceChange } from './shared'
@@ -154,7 +154,7 @@ async function load(background = false) {
   } finally { if (current === version) loading.value = false }
 }
 watch(() => [visible.value, props.taskId], () => { version++; historyOpen.value = false; task.value = null; unavailable.value = false; attachments.value = []; load() }, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 12000, enabled: () => visible.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => visible.value })
 
 function updateTitle(update) {
   return ({ assigned: '任务安排', planned: '登记负责人计划', changed: '调整安排', review: '审核记录' })[update.kind] ||

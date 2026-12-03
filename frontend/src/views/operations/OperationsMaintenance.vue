@@ -77,7 +77,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { money, datetime } from '@/utils/format'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import AlarmMaintenanceLedger from './AlarmMaintenanceLedger.vue'
 import { alarmColumns, deviceCustomerCategories, formatAlarmValue } from './alarmMaintenance'
 import { announceChange } from './shared'
@@ -129,7 +129,7 @@ async function edit(row){
 }
 async function save(){if(saving.value||!await formRef.value.validate().catch(()=>false))return;saving.value=true;try{const {id,...body}=form;if(id)await api.put(`/operations/${props.project.id}/maintenance/${id}`,body);else await api.post(`/operations/${props.project.id}/maintenance`,body);opened.value=false;ElMessage.success('维护记录已保存');await load();announceChange()}catch{}finally{saving.value=false}}
 watch(()=>[props.project.id,props.active,props.kind],()=>load(),{immediate:true})
-useBusinessRefresh(()=>load(true),{interval:12000,enabled:()=>props.active&&!opened.value})
+useBusinessRefresh(()=>load(true),{interval:AUTO_REFRESH_MS,enabled:()=>props.active&&!opened.value})
 
 const maintenanceMenu = rowDeletion(row => (removalAuth.hasDeleteGrant || row.can_edit || data.value?.can_manage) && recordRemoval('maintenance', row.id, row.title, () => load(), { title: '删除维护记录' }))
 </script>

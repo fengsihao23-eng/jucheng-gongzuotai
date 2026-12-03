@@ -2,7 +2,7 @@
 <template>
   <div class="jc-page">
     <PageHeader eyebrow="总经办 · 经营决策" title="经营看板"
-                :desc="ov ? `${ov.period || ''} 经营快照 · 数据截至 ${datetime(ov._cached_at)} · ${ov.source ? '业务模块每分钟同步，页面自动刷新' : '缓存不超过 5 分钟'}` : '每天早上一个页面看全公司'">
+                :desc="ov ? `${ov.period || ''} 经营快照 · 数据截至 ${datetime(ov._cached_at)} · ${ov.source ? '业务数据每 2 小时同步' : '缓存不超过 5 分钟'}` : '每天早上一个页面看全公司'">
       <el-date-picker v-model="period" type="month" value-format="YYYY-MM" :clearable="false"
                       style="width: 132px" :disabled-date="(d) => d.getTime() > Date.now()" @change="load()" />
       <el-button @click="openMorning">今日晨报</el-button>
@@ -236,7 +236,7 @@ import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { BUSINESS_LINES, datetime, money, num, percent, shortDate, wan as formatWan, wanNum as formatWanNum } from '@/utils/format'
 import { dailyOption, funnelOption, lineBarOption, monthlyOption, submitOption } from './board-charts'
 
@@ -281,7 +281,7 @@ async function load(refresh = false) {
     monthly.value = m
   } finally { if (id === loadId) loading.value = false }
 }
-useBusinessRefresh(() => load(true), { interval: 30000 })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS })
 const go = (d) => d && router.push({ path: d.path, query: d.query || {} })
 
 // ---------- 对比 ----------

@@ -35,8 +35,8 @@ async def lifespan(app: FastAPI):
     if settings.environment != 'test':
         from app.services.intake_agent import recover_interrupted
         recover_interrupted()
-    if settings.scheduler_enabled and settings.environment != "test":
-        registry.start_scheduler()
+    if settings.environment != "test" and (settings.scheduler_enabled or settings.scheduler_sync_only):
+        registry.start_scheduler(only_sync=settings.scheduler_sync_only)
     mcp = _mcp()
     async with contextlib.AsyncExitStack() as stack:
         if mcp:

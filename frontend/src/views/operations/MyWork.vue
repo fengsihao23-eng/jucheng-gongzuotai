@@ -12,7 +12,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import api from '@/api/client'
 import { datetime } from '@/utils/format'
 const router = useRouter(), data = ref(null), filter = ref('all')
@@ -20,7 +20,7 @@ let revision = 0
 async function load() { const current = ++revision; try { const result = await api.get('/portal/work', null, { silent: true }); if (current === revision) data.value = result } catch { if (current === revision) data.value = null } }
 const todos = computed(() => (data.value?.todos || []).filter(t => filter.value === 'all' || (filter.value === 'review' ? t.can_review || t.can_review_delay : filter.value === 'needs_update' ? t.needs_update && t.can_feedback : t[filter.value])))
 function openTask(t) { router.push(`/operations/${t.project_id}?task=${t.id}`) }
-onMounted(load); useBusinessRefresh(load, { interval: 15000 })
+onMounted(load); useBusinessRefresh(load, { interval: AUTO_REFRESH_MS })
 </script>
 <style scoped>
 .my-work { background: var(--jc-surface); border: 1px solid var(--jc-line); border-radius: 9px; padding: 20px; margin-bottom: 24px; }.heading { display: flex; gap: 12px; justify-content: space-between; align-items: center; }.heading h2 { font-size: 20px; margin: 0; }.heading p { color: var(--jc-ink-3); font-size: 13px; }.work-counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }.work-counts button { padding: 12px; border: 1px solid var(--jc-line); background: var(--jc-bg); border-radius: 6px; text-align: left; color: var(--jc-ink-2); cursor: pointer; }.work-counts b { display: block; font-size: 23px; color: var(--jc-brand); margin-top: 6px; }.project-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 17px 0; }.project-links a { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--jc-line); padding: 12px 15px; border-radius: 6px; color: var(--jc-brand); text-decoration: none; }.project-links span { font-size: 12px; color: var(--jc-ink-3); }.work-list { padding: 0; list-style: none; }.work-list button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 15px; text-align: left; background: none; border: 0; border-top: 1px solid var(--jc-line); padding: 12px 0; color: var(--jc-ink); cursor: pointer; font: inherit; }.work-list small { display: block; color: var(--jc-ink-3); margin-top: 5px; }.work-list p { font-size: 13px; margin: 6px 0 0; white-space: pre-wrap; }summary { cursor: pointer; color: var(--jc-ink-2); }@media(max-width:560px) { .my-work { padding: 14px; }.work-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }.heading { align-items: start; }.heading h2 { font-size: 18px; } }

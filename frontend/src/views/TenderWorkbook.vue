@@ -171,7 +171,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 import { ARCHIVE_CATEGORIES } from '@/utils/workbookArchive'
@@ -365,7 +365,7 @@ watch([() => route.query.sheet, canViewProjects], () => {
 }, { immediate: true })
 watch([() => selected.value?.group, () => data.value?.sheet?.id, () => data.value?.source?.revision], loadDetail)
 watch(canViewCompetitors, loadCompetitorSummary, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.value && !syncing.value && data.value?.active })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !syncing.value && data.value?.active })
 onBeforeUnmount(() => { request++; detailRequest++; summaryRequest++ })
 </script>
 

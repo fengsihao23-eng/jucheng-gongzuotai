@@ -16,7 +16,7 @@
           <StatusPill :text="data.source.stale ? '需检查同步' : '自动同步中'" :tone="data.source.stale ? 'warn' : 'up'" />
         </div>
         <p class="jc-small jc-muted">最近检查 {{ datetime(data.source.checked_at) }} · 最近更新 {{ datetime(data.source.synced_at) }}
-          · 每 {{ data.source.poll_minutes }} 分钟检查</p>
+          · 每 {{ data.source.poll_minutes / 60 }} 小时检查</p>
         <el-alert v-if="data.source.stale" :title="data.source.last_error || '显示最近一次完整数据。'" type="warning" :closable="false">
           <WecomAuthorizationAction v-if="data.source.authorization_required" :source="data.source" urgent show-retry :loading="syncing" @retry="syncNow" />
         </el-alert>
@@ -236,7 +236,7 @@ import CollectionHeaderActions from '@/components/CollectionHeaderActions.vue'
 import CollectionContractName from '@/components/CollectionContractName.vue'
 import CollectionOverduePanel from '@/components/CollectionOverduePanel.vue'
 import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 
@@ -421,7 +421,7 @@ watch(() => route.fullPath, () => {
   scrollOnLoad = false
   load({ scroll })
 }, { immediate: true })
-useBusinessRefresh(() => load({ quiet: true }), { interval: 30000, enabled: () => !loading.value && !syncing.value && data.value?.active })
+useBusinessRefresh(() => load({ quiet: true }), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !syncing.value && data.value?.active })
 watch(periodOpen, open => { if (!open) { periodRequest++; periodLoading.value = false } })
 onBeforeUnmount(() => { requestId++; periodRequest++ })
 </script>

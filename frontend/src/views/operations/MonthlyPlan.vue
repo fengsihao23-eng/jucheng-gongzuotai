@@ -56,7 +56,7 @@ import dayjs from 'dayjs'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import TaskCards from './TaskCards.vue'
 import TaskOverview from './TaskOverview.vue'
 import OwnerDeadlineTable from './OwnerDeadlineTable.vue'
@@ -90,7 +90,7 @@ async function load(background = false) {
 function clearFilters() { ownerId.value = null; source.value = ''; mine.value = false; reviewMine.value = false; delayMine.value = false }
 function summarize() { assistant.open(`请查询 ${month.value} 的运营月度任务表${props.projectId ? `，项目ID ${props.projectId}` : ''}${mine.value || ownerId.value ? `，负责人ID ${mine.value ? auth.profile.id : ownerId.value}` : ''}${source.value ? `，只看${TASK_SOURCES[source.value]}` : ''}${reviewMine.value ? '，只看待我审核的自拟任务' : ''}${delayMine.value ? '，只看待我复核的延期事项' : ''}。按负责人汇总任务数、按时完成、逾期完成和未完成，指出跨月和需要处理的事项。使用实际统计，延期认可不改变准时结果。`) }
 watch(() => [props.active, props.projectId, month.value], () => load(), { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 12000, enabled: () => props.active })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active })
 onBeforeUnmount(() => { version++ })
 const taskMenu = rowDeletion(row => row.can_archive && recordRemoval('operation-task', row.id, row.title, () => load(), { title: '删除任务' }))
 </script>

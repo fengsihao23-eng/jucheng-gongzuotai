@@ -128,7 +128,7 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { BUSINESS_LINES, PROJECT_STATUS, datetime, percent, shortDate, wan, wanNum } from '@/utils/format'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import KeyProjectForm from './market/KeyProjectForm.vue'
 import KeyProjectPauseButton from './market/KeyProjectPauseButton.vue'
 import PasswordDeleteDialog from './operations/PasswordDeleteDialog.vue'
@@ -265,7 +265,7 @@ onMounted(() => {
   load()
   if (tab.value === 'reports') loadReports()
 })
-useBusinessRefresh(load, { interval: 15000, enabled: () => tab.value !== 'reports' && !createOpen.value && !menu.open && !deleteOpen.value })
+useBusinessRefresh(load, { interval: AUTO_REFRESH_MS, enabled: () => tab.value !== 'reports' && !createOpen.value && !menu.open && !deleteOpen.value })
 
 const marketReportMenu = rowDeletion(row => auth.canDelete('report:generate') && recordRemoval(reportKind.value, row.id, row.title,
   loadReports, { title: props.general ? '删除一般项目报告' : '删除市场报告' }))

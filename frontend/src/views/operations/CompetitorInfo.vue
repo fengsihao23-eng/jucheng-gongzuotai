@@ -47,7 +47,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import CompetitorEditor from '@/components/CompetitorEditor.vue'
-import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 
 const props = defineProps({ projectId: { type: Number, required: true }, active: Boolean })
@@ -106,7 +106,7 @@ async function save({ competitor_name: name, ...fields }) {
 }
 
 watch(() => props.active, active => { if (active) load() }, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 15000, enabled: () => props.active && !loading.value && !editorOpen.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active && !loading.value && !editorOpen.value })
 onBeforeUnmount(() => { version++ })
 </script>
 

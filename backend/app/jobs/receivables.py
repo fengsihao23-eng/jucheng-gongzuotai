@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import select
 
 from app.core.response import BizError
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job, job
 from app.models import FinReceivablesSourceRow
 from app.services import dict_service, receivables_service as ledger, receivables_sync as sync
 
@@ -18,7 +18,7 @@ def collection_feedback_reminders(db, params):
     return result
 
 
-@job("receivables_source_sync", "开票与收款固定来源同步", {"minute": "*/15"}, "每 15 分钟")
+@data_sync_job("receivables_source_sync", "开票与收款固定来源同步", 30)
 def sync_sources(db, params):
     configs = dict_service.items(db, "receivables_source")
     changed = posted = 0
