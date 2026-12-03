@@ -227,3 +227,67 @@ def test_type_breakdown_and_department_lead(client, login, db):
     assert own["scope"] == "mine" and own["items"][0]["order_type_source"] == "subject"
     admin = data(client.get(endpoint, params={**params, "order_type": "巡检维护"}, headers=login("admin")))
     assert admin["total"] == 1 and admin["items"][0]["owner_id"] == "admin"
+
+
+def test_service_matrix_uses_approval_categories_and_cell_details(client, login, db):
+    department = SysDepartment(dept_code="TQMATRIX", name="技术服务部")
+    db.add(department)
+    db.flush()
+    password_hash = hash_password(settings.demo_password)
+    worker = SysUser(wecom_userid="tech_matrix_worker", name="售后甲", department_id=department.id,
+                     position="售后工程师", password_hash=password_hash)
+    empty = SysUser(wecom_userid="tech_matrix_empty", name="售后乙", department_id=department.id,
+                    position="售后工程师", password_hash=password_hash)
+    db.add_all([worker, empty])
+    db.commit()
+
+    in_month = (_time(2, 8, month=6), _time(2, 9, month=6), _time(2, 11, month=6))
+    cross_month = (_time(31, 17, month=5), _time(1, 9, month=6), _time(1, 12, month=6))
+    support = "技术支撑（技术、培训等支撑）"
+    orders = [
+        ("support", in_month, "智慧校园", support, {}),
+        ("carryover", cross_month, "智慧校园", support, {}),
+        ("waiting", in_month[:1], "智慧校园", support, {}),
+        ("alarm", in_month, "一键报警", support, {}),
+        ("school", in_month, "智慧校园", "工单补录", {"售后内容": "一中售后"}),
+        ("removal", in_month, "无人机", "设备／线路拆除、迁移", {}),
+        ("other", in_month, "自填项目", "历史工单主题", {"其他（项目名称）": "临时项目"}),
+    ]
+    for ident, times, project, subject, fields in orders:
+        approval = _approval(f"matrix-{ident}", worker.wecom_userid, *times)
+        approval["fields"].update({"所属项目": project, "工单主题": subject, **fields})
+        _deliver(client, approval)
+    _deliver(client, _approval("matrix-outside", "admin", *in_month))
+
+    endpoint = "/api/v1/technical-orders"
+    params = {"month": "2026-06", "page_size": 1}
+    headers = login("admin")
+    report = data(client.get(endpoint, params=params, headers=headers))
+    assert report["total"] == 6 and len(report["items"]) == 1
+    matrix = report["service_matrix"]
+    assert matrix["projects"] == ["智慧校园", "一键报警", "体育综合", "英语听说", "无人机", "阳光饭堂", "学科运营", "安全管理中心", "其他"]
+    assert len(matrix["contents"]) == 11 and matrix["contents"][-3:] == ["高级中学售后", "一中售后", "其他"]
+    roster = {person["owner_id"] for person in report["after_sales"]["people"]}
+    assert {person["id"] for person in matrix["people"]} == roster
+    assert {worker.wecom_userid, empty.wecom_userid} <= roster
+    cells = {(cell["project_category"], cell["service_content"]): cell for cell in matrix["cells"]}
+    assert set(cells) == {("智慧校园", support), ("一键报警", support), ("智慧校园", "一中售后"),
+                          ("无人机", "设备/线路拆除、迁移"), ("其他", "其他")}
+    cell = cells[("智慧校园", support)]
+    assert [cell[key] for key in ("order_count", "accepted_count", "completed_count", "carryover_completed_count")] == [2, 1, 2, 1]
+    for metric in ("order_count", "accepted_count", "completed_count", "carryover_completed_count"):
+        assert sum(item[metric] for item in cells.values()) == report["totals"][metric]
+    assert all(item["owner_id"] == worker.wecom_userid for item in cells.values())
+
+    filters = {**params, "owner": worker.wecom_userid, "project_category": "智慧校园", "service_content": support}
+    for basis, subset, metric in [("submitted", None, "order_count"), ("submitted", "accepted", "accepted_count"),
+                                  ("completed", None, "completed_count"), ("completed", "carryover", "carryover_completed_count")]:
+        query = {**filters, "basis": basis, **({"detail_subset": subset} if subset else {})}
+        drilldown = data(client.get(endpoint, params=query, headers=headers))
+        assert drilldown["total"] == cell[metric] and drilldown["service_matrix"] == matrix
+        assert drilldown["items"][0]["project_category"] == "智慧校园" and drilldown["items"][0]["service_content"] == support
+        if subset:
+            assert drilldown["items"][0]["sp_no"] == "TECH-TEST-matrix-" + ("support" if subset == "accepted" else "carryover")
+
+    personal = data(client.get(endpoint, params={**params, "scope": "all"}, headers=login(empty.wecom_userid)))
+    assert personal["scope"] == "mine" and not personal["service_matrix"]["cells"] and not personal["service_matrix"]["people"]

@@ -12,7 +12,9 @@ from app.core.response import bad_request
 from app.core.timeutil import TZ, month_range, now
 from app.models import SyncWecomApproval, SysUser
 from app.services import dict_service
-from app.services.technical_order_source import ACTIVE_STATUSES, DETAIL_KEY, TEMPLATE_NAME, order_type
+from app.services.technical_order_source import (
+    ACTIVE_STATUSES, DETAIL_KEY, PROJECT_CATEGORIES, SERVICE_CONTENTS, TEMPLATE_NAME, order_type, service_dimensions,
+)
 
 RESPONSE_LIMIT = timedelta(hours=3)
 COMPLETION_LIMIT = timedelta(hours=24)
@@ -55,6 +57,7 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
     detail = payload.get(DETAIL_KEY) or {}
     fields = payload.get("fields") or {}
     category, category_source = order_type(fields)
+    project_category, service_content = service_dimensions(fields)
     submitted = row.apply_time.astimezone(TZ)
     accepted = _at(detail.get("accepted_at"))
     completed = _at(detail.get("completed_at"))
@@ -79,6 +82,8 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
         "subject": fields.get("工单主题") or TEMPLATE_NAME,
         "order_type": category,
         "order_type_source": category_source,
+        "project_category": project_category,
+        "service_content": service_content,
         "project": fields.get("其他（项目名称）") or fields.get("所属项目") or "",
         "urgency": fields.get("紧急程度") or "",
         "expected_completion": fields.get("期望完成时间") or "",
@@ -119,9 +124,15 @@ def _totals(submitted: list[dict], completed: int, carryover: int) -> dict:
     }
 
 
+def _type_counts() -> dict[str, int]:
+    return {"order_count": 0, "accepted_count": 0, "completed_count": 0, "carryover_completed_count": 0}
+
+
 def report(db: Session, principal: Principal, month: str | None, owner: str | None, stage: str | None,
            keyword: str | None, page: int, page_size: int, *, scope: str = "after_sales",
-           basis: str = "submitted", sp_no: str | None = None, category: str | None = None) -> dict:
+           basis: str = "submitted", sp_no: str | None = None, category: str | None = None,
+           project_category: str | None = None, service_content: str | None = None,
+           detail_subset: str | None = None) -> dict:
     as_of = now()
     month = month or as_of.strftime("%Y-%m")
     try:
@@ -153,6 +164,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     items = []
     owners = {}
     breakdown = {}
+    matrix = {}
     last_synced_at = None
     for row in db.scalars(query.order_by(approval.apply_time.desc(), approval.id.desc())):
         item = _item(row, names, as_of)
@@ -168,17 +180,20 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         completed_here = item["completed_at"] is not None and start <= item["completed_at"] < end
         bucket = breakdown.setdefault((key, item["order_type"]), {
             "owner_id": key, "owner_name": item["owner_name"], "order_type": item["order_type"],
-            "order_count": 0, "accepted_count": 0, "completed_count": 0, "carryover_completed_count": 0,
+            **_type_counts(),
         })
+        cell = matrix.setdefault((key, item["service_content"], item["project_category"]), _type_counts())
         if submitted_here:
             submitted[key].append(item)
-            bucket["order_count"] += 1
-            bucket["accepted_count"] += item["accepted_at"] is not None
+            for counts in (bucket, cell):
+                counts["order_count"] += 1
+                counts["accepted_count"] += item["accepted_at"] is not None
         if completed_here:
             completed[key] += 1
             carryover[key] += not submitted_here
-            bucket["completed_count"] += 1
-            bucket["carryover_completed_count"] += not submitted_here
+            for counts in (bucket, cell):
+                counts["completed_count"] += 1
+                counts["carryover_completed_count"] += not submitted_here
         if basis == "either" or (basis == "submitted" and submitted_here) or (basis == "completed" and completed_here):
             items.append(item)
     assigned = [item for rows in submitted.values() for item in rows]
@@ -198,15 +213,24 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
                        "carryover_completed": sum(person["carryover_completed_count"] for person in people)}
 
     term = (keyword or "").strip().casefold()
+    if detail_subset == "accepted":
+        items = [item for item in items if item["accepted_at"] and start <= item["submitted_at"] < end]
+    elif detail_subset == "carryover":
+        items = [item for item in items if item["completed_at"] and item["submitted_at"] < start <= item["completed_at"] < end]
     if basis == "completed":
         items.sort(key=lambda item: item["completed_at"], reverse=True)
     filtered = [item for item in items if (owner is None or item["owner_id"] == owner)
                 and (not stage or item["stage"] == stage)
                 and (not sp_no or item["sp_no"] == sp_no)
                 and (not category or item["order_type"] == category)
-                and (not term or any(term in item[key].casefold() for key in ("sp_no", "subject", "project", "order_type")))]
+                and (not project_category or item["project_category"] == project_category)
+                and (not service_content or item["service_content"] == service_content)
+                and (not term or any(term in item[key].casefold() for key in (
+                    "sp_no", "subject", "project", "order_type", "project_category", "service_content",
+                )))]
     lead = dict_service.get(db, "technical_orders", "lead") or {}
     lead_name = names.get(lead.get("userid")) if isinstance(lead, dict) else None
+    matrix_owners = {**owners, **{u.wecom_userid: u.name for u in roster}} if scope == "after_sales" else owners
     return {
         "month": month,
         "scope": scope,
@@ -218,6 +242,13 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         "unverified_count": sum(item["stage"] == "unverified" for item in assigned),
         "after_sales": after_sales,
         "type_breakdown": sorted(breakdown.values(), key=lambda row: (row["owner_name"], -row["completed_count"], row["order_type"])),
+        "service_matrix": {
+            "projects": PROJECT_CATEGORIES,
+            "contents": SERVICE_CONTENTS,
+            "people": [{"id": key, "name": name} for key, name in sorted(matrix_owners.items(), key=lambda item: (item[1], item[0]))],
+            "cells": [{"owner_id": key, "service_content": content, "project_category": project, **counts}
+                      for (key, content, project), counts in matrix.items()],
+        },
         "order_types": sorted({row["order_type"] for row in breakdown.values()}),
         "owners": [{"id": key, "name": name} for key, name in sorted(owners.items(), key=lambda item: item[1])],
         "total": len(filtered),
