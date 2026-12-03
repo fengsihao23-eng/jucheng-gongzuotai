@@ -23,7 +23,8 @@ def monthly_orders(
     order_type: str | None = Query(default=None, max_length=128),
     project_category: str | None = Query(default=None, max_length=64),
     service_content: str | None = Query(default=None, max_length=64),
-    detail_subset: Literal["accepted", "carryover"] | None = None,
+    detail_subset: Literal["accepted", "carryover", "pending"] | None = None,
+    day: str | None = Query(default=None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
     sp_no: str | None = Query(default=None, max_length=64),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -32,4 +33,5 @@ def monthly_orders(
 ):
     return ok(report(db, p, month, owner, stage, keyword, page, page_size,
                      scope=scope, basis=basis, sp_no=sp_no, category=order_type,
-                     project_category=project_category, service_content=service_content, detail_subset=detail_subset))
+                     project_category=project_category, service_content=service_content,
+                     detail_subset=detail_subset, day=day))

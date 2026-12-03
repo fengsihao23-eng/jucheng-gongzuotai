@@ -98,6 +98,9 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
     assert october["scope"] == "after_sales" and october["basis"] == "submitted"
     assert october["total"] == october["totals"]["order_count"] == 5
     assert october["totals"]["submitted_completed_count"] == 3 and october["totals"]["completed_count"] == 2
+    assert october["status_counts"] == {"waiting": 1, "in_progress": 1, "completed": 3}
+    assert sum(day["submitted"] for day in october["daily_activity"]) == 5
+    assert sum(day["completed"] for day in october["daily_activity"]) == 2
     source = next(row for row in october["items"] if row["sp_no"] == "TECH-TEST-cross-month")
     assert source["accepted_at"] == "2026-11-01T10:30:00+08:00"
     assert source["completed_at"] == "2026-11-02T10:30:00+08:00"
@@ -121,6 +124,19 @@ def test_work_order_callback_monthly_report_and_permissions(client, login, db, m
     assert november["after_sales"]["order_count"] == november["after_sales"]["average"] == 0
     assert all(item["average_rate"] is None for item in november["after_sales"]["people"])
     assert november["items"][0]["sp_no"] == source["sp_no"]
+    assert november["daily_activity"][1] == {"day": "2026-11-02", "submitted": 0, "completed": 1}
+    assert november["daily_activity"][-1]["day"] == "2026-11-12"
+    daily_detail = data(client.get(endpoint, params={**params, "basis": "completed", "day": "2026-11-02"},
+                                   headers=login("admin")))
+    assert daily_detail["daily_activity"] == november["daily_activity"]
+    assert daily_detail["total"] == 1 and daily_detail["items"][0]["sp_no"] == source["sp_no"]
+    wrong_day = data(client.get(endpoint, params={**params, "basis": "completed", "day": "2026-11-01"},
+                                headers=login("admin")))
+    assert wrong_day["total"] == 0
+    assert client.get(endpoint, params={**params, "day": "2026-10-31"}, headers=login("admin")).status_code == 400
+    pending = data(client.get(endpoint, params={"month": "2026-10", "detail_subset": "pending"}, headers=login("admin")))
+    assert pending["total"] == 2 and {item["stage"] for item in pending["items"]} == {"waiting", "in_progress"}
+    assert pending["status_counts"] == october["status_counts"]
     assert data(client.get(endpoint, params={"month": "2026-11", "basis": "either", "sp_no": source["sp_no"]},
                            headers=login("admin")))["total"] == 1
     outside = {"month": "2026-10", "sp_no": "TECH-TEST-outside-team"}

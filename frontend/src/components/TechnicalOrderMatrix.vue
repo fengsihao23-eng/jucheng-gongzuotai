@@ -1,8 +1,8 @@
 <template>
-  <Panel title="人员工单类型统计" sub="按负责人、售后内容和所属项目统计，点击数量查看工单" :padding="false" :loading="loading">
+  <div class="technical-order-matrix" v-loading="loading">
     <div class="matrix-filters">
       <el-select v-model="metric" aria-label="统计数量口径" class="matrix-filter">
-        <el-option v-for="option in metrics" :key="option.key" :label="option.label" :value="option.key" />
+        <el-option v-for="option in orderMetrics" :key="option.key" :label="option.label" :value="option.key" />
       </el-select>
       <el-select v-if="matrix.people.length > 1" v-model="owner" aria-label="矩阵负责人" placeholder="全部负责人"
                  clearable filterable :empty-values="[null, undefined]" :value-on-clear="null" class="matrix-filter">
@@ -38,22 +38,17 @@
       </table>
     </div>
     <p v-else class="matrix-empty jc-muted">该月暂无工单</p>
-  </Panel>
+  </div>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { orderMetrics } from '@/utils/technicalOrders'
 
 const props = defineProps({ matrix: { type: Object, required: true }, loading: Boolean })
 const emit = defineEmits(['select'])
-const metrics = [
-  { key: 'order_count', label: '本月提交', basis: 'submitted' },
-  { key: 'accepted_count', label: '其中已接单', basis: 'submitted', subset: 'accepted' },
-  { key: 'completed_count', label: '当月完成', basis: 'completed' },
-  { key: 'carryover_completed_count', label: '其中跨月完成', basis: 'completed', subset: 'carryover' },
-]
 const metric = ref('completed_count')
-const activeMetric = computed(() => metrics.find(option => option.key === metric.value))
+const activeMetric = computed(() => orderMetrics.find(option => option.key === metric.value))
 const owner = ref(null)
 watch(() => props.matrix.people, people => {
   if (owner.value !== null && !people.some(person => person.id === owner.value)) owner.value = null
@@ -69,7 +64,8 @@ function selectCell(ownerId, content, project) {
 </script>
 
 <style scoped>
-.matrix-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+.technical-order-matrix { border: 1px solid var(--jc-line); border-radius: var(--jc-radius); }
+.matrix-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
 .matrix-filter { width: 152px; }
 .matrix-scroll { max-height: 466px; overflow: auto; border-radius: 0 0 var(--jc-radius) var(--jc-radius); }
 .order-matrix { --owner-width: 104px; --content-width: 242px; border-spacing: 0; table-layout: fixed; width: 100%; min-width: 1120px; font-size: 13px; }
@@ -84,8 +80,8 @@ tbody + tbody tr:first-child > * { border-top: 1px solid var(--jc-line); }
 .content-cell { left: var(--owner-width); z-index: 1; }
 thead .owner-cell, thead .content-cell { z-index: 4; }
 tbody .owner-cell { font-weight: 600; vertical-align: middle; }
-.matrix-count { font: inherit; color: var(--jc-brand); background: none; border: 0; border-radius: 4px; padding: 2px 8px; cursor: pointer; min-width: 26px; }
-.matrix-count:hover { text-decoration: underline; background: var(--jc-brand-50); }
+.matrix-count { font: inherit; font-weight: 600; color: var(--jc-brand); background: var(--jc-brand-50); border: 0; border-radius: 5px; padding: 3px 9px; cursor: pointer; min-width: 28px; }
+.matrix-count:hover { text-decoration: underline; background: var(--jc-brand-100); }
 .matrix-empty { margin: 0; padding: 24px; text-align: center; }
 @media (max-width: 600px) {
   .order-matrix { --owner-width: 76px; --content-width: 185px; min-width: 1030px; }
