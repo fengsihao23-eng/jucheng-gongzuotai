@@ -74,8 +74,11 @@ const source = computed(() => data.value?.source)
 const latestMonth = computed(() => report.value?.months.at(-1))
 const coverage = computed(() => `${report.value.year} 年 1–${latestMonth.value} 月`)
 const displayMonths = computed(() => month.value ? [month.value] : report.value?.months || [])
-const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const amount = value => value == null ? '—' : currency.format(Number(value))
+const wholeYuan = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
+const amount = value => {
+  const yuan = Number(value)
+  return Number.isFinite(yuan) && yuan !== 0 ? wholeYuan.format(yuan) : '—'
+}
 const rowClass = ({ rowIndex }) => rowIndex === 0 ? 'ops-performance-total' : ''
 let request = 0
 
