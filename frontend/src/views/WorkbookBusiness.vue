@@ -59,21 +59,19 @@
                :hint="`${data.summary[field].numeric_count} 条有数值${data.summary[field].missing_count ? '；' + data.summary[field].missing_count + ' 条无独立数值' : ''}`" />
         </div>
         <div v-if="view === 'contracts' && data.quick_stats" class="signing-cards mb-16">
-          <button
+          <PerformanceSummaryCard
             v-for="(card, key) in data.quick_stats"
             :key="key"
-            type="button"
-            class="jc-card signing-card"
-            :class="{ 'is-active': isSigningActive(card) }"
+            :label="key === 'month' ? '当月合同金额' : '本周合同金额'"
+            :action="isSigningActive(card) ? '返回全年' : '查看清单'"
+            :value="amount(card.amount)"
+            :hint="`${card.count} 份合同 · ${card.drill.query.start} 至 ${card.drill.query.end}`"
+            :active="isSigningActive(card)"
             :aria-pressed="String(isSigningActive(card))"
             @click="openSigning(card)"
-          >
-            <span class="jc-small jc-muted">{{ key === 'month' ? '当月合同金额' : '本周合同金额' }} <b>{{ isSigningActive(card) ? '返回全年' : '查看清单' }}</b></span>
-            <span class="jc-num signing-amount">{{ amount(card.amount) }}<small> 元</small></span>
-            <span class="jc-muted jc-small">{{ card.count }} 份合同 · {{ card.drill.query.start }} 至 {{ card.drill.query.end }}</span>
-          </button>
+          />
+          <OperationsPerformance />
         </div>
-        <OperationsPerformance v-if="view === 'contracts'" />
         <Panel v-if="view === 'contracts'" class="performance-filter-panel mb-16">
           <div class="filters performance-filters">
             <el-select v-model="filters.year" aria-label="业绩年份" placeholder="年份" class="performance-year" @change="changePerformanceYear">
@@ -237,6 +235,7 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import OperationsPerformance from '@/components/OperationsPerformance.vue'
 import PerformanceReportSection from '@/components/PerformanceReportSection.vue'
+import PerformanceSummaryCard from '@/components/PerformanceSummaryCard.vue'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime, percent } from '@/utils/format'
@@ -377,11 +376,7 @@ onBeforeUnmount(() => { requestId++; detailId++ })
 .contract-name :deep(span) { display: block; overflow: hidden; text-overflow: ellipsis; }.performance-contracts :deep(.el-table__row) { cursor: pointer; }
 .receipt-progress { height: 4px; background: var(--jc-line-2); border-radius: 3px; overflow: hidden; margin-bottom: 5px; }.receipt-progress i { display: block; height: 100%; background: var(--jc-brand); }
 .workbook-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.signing-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.signing-card { display: grid; gap: 9px; text-align: left; padding: 16px 18px; font: inherit; color: var(--jc-ink); cursor: pointer; min-width: 0; }
-.signing-card b { margin-left: 8px; font-weight: 400; color: var(--jc-brand); }.signing-card:hover, .signing-card.is-active { border-color: var(--jc-brand); }
-.signing-card.is-active { background: color-mix(in srgb, var(--jc-brand) 4%, var(--jc-surface)); }
-.signing-amount { font-size: 27px; font-weight: 600; overflow-wrap: anywhere; }.signing-amount small { font-size: 13px; font-weight: 400; }
+.signing-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .performance-filters { gap: 8px; flex-wrap: nowrap; }.performance-year { width: 125px; }.performance-keyword { flex: 1 1 230px; width: auto; min-width: 170px; }
 .performance-region { width: 90px; }.performance-customer { width: 120px; }.performance-owner { width: 115px; }.performance-source { width: 110px; }
@@ -399,5 +394,6 @@ onBeforeUnmount(() => { requestId++; detailId++ })
 .cell-section + .cell-section { margin-top: 28px; }
 @media (max-width: 1350px) { .workbook-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1300px) { .performance-filters { flex-wrap: wrap; }.performance-keyword { flex: 0 1 265px; width: 265px; } }
+@media (max-width: 760px) { .signing-cards { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .workbook-kpis { grid-template-columns: 1fr; }.filters > .sheet-select, .keyword { width: 100%; }.source-status { padding: 12px; }.pagination { justify-content: flex-start; }.mobile-hint { display: block; margin: 14px 0; }.workbook-page :deep(.panel .hd) { flex-wrap: wrap; }.performance-keyword { flex: 0 0 100%; width: 100%; }.performance-filters { gap: 8px; } }
 </style>
