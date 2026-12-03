@@ -1,6 +1,6 @@
 """项目工单月度统计。全部时间按北京时间归月和计时。"""
-from collections import defaultdict
-from datetime import datetime, time, timedelta
+from collections import Counter, defaultdict
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
@@ -132,15 +132,18 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
            keyword: str | None, page: int, page_size: int, *, scope: str = "after_sales",
            basis: str = "submitted", sp_no: str | None = None, category: str | None = None,
            project_category: str | None = None, service_content: str | None = None,
-           detail_subset: str | None = None) -> dict:
+           detail_subset: str | None = None, day: str | None = None) -> dict:
     as_of = now()
     month = month or as_of.strftime("%Y-%m")
     try:
         first, last = month_range(month)
         start = datetime.combine(first, time.min, TZ)
         end = datetime.combine(last + timedelta(days=1), time.min, TZ)
+        detail_day = date.fromisoformat(day) if day else None
     except (ValueError, OverflowError):
-        raise bad_request("请选择有效的统计月份") from None
+        raise bad_request("请选择有效的统计月份和日期") from None
+    if detail_day and not first <= detail_day <= last:
+        raise bad_request("明细日期须在统计月份内")
     team_view = can_view_team(principal)
     department_view = principal.can("technical_orders:department")
     if not team_view:
@@ -165,6 +168,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     owners = {}
     breakdown = {}
     matrix = {}
+    daily_submitted, daily_completed = Counter(), Counter()
     last_synced_at = None
     for row in db.scalars(query.order_by(approval.apply_time.desc(), approval.id.desc())):
         item = _item(row, names, as_of)
@@ -185,16 +189,20 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         cell = matrix.setdefault((key, item["service_content"], item["project_category"]), _type_counts())
         if submitted_here:
             submitted[key].append(item)
+            daily_submitted[item["submitted_at"].date()] += 1
             for counts in (bucket, cell):
                 counts["order_count"] += 1
                 counts["accepted_count"] += item["accepted_at"] is not None
         if completed_here:
             completed[key] += 1
             carryover[key] += not submitted_here
+            daily_completed[item["completed_at"].date()] += 1
             for counts in (bucket, cell):
                 counts["completed_count"] += 1
                 counts["carryover_completed_count"] += not submitted_here
-        if basis == "either" or (basis == "submitted" and submitted_here) or (basis == "completed" and completed_here):
+        submitted_match = submitted_here and (detail_day is None or item["submitted_at"].date() == detail_day)
+        completed_match = completed_here and (detail_day is None or item["completed_at"].date() == detail_day)
+        if (basis != "completed" and submitted_match) or (basis != "submitted" and completed_match):
             items.append(item)
     assigned = [item for rows in submitted.values() for item in rows]
     after_sales = None
@@ -217,6 +225,8 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         items = [item for item in items if item["accepted_at"] and start <= item["submitted_at"] < end]
     elif detail_subset == "carryover":
         items = [item for item in items if item["completed_at"] and item["submitted_at"] < start <= item["completed_at"] < end]
+    elif detail_subset == "pending":
+        items = [item for item in items if item["stage"] in {"waiting", "in_progress"} and start <= item["submitted_at"] < end]
     if basis == "completed":
         items.sort(key=lambda item: item["completed_at"], reverse=True)
     filtered = [item for item in items if (owner is None or item["owner_id"] == owner)
@@ -231,6 +241,9 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     lead = dict_service.get(db, "technical_orders", "lead") or {}
     lead_name = names.get(lead.get("userid")) if isinstance(lead, dict) else None
     matrix_owners = {**owners, **{u.wecom_userid: u.name for u in roster}} if scope == "after_sales" else owners
+    status_counts = Counter(item["stage"] for item in assigned)
+    last_active = max([as_of.date(), *daily_submitted, *daily_completed])
+    days = (first + timedelta(days=offset) for offset in range((min(last, last_active) - first).days + 1))
     return {
         "month": month,
         "scope": scope,
@@ -239,7 +252,10 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         "last_synced_at": last_synced_at,
         "lead_name": lead_name,
         "totals": _totals(assigned, sum(completed.values()), sum(carryover.values())),
-        "unverified_count": sum(item["stage"] == "unverified" for item in assigned),
+        "unverified_count": status_counts["unverified"],
+        "status_counts": dict(status_counts),
+        "daily_activity": [{"day": stamp.isoformat(), "submitted": daily_submitted[stamp], "completed": daily_completed[stamp]}
+                           for stamp in days],
         "after_sales": after_sales,
         "type_breakdown": sorted(breakdown.values(), key=lambda row: (row["owner_name"], -row["completed_count"], row["order_type"])),
         "service_matrix": {

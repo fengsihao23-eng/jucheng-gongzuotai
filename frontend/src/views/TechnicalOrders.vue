@@ -1,248 +1,169 @@
 <template>
-  <div class="jc-page">
-    <PageHeader eyebrow="技术服务部" title="技术部工单">
-      <template #meta>
-        <p class="source">
-          <span>{{ report?.source_mode === 'mock' ? '企业微信项目工单 · 联调数据' : '企业微信 · 项目工单审批' }}</span>
+  <div class="jc-page technical-orders">
+    <header class="orders-header">
+      <div>
+        <h1>技术部工单</h1>
+        <div class="orders-source">
+          <span class="source-provider"><i aria-hidden="true" />{{ report?.source_mode === 'mock' ? '企业微信审批 · 联调数据' : '企业微信 · 项目工单审批' }}</span>
           <span v-if="report?.lead_name">牵头人 {{ report.lead_name }}</span>
-          <span v-if="report?.last_synced_at">最近同步 {{ timestamp(report.last_synced_at) }}</span>
+          <span v-if="report?.last_synced_at">最近同步 {{ orderTime(report.last_synced_at) }}</span>
           <span v-if="report">每 2 小时自动刷新</span>
-        </p>
-      </template>
-      <el-select v-if="canViewTeam" v-model="scope" aria-label="统计范围" style="width: 152px" @change="reloadScope">
-        <el-option label="售后工程师工单" value="after_sales" />
-        <el-option label="技术服务部工单" value="department" />
-        <el-option v-if="canViewAll" label="全部项目工单" value="all" />
-      </el-select>
-      <el-date-picker v-model="month" type="month" format="YYYY 年 MM 月" value-format="YYYY-MM"
-                      aria-label="统计月份" :clearable="false" style="width: 164px" @change="reloadScope" />
-      <el-button :icon="Refresh" :loading="loading" @click="load()">刷新统计</el-button>
-    </PageHeader>
+        </div>
+      </div>
+      <div class="orders-toolbar">
+        <el-select v-if="canViewTeam" v-model="scope" aria-label="统计范围" class="scope-control" @change="reloadScope">
+          <el-option label="售后工程师工单" value="after_sales" />
+          <el-option label="技术服务部工单" value="department" />
+          <el-option v-if="canViewAll" label="全部项目工单" value="all" />
+        </el-select>
+        <el-date-picker v-model="month" type="month" format="YYYY 年 MM 月" value-format="YYYY-MM"
+                        aria-label="统计月份" :clearable="false" class="month-control" @change="reloadScope" />
+        <el-button :icon="Refresh" :loading="loading" class="refresh-orders" aria-label="刷新统计" @click="load()">
+          <span class="refresh-label">刷新统计</span>
+        </el-button>
+      </div>
+    </header>
 
-    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="mt-16" />
-    <section class="metrics" v-loading="loading">
-      <Kpi label="本月提交工单" :value="report?.totals.order_count" unit="张" hint="以审批提交时间归月" />
-      <Kpi label="其中已接单" :value="report?.totals.accepted_count" unit="张" hint="本月提交的工单" />
-      <Kpi label="其中已完成" :value="report?.totals.submitted_completed_count" unit="张" hint="本月提交的工单" />
-      <Kpi label="本月按时接单率" :value="rate(report?.totals.response_rate)" hint="以本月派单量为分母" />
-    </section>
+    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
+    <TechnicalOrderOverview :report="report" :loading="loading && !report" @inspect="inspect" @matrix="matrixOpen = true" />
+    <TechnicalOrderTeam v-if="report?.after_sales" :summary="report.after_sales" @inspect="inspect" />
 
-    <el-alert v-if="report?.unverified_count" type="warning" show-icon :closable="false" class="mt-16"
-              :title="`${report.unverified_count} 张本月工单的审批节点时间待核对，详见工单明细。`" />
-
-    <Panel v-if="report?.after_sales" class="mt-16" title="售后人员月度汇总"
-           :sub="`${report.after_sales.headcount} 位在职售后工程师 · 本月工单 ${report.after_sales.order_count} 张`"
-           :padding="false" :loading="loading">
-      <el-table :data="afterSalesPeople" :row-key="row => row.owner_id" empty-text="通讯录暂无在职售后工程师">
-        <el-table-column label="售后人员" min-width="104" fixed>
-          <template #default="{ row }">
-            <button v-if="report.owners.some(owner => owner.id === row.owner_id)"
-                    class="text-button" @click="showOwner(row.owner_id)">{{ row.owner_name }}</button>
-            <span v-else>{{ row.owner_name }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="order_count" label="月工单数量" min-width="96" align="right" />
-        <el-table-column prop="timely_response_count" label="月按时接单数量" min-width="113" align="right" />
-        <el-table-column prop="timely_completion_count" label="月按时完成工单数量" min-width="128" align="right" />
-        <el-table-column label="月按时接单率" min-width="105" align="right">
-          <template #default="{ row }">{{ rate(row.response_rate) }}</template>
-        </el-table-column>
-        <el-table-column label="月按时完成率" min-width="105" align="right">
-          <template #default="{ row }">
-            <el-tooltip :disabled="!row.due_count" :content="`${row.timely_completion_count} 张按时完成 ÷ ${row.due_count} 张应关闭`">
-              <span>{{ rate(row.completion_rate) }}</span>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column prop="completed_count" label="当月实际完成" min-width="105" align="right" />
-        <el-table-column label="售后部门月工单总数" min-width="133" align="right">
-          <template #default>{{ report.after_sales.order_count }}</template>
-        </el-table-column>
-        <el-table-column label="人均工单" min-width="86" align="right">
-          <template #default>{{ decimal(report.after_sales.average) }}</template>
-        </el-table-column>
-        <el-table-column label="达部门人均工单率" min-width="130" align="right">
-          <template #default="{ row }">{{ rate(row.average_rate) }}</template>
-        </el-table-column>
-        <el-table-column label="绩效得分" min-width="100" align="right" fixed="right">
-          <template #default="{ row }">
-            <el-popover v-if="row.performance" title="绩效得分明细" trigger="click" placement="left" :width="284">
-              <template #reference>
-                <button type="button" class="text-button score-value jc-num"
-                        :aria-label="`${row.owner_name}绩效得分 ${row.performance.total} 分，查看计算明细`">
-                  {{ row.performance.total }}
-                </button>
-              </template>
-              <dl class="score-breakdown">
-                <div v-for="item in row.performance.breakdown" :key="item.key">
-                  <dt>{{ item.label }} <small>{{ item.rate }} × {{ item.weight }} 分</small></dt>
-                  <dd>{{ item.points }} 分</dd>
-                </div>
-                <div class="score-total"><dt>合计</dt><dd>{{ row.performance.total }} 分</dd></div>
-              </dl>
-              <p class="score-rule jc-muted jc-small">处理量按最高 150% 计。单项得分截取两位小数后相加。</p>
-            </el-popover>
-            <span v-else title="有指标缺少统计数据，暂无法计算">—</span>
-          </template>
-        </el-table-column>
-      </el-table>
-    </Panel>
-
-    <TechnicalOrderMatrix v-if="report?.service_matrix" class="mt-16" :matrix="report.service_matrix"
-                          :loading="loading" @select="showMatrixCell" />
-
-    <Panel ref="details" class="mt-16" title="工单明细" :sub="detailSummary"
-           :padding="false" :loading="loading">
-      <template #extra>
-        <el-popover placement="bottom-end" :width="310" trigger="click">
-          <template #reference><el-button link type="primary">统计口径</el-button></template>
+    <section ref="details" class="jc-card orders-detail" aria-labelledby="order-details-title">
+      <header class="detail-header">
+        <div class="detail-heading">
+          <h2 id="order-details-title">工单明细</h2>
+          <span v-if="detailReport" class="result-count">共 <b>{{ detailReport.total }}</b> 张</span>
+        </div>
+        <el-popover placement="bottom-end" :width="326" trigger="click">
+          <template #reference><el-button link type="primary" :icon="InfoFilled">统计口径</el-button></template>
           <ul class="rules">
-            <li>工单按审批编号去重，归到表单负责人。接单与完成时间取企业微信的办理与完成节点。</li>
+            <li>工单按审批编号去重，归到表单负责人。趋势按北京时间归日，提交与完成分别使用对应审批节点。</li>
+            <li>待处理为本月提交且待接单或处理中的工单，审批节点时间不完整的工单归入待核对。</li>
             <li>从提交到办理或负责人转交，累计 3 小时内为按时响应。每日 18:00 至次日 08:30 暂停响应计时。</li>
             <li>从接单到完成节点同意，24 小时内为按时完成。完成率的分母为本月派单中已完成或已到完成时限的工单。</li>
-            <li>售后部门月工单总数为在职售后工程师的「月工单数量」之和。人均工单为该总数除以在职售后工程师人数，包含零单人员。</li>
-            <li>当月实际完成按节点完成时间归月，包含以前月份提交的工单。达部门人均工单率为个人当月实际完成量除以人均工单。</li>
-            <li>横表按企微「所属项目」和「工单主题」分类。表单有「售后内容」时优先取该字段。空白或未匹配的分类归入「其他」。</li>
+            <li>售后人均派单为在职售后工程师的本月派单总数除以人数，包含零单人员。达部门人均以当月实际完成量除以人均派单。</li>
+            <li>实际完成包含跨月完成。项目分类取企微所属项目，售后内容取表单售后内容或工单主题，未匹配项归入其他。</li>
           </ul>
         </el-popover>
-      </template>
-      <div class="filters">
+      </header>
+
+      <div class="detail-controls">
         <el-radio-group v-model="basis" aria-label="明细归月方式" @change="changeBasis">
           <el-radio-button value="submitted">按提交月</el-radio-button>
           <el-radio-button value="completed">按完成月</el-radio-button>
         </el-radio-group>
-        <el-input v-model.trim="keyword" clearable class="search" aria-label="搜索工单"
-                  placeholder="审批编号、主题、项目或售后内容" maxlength="100" @change="search" />
-        <el-select v-if="report?.after_sales" v-model="owner" clearable filterable class="filter-control"
+        <el-input v-model.trim="keyword" clearable class="order-search" aria-label="搜索工单"
+                  placeholder="审批编号、主题或项目" maxlength="100" @keyup.enter="search" @clear="search">
+          <template #append><el-button :icon="Search" aria-label="执行搜索" @click="search" /></template>
+        </el-input>
+        <el-select v-if="canViewTeam && report?.owners.length" v-model="owner" clearable filterable class="order-filter"
                    :empty-values="[null, undefined]" :value-on-clear="null"
                    aria-label="工单负责人" placeholder="全部负责人" @change="reloadDetails">
           <el-option v-for="person in report.owners" :key="person.id" :label="person.name" :value="person.id" />
         </el-select>
-        <el-select v-model="serviceContent" clearable filterable class="filter-control service-filter" :value-on-clear="''"
-                   aria-label="售后内容" placeholder="全部售后内容" @change="reloadDetails">
-          <el-option v-for="content in report?.service_matrix?.contents || []" :key="content" :label="content" :value="content" />
-        </el-select>
-        <el-select v-model="projectCategory" clearable filterable class="filter-control" :value-on-clear="''"
+        <el-select v-model="projectCategory" clearable filterable class="order-filter" :value-on-clear="''"
                    aria-label="项目类别" placeholder="全部项目类别" @change="reloadDetails">
           <el-option v-for="project in report?.service_matrix?.projects || []" :key="project" :label="project" :value="project" />
         </el-select>
-        <el-select v-if="basis === 'submitted'" v-model="stage" clearable class="filter-control" aria-label="工单状态"
-                   placeholder="全部状态" @change="reloadDetails">
-          <el-option v-for="(status, key) in stages" :key="key" :value="key" :label="status.label" />
+        <el-select v-model="serviceContent" clearable filterable class="order-filter service-filter" :value-on-clear="''"
+                   aria-label="售后内容" placeholder="全部售后内容" @change="reloadDetails">
+          <el-option v-for="content in report?.service_matrix?.contents || []" :key="content" :label="content" :value="content" />
         </el-select>
-        <el-tag v-if="detailSubset" closable @close="clearSubset">{{ detailSubset === 'accepted' ? '仅已接单' : '仅跨月完成' }}</el-tag>
+        <el-date-picker v-model="detailDay" type="date" format="MM 月 DD 日" value-format="YYYY-MM-DD"
+                        aria-label="明细日期" placeholder="全部日期" class="date-filter"
+                        :default-value="detailCalendarDate" :disabled-date="outsideMonth" @change="reloadDetails" />
       </div>
-      <el-table :data="detailReport?.items || []" row-key="sp_no" empty-text="该条件下暂无工单" @row-contextmenu="orderMenu">
-        <el-table-column label="审批编号" width="140">
-          <template #default="{ row }">
-            <button v-record-delete="orderRemoval(row)" class="text-button jc-num" @click="selected = row">{{ row.sp_no }}</button>
-          </template>
-        </el-table-column>
-        <el-table-column prop="subject" label="工单主题" min-width="215" show-overflow-tooltip />
-        <el-table-column prop="service_content" label="售后内容" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="project" label="所属项目" min-width="115" show-overflow-tooltip />
-        <el-table-column prop="owner_name" label="工单负责人" min-width="112" show-overflow-tooltip />
-        <el-table-column v-for="column in timeColumns" :key="column.key" :label="column.label" width="126">
-          <template #default="{ row }"><time class="jc-num">{{ timestamp(row[column.key]) }}</time></template>
-        </el-table-column>
-        <el-table-column label="工单状态" width="112">
-          <template #default="{ row }">
-            <el-tag :type="stages[row.stage].type" size="small">{{ stages[row.stage].label }}</el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-      <div v-if="detailReport?.total > pageSize" class="pagination">
-        <el-pagination :current-page="page" :page-size="pageSize" :total="detailReport.total"
-                       :pager-count="5" layout="prev, pager, next" @update:current-page="changePage" />
-      </div>
-    </Panel>
-
-    <el-dialog :model-value="!!selected" title="审批时间明细" width="min(550px, calc(100vw - 24px))"
-               @close="selected = null">
-      <template v-if="selected">
-        <div class="detail-title">
-          <strong v-record-delete="orderRemoval(selected)" :tabindex="canDeleteOrder ? 0 : undefined">{{ selected.subject }}</strong>
-          <el-tag :type="stages[selected.stage].type" size="small">{{ stages[selected.stage].label }}</el-tag>
+      <div v-if="basis === 'submitted' || activeFilter" class="detail-secondary">
+        <div v-if="basis === 'submitted'" class="status-filters" role="group" aria-label="工单状态">
+          <button v-for="entry in statusOptions" :key="entry.key" type="button" class="status-filter"
+                  :class="{ active: !detailSubset && stage === entry.key }" :aria-pressed="!detailSubset && stage === entry.key"
+                  @click="setStage(entry.key)">
+            <i v-if="entry.key" class="status-dot" :class="entry.key" aria-hidden="true" />
+            {{ entry.label }}<small v-if="!activeFilter && entry.count != null">{{ entry.count }}</small>
+          </button>
         </div>
-        <dl class="approval-meta">
-          <dt>审批编号</dt><dd>{{ selected.sp_no }}</dd>
-          <dt>所属项目</dt><dd>{{ selected.project || '—' }}</dd>
-          <dt>工单负责人</dt><dd>{{ selected.owner_name }}</dd>
-          <dt>项目类别</dt><dd>{{ selected.project_category }}</dd>
-          <dt>售后内容</dt><dd>{{ selected.service_content }}</dd>
-          <template v-if="selected.urgency"><dt>紧急程度</dt><dd>{{ selected.urgency }}</dd></template>
-          <template v-if="selected.expected_completion"><dt>期望完成时间</dt><dd>{{ selected.expected_completion }}</dd></template>
-          <template v-if="selected.remarks"><dt>备注</dt><dd class="order-remarks">{{ selected.remarks }}</dd></template>
-        </dl>
-        <ol class="timeline">
-          <li>
-            <div><b>提交工单</b><time>{{ fullTimestamp(selected.submitted_at) }}</time></div>
+        <div v-if="activeFilter" class="applied-filters">
+          <el-tag v-if="detailSubset" closable @close="clearSubset">{{ subsetLabels[detailSubset] }}</el-tag>
+          <el-button link type="primary" @click="clearFilters">清除筛选</el-button>
+        </div>
+      </div>
+
+      <div class="order-results" v-loading="loading">
+        <ul v-if="detailReport?.items.length" class="ticket-list">
+          <li v-for="row in detailReport.items" :key="row.sp_no">
+            <button type="button" v-record-delete="orderRemoval(row)" class="ticket-row"
+                    :aria-label="'查看工单 ' + row.sp_no + ' ' + row.subject" @click="selected = row">
+              <span class="ticket-main">
+                <strong>{{ row.subject }}</strong>
+                <small><span class="jc-num">{{ row.sp_no }}</span><span>{{ row.project || row.project_category }}</span></small>
+              </span>
+              <span class="ticket-owner"><el-icon aria-hidden="true"><User /></el-icon>{{ row.owner_name }}</span>
+              <span class="ticket-times">
+                <span v-for="column in timeColumns" :key="column.key" class="ticket-time">
+                  <small>{{ column.label }}</small>
+                  <time v-if="row[column.key]" :datetime="row[column.key]" class="jc-num">{{ orderTime(row[column.key]) }}</time>
+                  <span v-else class="jc-muted">—</span>
+                </span>
+              </span>
+              <span class="ticket-status" :class="row.stage"><i aria-hidden="true" />{{ orderStatuses[row.stage].label }}</span>
+              <el-icon class="ticket-arrow" aria-hidden="true"><ArrowRight /></el-icon>
+            </button>
           </li>
-          <li v-if="selected.transferred_at">
-            <div><b>流程转交</b><time>{{ fullTimestamp(selected.transferred_at) }}</time></div>
-          </li>
-          <li>
-            <div><b>接单</b><time>{{ fullTimestamp(selected.accepted_at) }}</time></div>
-            <small>{{ selected.accepted_by ? selected.accepted_by + ' · ' : '' }}{{ timingLabels[selected.response] }} · 响应时限 {{ fullTimestamp(selected.response_due) }}</small>
-          </li>
-          <li>
-            <div><b>完成工单</b><time>{{ fullTimestamp(selected.completed_at) }}</time></div>
-            <small>{{ selected.completed_by ? selected.completed_by + ' · ' : '' }}{{ timingLabels[selected.completion] }}<template v-if="selected.completion_due"> · 完成时限 {{ fullTimestamp(selected.completion_due) }}</template></small>
-          </li>
-        </ol>
-      </template>
+        </ul>
+        <div v-else class="ticket-empty">
+          <el-icon aria-hidden="true"><Document /></el-icon>
+          <p>{{ loading ? '正在读取工单' : '该条件下暂无工单' }}</p>
+        </div>
+        <div v-if="detailReport?.total > pageSize" class="orders-pagination">
+          <el-pagination :current-page="page" :page-size="pageSize" :total="detailReport.total" :pager-count="5"
+                         layout="prev, pager, next" @update:current-page="changePage" />
+        </div>
+      </div>
+    </section>
+
+    <TechnicalOrderDrawer :order="selected" :removal="selected && orderRemoval(selected)" @close="selected = null" />
+    <el-dialog v-model="matrixOpen" title="人员工单交叉统计" width="min(1450px, calc(100vw - 24px))"
+               align-center append-to-body destroy-on-close @closed="matrixClosed">
+      <TechnicalOrderMatrix v-if="report?.service_matrix" :matrix="report.service_matrix" @select="inspectMatrix" />
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ArrowRight, Document, InfoFilled, Refresh, Search, User } from '@element-plus/icons-vue'
 import api from '@/api/client'
+import TechnicalOrderDrawer from '@/components/TechnicalOrderDrawer.vue'
 import TechnicalOrderMatrix from '@/components/TechnicalOrderMatrix.vue'
+import TechnicalOrderOverview from '@/components/TechnicalOrderOverview.vue'
+import TechnicalOrderTeam from '@/components/TechnicalOrderTeam.vue'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
-import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { recordRemoval } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
-import { formatWorkOrderRate as rate, workOrderPerformance } from './technicalOrderPerformance'
-
-const timeZone = 'Asia/Shanghai'
-const monthFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit' })
-const compactFormatter = new Intl.DateTimeFormat('en-US', {
-  timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-})
-const fullFormatter = new Intl.DateTimeFormat('sv-SE', {
-  timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-})
-const decimalFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
-const timestamp = value => value ? compactFormatter.format(new Date(value)).replace(',', '') : '—'
-const fullTimestamp = value => value ? fullFormatter.format(new Date(value)) : '—'
-const decimal = value => value == null ? '—' : decimalFormatter.format(value)
+import { currentOrderMonth, orderStatuses, orderTime } from '@/utils/technicalOrders'
 
 const timeColumns = [
-  { key: 'submitted_at', label: '提交时间' },
-  { key: 'accepted_at', label: '接单时间' },
-  { key: 'completed_at', label: '完成工单时间' },
+  { key: 'submitted_at', label: '提交' },
+  { key: 'accepted_at', label: '接单' },
+  { key: 'completed_at', label: '完成' },
 ]
-const stages = {
-  waiting: { label: '待接单', type: 'warning' },
-  in_progress: { label: '处理中', type: 'primary' },
-  completed: { label: '已完成', type: 'success' },
-  unverified: { label: '待核对', type: 'info' },
-}
-const timingLabels = { on_time: '按时', late: '超时', overdue: '已超时', pending: '计时中', not_started: '等待接单', unknown: '待核对' }
+const subsetLabels = { pending: '仅待处理', accepted: '仅已接单', carryover: '仅跨月完成' }
+
 const auth = useAuth()
 const canViewAll = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
 const canViewTeam = computed(() => canViewAll.value || auth.can('technical_orders:department'))
 const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
-const month = ref(monthFormatter.format(new Date()))
+const month = ref(currentOrderMonth())
 const scope = ref(canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales')
 const basis = ref('submitted')
 const owner = ref(null)
 const serviceContent = ref('')
 const projectCategory = ref('')
 const detailSubset = ref('')
+const detailDay = ref('')
 const stage = ref('')
 const keyword = ref('')
+const appliedKeyword = ref('')
 const page = ref(1)
 const pageSize = 15
 const report = ref(null)
@@ -250,26 +171,24 @@ const loading = ref(false)
 const error = ref('')
 const selected = ref(null)
 const details = ref(null)
-const afterSalesPeople = computed(() => (report.value?.after_sales?.people || []).map(row => ({
-  ...row, performance: workOrderPerformance(row),
-})))
+const matrixOpen = ref(false)
 const detailReport = computed(() => report.value?.basis === basis.value ? report.value : null)
-const detailSummary = computed(() => {
-  const count = `共 ${detailReport.value?.total ?? 0} 张`
-  const totals = detailReport.value?.totals
-  return basis.value === 'completed' && totals
-    ? `${count} · 本范围当月实际完成 ${totals.completed_count} 张，含 ${totals.carryover_completed_count} 张跨月工单`
-    : count
-})
-let appliedKeyword = ''
+const detailCalendarDate = computed(() => new Date(month.value + '-01T00:00:00'))
+const activeFilter = computed(() => owner.value !== null || [serviceContent, projectCategory, detailSubset, detailDay, appliedKeyword].some(value => value.value))
+const statusOptions = computed(() => [
+  { key: '', label: '全部', count: report.value?.totals.order_count },
+  ...Object.entries(orderStatuses).map(([key, status]) => ({
+    key, label: status.label, count: report.value ? report.value.status_counts?.[key] ?? 0 : undefined,
+  })),
+])
 let requestNumber = 0
+let scrollAfterMatrix = false
 
-const orderRemoval = row => canDeleteOrder.value && recordRemoval('technical-order', row.sp_no,
-  `${row.subject} · ${row.sp_no}`, async () => {
+const orderRemoval = row => canDeleteOrder.value ? recordRemoval('technical-order', row.sp_no,
+  row.subject + ' · ' + row.sp_no, async () => {
     if (selected.value?.sp_no === row.sp_no) selected.value = null
     await load()
-  }, { title: '删除项目工单', description: '确认从工作台移除此工单？移除后统计会更新，企业微信原审批和工作台操作记录可供核对。' })
-const orderMenu = rowDeletion(orderRemoval)
+  }, { title: '删除项目工单', description: '确认从工作台移除此工单？移除后统计会更新，企业微信原审批和工作台操作记录可供核对。' }) : null
 
 async function load(background = false) {
   const request = ++requestNumber
@@ -282,7 +201,7 @@ async function load(background = false) {
       month: month.value, scope: scope.value, basis: basis.value, owner: owner.value ?? undefined,
       stage: stage.value || undefined, service_content: serviceContent.value || undefined,
       project_category: projectCategory.value || undefined, detail_subset: detailSubset.value || undefined,
-      keyword: appliedKeyword || undefined, page: page.value, page_size: pageSize,
+      day: detailDay.value || undefined, keyword: appliedKeyword.value || undefined, page: page.value, page_size: pageSize,
     }, { silent: true })
     if (request !== requestNumber) return
     report.value = data
@@ -304,7 +223,6 @@ async function refreshSelected(items, request) {
   const number = selected.value.sp_no
   let latest = items.find(row => row.sp_no === number)
   if (!latest) {
-    // 工单状态变化后可能移出当前筛选或分页，明细仍按审批编号更新。
     const result = await api.get('/technical-orders', {
       month: month.value, scope: scope.value, basis: 'either', sp_no: number, page_size: 1,
     }, { silent: true })
@@ -325,14 +243,28 @@ function reloadDetails() {
 }
 
 function search() {
-  appliedKeyword = keyword.value
+  appliedKeyword.value = keyword.value
+  reloadDetails()
+}
+
+function updateDetailFilters(filter = {}) {
+  owner.value = filter.ownerId ?? null
+  serviceContent.value = filter.content || ''
+  projectCategory.value = filter.project || ''
+  detailSubset.value = filter.subset || ''
+  detailDay.value = filter.day || ''
+  stage.value = ''
+  keyword.value = appliedKeyword.value = ''
+}
+
+function clearFilters() {
+  updateDetailFilters()
   reloadDetails()
 }
 
 function reloadScope() {
-  owner.value = null
-  serviceContent.value = projectCategory.value = detailSubset.value = ''
-  report.value = null
+  updateDetailFilters()
+  selected.value = report.value = null
   reloadDetails()
 }
 
@@ -341,68 +273,131 @@ function changeBasis() {
   reloadDetails()
 }
 
+function setStage(key) {
+  stage.value = key
+  detailSubset.value = ''
+  reloadDetails()
+}
+
+function outsideMonth(value) {
+  const selectedMonth = detailCalendarDate.value
+  return value.getFullYear() !== selectedMonth.getFullYear() || value.getMonth() !== selectedMonth.getMonth()
+}
+
 function clearSubset() {
   detailSubset.value = ''
   reloadDetails()
 }
 
-function showOwner(id, cell = {}) {
-  owner.value = id
-  serviceContent.value = cell.content || ''
-  projectCategory.value = cell.project || ''
-  detailSubset.value = cell.subset || ''
-  stage.value = ''
-  keyword.value = appliedKeyword = ''
-  reloadDetails()
-  details.value?.$el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+function showDetails() {
+  details.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
-function showMatrixCell(cell) {
-  basis.value = cell.basis
-  showOwner(cell.ownerId, cell)
+function inspect(filter) {
+  basis.value = filter.basis
+  updateDetailFilters(filter)
+  reloadDetails()
+  showDetails()
+}
+
+function inspectMatrix(filter) {
+  basis.value = filter.basis
+  updateDetailFilters(filter)
+  reloadDetails()
+  scrollAfterMatrix = true
+  matrixOpen.value = false
+}
+
+function matrixClosed() {
+  if (scrollAfterMatrix) showDetails()
+  scrollAfterMatrix = false
 }
 
 onMounted(load)
 useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !document.hidden })
+onBeforeUnmount(() => { requestNumber++ })
 </script>
 
 <style scoped>
-.source { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--jc-ink-3); }
-.source span + span { padding-left: 14px; border-left: 1px solid var(--jc-line); }
-.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.filters { padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.search { width: 230px; }
-.filter-control { width: 150px; }
-.service-filter { width: 228px; }
-.order-remarks { white-space: pre-wrap; overflow-wrap: anywhere; }
-.text-button { font: inherit; background: none; border: 0; padding: 0; color: var(--jc-brand); cursor: pointer; }
-.text-button:hover { text-decoration: underline; }
-.score-value, .score-total { font-weight: 600; }
-.score-breakdown { margin: 0; }
-.score-breakdown > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 5px 0; }
-.score-breakdown small { display: block; color: var(--jc-ink-3); }
-.score-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.score-total { border-top: 1px solid var(--jc-line); margin-top: 4px; }
-.score-rule { margin: 6px 0 0; line-height: 1.55; }
-.pagination { display: flex; justify-content: flex-end; padding: 12px 16px; }
+.technical-orders { display: grid; gap: 16px; }
+.orders-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 20px; padding: 1px 0 5px; }
+.orders-header h1 { margin: 0; color: var(--jc-ink); font-size: clamp(25px, 2.5vw, 33px); line-height: 1.25; font-weight: 700; letter-spacing: -.02em; }
+.orders-source { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px; margin-top: 9px; color: var(--jc-ink-3); font-size: 12px; line-height: 1.5; }
+.source-provider { display: inline-flex; align-items: center; gap: 6px; color: var(--jc-ink-2); }
+.source-provider i { width: 6px; height: 6px; border-radius: 50%; background: #588573; }
+.orders-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scope-control { width: 154px; }
+.month-control { --el-date-editor-month-width: 151px; }
+.orders-detail { min-width: 0; scroll-margin-top: calc(var(--jc-header-h) + 12px); }
+.detail-header, .detail-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.detail-header { justify-content: space-between; padding: 16px 18px 12px; }
+.detail-heading h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.result-count { font-size: 12px; color: var(--jc-ink-3); }
+.result-count b { color: var(--jc-brand); }
 .rules { margin: 0; padding-left: 18px; line-height: 1.65; }
-.rules li + li { margin-top: 6px; }
-.detail-title { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 17px; color: var(--jc-ink); }
-.approval-meta { display: grid; grid-template-columns: max-content 1fr; gap: 7px 18px; margin: 16px 0; }
-.approval-meta dt, .timeline small { color: var(--jc-ink-3); }
-.approval-meta dd { margin: 0; }
-.timeline { margin: 0; padding: 14px 0 0 23px; list-style: none; border-top: 1px solid var(--jc-line); }
-.timeline li { position: relative; padding: 0 0 18px 15px; border-left: 1px solid var(--jc-line); }
-.timeline li:last-child { border-left-color: transparent; padding-bottom: 0; }
-.timeline li::before { content: ''; position: absolute; left: -5px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--jc-brand); }
-.timeline li div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 10px; }
-.timeline small { display: block; margin-top: 4px; }
-@media (max-width: 800px) {
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rules li + li { margin-top: 5px; }
+.detail-controls, .detail-secondary, .status-filters, .applied-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.detail-controls { padding: 0 18px 10px; }
+.order-search { flex: 1 1 205px; max-width: 320px; }
+.order-search :deep(.el-input-group__append) { padding-inline: 13px; color: var(--jc-ink-2); }
+.order-filter { width: 144px; }
+.service-filter { width: 174px; }
+.date-filter { --el-date-editor-width: 130px; }
+.detail-secondary { justify-content: space-between; padding: 0 18px 10px; }
+.status-filters { gap: 5px; }
+.status-filter { display: inline-flex; gap: 4px; align-items: center; line-height: 1.2; border: 1px solid transparent; border-radius: 6px; background: transparent; font: inherit; font-size: 12px; color: var(--jc-ink-2); cursor: pointer; padding: 5px 8px; }
+.status-filter:hover { background: var(--jc-brand-50); }
+.status-filter.active { border-color: #dae3f3; background: #eff3fa; color: var(--jc-brand); font-weight: 600; }
+.status-filter small { color: var(--jc-ink-3); font-size: 11px; }
+.status-dot, .ticket-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 6px; }
+.status-dot.waiting, .ticket-status.waiting { color: #875713; }
+.status-dot.in_progress, .ticket-status.in_progress { color: #2b5192; }
+.status-dot.completed, .ticket-status.completed { color: #26634e; }
+.status-dot.unverified, .ticket-status.unverified { color: #5a6373; }
+.ticket-status.waiting { background: #fbf1dc; }
+.ticket-status.in_progress { background: #edf2fb; }
+.ticket-status.completed { background: #e9f3ed; }
+.ticket-status.unverified { background: #edf0f4; }
+.order-results { min-height: 92px; border-top: 1px solid var(--jc-line-2); }
+.ticket-list { list-style: none; padding: 0; margin: 0; }
+.ticket-list li + li { border-top: 1px solid var(--jc-line-2); }
+.ticket-row { width: 100%; display: grid; grid-template-columns: minmax(150px, 1.45fr) minmax(80px, .55fr) minmax(255px, 1.63fr) 76px 13px; align-items: center; gap: 10px 15px; text-align: left; padding: 13px 18px; color: var(--jc-ink); border: 0; background: transparent; font: inherit; cursor: pointer; }
+.ticket-row:hover, .ticket-row:focus-visible { background: #f6f8fc; }
+.ticket-main { min-width: 0; display: grid; gap: 5px; }
+.ticket-main strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.ticket-main small { display: flex; flex-wrap: wrap; gap: 3px 9px; color: var(--jc-ink-3); font-size: 11.5px; }
+.ticket-main small span { overflow-wrap: anywhere; }
+.ticket-owner { display: flex; align-items: center; gap: 5px; color: var(--jc-ink-2); min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.ticket-owner .el-icon { color: #7486a5; }
+.ticket-times { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.ticket-time { display: grid; gap: 3px; color: var(--jc-ink-2); font-size: 12px; }
+.ticket-time small { color: var(--jc-ink-3); font-size: 11px; }
+.ticket-time time { white-space: normal; }
+.ticket-status { justify-self: start; display: inline-flex; align-items: center; gap: 5px; border-radius: 12px; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
+.ticket-arrow { color: var(--jc-ink-3); }
+.ticket-empty { min-height: 126px; display: grid; align-content: center; justify-items: center; gap: 7px; color: var(--jc-ink-3); font-size: 13px; }
+.ticket-empty .el-icon { font-size: 20px; }
+.ticket-empty p { margin: 0; }
+.orders-pagination { display: flex; justify-content: flex-end; padding: 0 18px 13px; }
+@media (max-width: 1080px) {
+  .ticket-row { grid-template-columns: minmax(0, 1fr) minmax(72px, .34fr) 74px 12px; grid-template-areas: 'main owner status arrow' 'times times times .'; }
+  .ticket-main { grid-area: main; }
+  .ticket-owner { grid-area: owner; }
+  .ticket-times { grid-area: times; background: #f8f9fc; border-radius: 6px; padding: 7px 9px; }
+  .ticket-status { grid-area: status; }
+  .ticket-arrow { grid-area: arrow; }
 }
-@media (max-width: 520px) {
-  .search { width: 100%; }
-  .filter-control { flex: 1; min-width: 110px; }
-  .source span + span { padding-left: 0; border-left: 0; }
+@media (max-width: 560px) {
+  .orders-header { align-items: stretch; }
+  .orders-toolbar { gap: 6px; }
+  .scope-control, .month-control { flex: 1 1 120px; min-width: 0; }
+  .refresh-orders { padding-inline: 9px; }
+  .refresh-orders :deep(.el-icon + span), .refresh-label { display: none; }
+  .detail-header, .detail-controls, .detail-secondary, .ticket-row { padding-inline: 12px; }
+  .detail-controls .el-radio-group { width: 100%; }
+  .order-search { flex: 1 0 100%; max-width: none; }
+  .order-filter, .date-filter { flex: 1 1 112px; min-width: 0; width: auto; }
+  .ticket-row { grid-template-columns: minmax(0, 1fr) auto 12px; grid-template-areas: 'main status arrow' 'owner owner owner' 'times times times'; gap: 7px; }
+  .ticket-main strong { font-size: 13px; }
 }
 </style>
