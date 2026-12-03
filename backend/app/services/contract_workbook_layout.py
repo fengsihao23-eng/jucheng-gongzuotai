@@ -18,7 +18,8 @@ CENT = Decimal(".01")
 EMPTY = {"", "/", "-", "—", "无", "无日期", "待定", "未知", "未填写", "暂无"}
 TOTAL = re.compile(r"^(?:合计|小计|总计|汇总|更新时间|备注[：:]|序号)")
 SALES_TRAILING_COLUMNS = {"paid_on": 14, "note": 15, "attachment": 16, "region": 19}
-SALES_INSERT_HEADER = "小额零星回款"
+OLDER_TRAILING_COLUMNS = {"note": 14, "attachment": 15}
+SPORADIC_RECEIPT_HEADER = "小额零星回款"
 # Column numbers are 1 based. Header checks stop business projection if the
 # template moves; the complete new source remains available for review.
 PROFILES = {
@@ -119,15 +120,14 @@ def _extract_links(cell):
     return [item["link"] for item in items if isinstance(item, dict) and isinstance(item.get("link"), str)]
 
 
-def sales_columns(sheet):
-    # The sales sheet has two supported layouts. The newer one inserts one
-    # reporting column before the receipt date, leaving the contract and
-    # cumulative amount columns in place.
-    insert_at = SALES_TRAILING_COLUMNS["paid_on"]
+def contract_trailing_columns(sheet, profile):
+    # The extra reporting column shifts the metadata that starts at N.
+    columns = SALES_TRAILING_COLUMNS if profile == "sales" else OLDER_TRAILING_COLUMNS
+    insert_at = min(columns.values())
     offset = int(any(row["row"] in (1, 2) and len(row["cells"]) >= insert_at
-                     and norm(cell_value(row["cells"][insert_at - 1])) == SALES_INSERT_HEADER
+                     and norm(cell_value(row["cells"][insert_at - 1])) == SPORADIC_RECEIPT_HEADER
                      for row in sheet["rows"]))
-    return {field: col + offset for field, col in SALES_TRAILING_COLUMNS.items()}
+    return {field: col + offset for field, col in columns.items()}
 
 
 def project_sheet(sheet, profile):
@@ -146,7 +146,8 @@ def project_sheet(sheet, profile):
     def label(row, col):
         return norm(value(row, col))
 
-    sales = sales_columns(sheet) if profile == "sales" else None
+    trailing = contract_trailing_columns(sheet, profile) if profile in {"sales", "older"} else {}
+    sales = trailing if profile == "sales" else None
     if sales and sales["paid_on"] != SALES_TRAILING_COLUMNS["paid_on"]:
         checks = {col: title for col, title in checks.items() if col < SALES_TRAILING_COLUMNS["paid_on"]}
         checks.update({sales["paid_on"]: "已收款时间", sales["note"]: "备注",
@@ -231,7 +232,7 @@ def project_sheet(sheet, profile):
         outstanding = amount(value(n, 10)) if profile in {"sales", "older", "longterm"} else None
         paid_on_raw = value(n, sales["paid_on"]) if sales else value(n, 10) if profile == "paid" else None
         paid_on = day(paid_on_raw)
-        attachment_col = sales["attachment"] if sales else {"older": 15, "longterm": 12, "paid": 11}.get(profile, 0)
+        attachment_col = trailing.get("attachment") or {"longterm": 12, "paid": 11}.get(profile, 0)
         external = present(value(n, code_col))
         line, line_basis = line_rules.classify(title)
         region = present(value(n, sales["region"])) if sales else None
@@ -247,7 +248,7 @@ def project_sheet(sheet, profile):
             "paid_on": paid_on, "paid_on_text": present(paid_on_raw) if paid_on is None else None,
             "stage": STAGE.get(profile), "issues": warnings,
         }
-        note_col = sales["note"] if sales else {"older": 14, "longterm": 11, "paid": 10}.get(profile)
+        note_col = trailing.get("note") or {"longterm": 11, "paid": 10}.get(profile)
         record["receipt_events"] = receipt_events(received, paid_on, value(n, note_col)) if note_col else []
         if profile in CONTRACTS and received is not None and outstanding is not None and total is not None:
             if Decimal(received) + Decimal(outstanding) != Decimal(total):

@@ -60,10 +60,9 @@ def decorate(db, p, wb, items, *, view='contracts'):
 
 
 def _attachments(sheet, numbers):
-    col = 16 if sheet.profile == 'sales' else 15
     items, seen = [], set()
     for number in numbers:
-        raw = sheet.raw(number, col)
+        raw = sheet.raw(number, sheet.attachment_col)
         pieces = [raw, *(raw.get('rich_string') or [])] if isinstance(raw, dict) else []
         for piece in pieces:
             if not isinstance(piece, dict) or not isinstance(piece.get('link'), str):
@@ -91,7 +90,7 @@ def detail(db, p, sheet_id, number, revision='', *, view='contracts'):
     item = decorate(db, p, wb, [item], view=view)[0]
     item.pop('_search', None)
     numbers = [number, *[n for n, row in sheet.rows.items() if row.get('parent') == number]]
-    note_col = 15 if sheet.profile == 'sales' else 14
+    note_col = sheet.fields['note']
     notes = list(dict.fromkeys(text for n in numbers if (text := sheet.display(n, note_col))))
     collection = []
     for col in sheet.columns:

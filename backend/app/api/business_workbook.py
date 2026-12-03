@@ -94,6 +94,15 @@ def collection_period_projects(period: str, page: int = Query(1, ge=1), size: in
     return ok(planned_page(db, wb, p, period, page=page, size=size), headers=HEADERS)
 
 
+@router.get('/collections/sporadic')
+def sporadic_receipts(sheet: str = Query('', max_length=200), keyword: str = Query('', max_length=100),
+                      page: int = Query(1, ge=1), size: int = Query(30, ge=1, le=100),
+                      p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    from app.services import sporadic_workbook
+
+    return ok(sporadic_workbook.listing(db, p, sheet_id=sheet, keyword=keyword, page=page, size=size), headers=HEADERS)
+
+
 @router.get('/collections/items/{sheet}/{row_number}/report')
 def collection_project_report(sheet: str, row_number: int, revision: str,
                               p: Principal = Depends(get_principal), db: Session = Depends(get_db)):

@@ -11,7 +11,7 @@ from app.core.db import get_or_404
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.services import (business_workbook, collection_followups, collection_service, contract_service, finance_ledgers,
                           import_service, kb_service, key_projects, operations_scope, operations_service,
-                          project_service, report_service, sporadic_collections)
+                          project_service, report_service, sporadic_collections, sporadic_workbook)
 from app.services.finance_ledger_fields import can_import as can_import_ledger
 from app.services.workbook_project_feedback import tracking_key
 
@@ -151,13 +151,18 @@ def workbook_identity(row):
 
 
 def workbook_record(db, p, kind, ref):
-    view = kind.removeprefix("workbook-")
+    sporadic = kind == sporadic_workbook.KIND
+    view = "collections" if sporadic else kind.removeprefix("workbook-")
     wb = business_workbook.active_source(db, p, view)
     if not wb or (ref.get("workbook") and wb.id != ref["workbook"]):
         raise not_found("业务来源")
     if ref.get("revision") and wb.revision != ref["revision"]:
         raise conflict("原表已更新，请重新打开详情")
-    sheet = workbook_sheet(wb, view, ref.get("sheet", ""))
+    sheet_id = ref.get("sheet", "")
+    if sporadic:
+        sheet = next((sheet for sheet in business_workbook.collection_sheets(wb) if sheet.id == sheet_id), None)
+    else:
+        sheet = workbook_sheet(wb, view, sheet_id)
     if sheet is None:
         raise not_found("来源子表")
     identity = ref.get("identity")
@@ -175,18 +180,31 @@ def workbook_record(db, p, kind, ref):
     if not identity:
         raise conflict("原表中有同名记录，请核对后再跟进")
     item = sheet.project(row)
+    ident = str(row["row"])
+    owner = item.get("owner")
+    member_ids = tuple(db.scalars(select(m.SysUser.id).where(or_(m.SysUser.name == owner, m.SysUser.wecom_userid == owner)))) if owner else ()
+    if sporadic:
+        entries, _, _ = sporadic_workbook.sheet_entries(sheet)
+        matching = [entry for entry in entries if entry["feedback_row"] == row["row"]]
+        if not matching:
+            raise not_found("小额零星回款项目")
+        cells = "、".join(entry["cell"] for entry in matching)
+        values = [{"label": "负责人", "value": owner or "待确认"},
+                  {"label": "客户 / 对接单位", "value": item.get("customer") or "—"},
+                  {"label": "小额零星回款（元）", "value": sporadic_workbook.total_amount(matching)}]
+        return Record(kind, ident, "零星回款跟踪反馈", item["name"], "零星回款",
+                      member_ids if len(member_ids) == 1 else (), manager=collection_service.can_request(p),
+                      facts=values, context=f"{sheet.name} · {cells}", path="/collections/sporadic",
+                      sheet=sheet.id, revision=wb.revision, workbook=wb.id, identity=identity)
     label, section, buttons = {
         "contracts": ("合同详情", "经营业绩", ("contracts:write",)),
         "collections": ("回款详情", "回款情况", ("collections:request", "receivables:receipt")),
         "opportunities": ("商机详情", "商机信息", ("opp:write",)),
         "tender": ("项目详情", "招标与在建", ("project:key", "feedback:write", "milestone:write")),
     }[view]
-    ident = str(row["row"])
     path = (f"/{view}/items/{quote(sheet.id, safe='')}/{ident}?" + urlencode({"revision": wb.revision})
             if view in ("contracts", "collections") else
             ("/tender-projects" if view == "tender" else "/opportunities") + "?" + urlencode({"sheet": sheet.id, "row": ident}))
-    owner = item.get("owner")
-    member_ids = tuple(db.scalars(select(m.SysUser.id).where(or_(m.SysUser.name == owner, m.SysUser.wecom_userid == owner)))) if owner else ()
     values = []
     for name, key in (("责任人", "owner"), ("客户 / 对接单位", "customer"), ("业务进度", "progress"),
                       ("开标时间" if view == "tender" else "业务日期", "date"),
@@ -216,7 +234,7 @@ def resolve(db, p, kind, ref, *, lock=False):
         return Record(kind, str(row.id), "对手信息", row.competitor_name, "竞争对手", owners(row.created_by),
                       writer=p.can("competitor_projects:feedback"), manager=p.can("competitor_projects:write"),
                       facts=values, path="/tender-projects?view=competitors", legacy=("competitor", row.id))
-    if kind in {"workbook-contracts", "workbook-collections", "workbook-opportunities", "workbook-tender"}:
+    if kind in {"workbook-contracts", "workbook-collections", "workbook-opportunities", "workbook-tender", sporadic_workbook.KIND}:
         return workbook_record(db, p, kind, ref)
     if kind == finance_ledgers.INVOICE_FOLLOWUP_KIND:
         finance_ledgers.require_access(p, "invoice")
