@@ -66,14 +66,14 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api/client'
 import { submitFeedback } from '@/api/feedback'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
-import { announceBusinessChange } from '@/composables/useBusinessRefresh'
+import { announceBusinessChange, AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 import { deleteRecord, recordRemoval } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
@@ -97,7 +97,7 @@ const number = value => value == null ? '—' : Number(value).toLocaleString('zh
 const states = { pending: '待回复', replied: '已回复', cancelled: '已撤回' }
 const delivery = { 0: '等待发送', 1: '企微已受理', 2: '尚未送达' }
 const endpoint = computed(() => '/business-workbook/collection-followups/' + encodeURIComponent(route.params.id))
-let generation = 0, timer
+let generation = 0
 async function load(quiet = false) {
   const id = ++generation
   loading.value = true
@@ -134,8 +134,8 @@ async function withdraw() {
   return submit('cancel', {})
 }
 watch(() => route.params.id, id => { if (id) { item.value = null; content.value = ''; problems.value = ''; expectedOn.value = ''; nextStep.value = ''; attachments.value = []; stage.value = 'contact'; load() } }, { immediate: true })
-onMounted(() => { timer = setInterval(() => { if (!document.hidden && !loading.value && !saving.value && item.value) load(true) }, 15000) })
-onBeforeUnmount(() => { generation++; clearInterval(timer) })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !saving.value && !!item.value })
+onBeforeUnmount(() => { generation++ })
 </script>
 
 <style scoped>

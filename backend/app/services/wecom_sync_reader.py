@@ -123,9 +123,9 @@ def search(p, kind, keyword, cursor=""):
     return {"items": found, "skipped": skipped, "next_cursor": result.get("next_cursor") or ""}
 
 
-def _file(fetch, state, target, *, inspect):
+def _file(fetch, state, target, *, inspect, metadata=None):
     args = {"file_id": target["file_id"]} if target.get("file_id") else {"url": target["url"]}
-    info = fetch("disk.files.get", args).get("file")
+    info = metadata if metadata is not None else fetch("disk.files.get", args).get("file")
     if not isinstance(info, dict) or not FILE_ID.fullmatch(str(info.get("id") or "")):
         raise bad_request("微盘没有返回可验证的文件标识")
     title = str(info.get("file_name") or "企业微信资料")[:200]
@@ -153,7 +153,8 @@ def _file(fetch, state, target, *, inspect):
     if not payload or len(payload) > fmt.MAX_BYTES:
         raise bad_request("微盘原件为空或超过 50 MB")
     latest = fetch("disk.files.get", {"file_id": info["id"]}).get("file")
-    if not isinstance(latest, dict) or any(latest.get(key) != info.get(key) for key in ("id", "update_time", "file_size")):
+    if not isinstance(latest, dict) or any(latest.get(key) != info.get(key) for key in (
+            "id", "update_time", "file_size", "path", "space_id", "file_name")):
         raise conflict("微盘文件在下载期间有更新，请重新读取")
     return title, canonical, payload, str(info.get("update_time") or "")
 

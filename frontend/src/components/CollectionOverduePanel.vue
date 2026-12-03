@@ -11,10 +11,10 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import api from '@/api/client'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 const emit=defineEmits(['open-execution']),items=ref([])
 async function refresh(){try{items.value=(await api.get('/business-workbook/collections/reminders/overdue',null,{silent:true})).items}catch{items.value=[]}}
 onMounted(refresh)
-useBusinessRefresh(refresh,{interval:12000})
+useBusinessRefresh(refresh,{interval:AUTO_REFRESH_MS})
 defineExpose({refresh})
 </script>

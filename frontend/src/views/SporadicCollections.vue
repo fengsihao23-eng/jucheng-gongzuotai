@@ -94,7 +94,7 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import SporadicCollectionWorkbook from './SporadicCollectionWorkbook.vue'
-import { announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, announceBusinessChange, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { money } from '@/utils/format'
 
 const route = useRoute()
@@ -211,7 +211,7 @@ watch(manual, active => {
   if (active) load()
   else { version++; loading.value = false }
 }, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 15000, enabled: () => manual.value && !loading.value && !editorOpen.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => manual.value && !loading.value && !editorOpen.value })
 onBeforeUnmount(() => { version++ })
 
 const sporadicMenu = rowDeletion(row => data.value?.can_delete && recordRemoval('sporadic-collection', row.id, row.name, () => load(), { title: '删除零星回款项目' }))

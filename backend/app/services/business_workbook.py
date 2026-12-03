@@ -320,7 +320,7 @@ def source_info(wb, p):
     result = {"key": wb.source_key, "title": wb.config["title"], "url": wb.config.get("url"),
             "revision": wb.revision, "checked_at": wb.checked_at, "synced_at": wb.synced_at,
             "last_error": wb.last_error, "enabled": wb.config.get("enabled", False),
-            "stale": bool(wb.last_error or age is None or age > 300 or not wb.config.get("enabled")),
+            "stale": bool(wb.last_error or age is None or age > (POLL_MINUTES + 10) * 60 or not wb.config.get("enabled")),
             "poll_minutes": POLL_MINUTES, "can_sync": can_sync,
             "authorization_required": bool(wb.authorization_required)}
     if can_sync and wb.authorization_url:

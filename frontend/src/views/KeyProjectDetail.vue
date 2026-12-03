@@ -42,7 +42,7 @@ import api from '@/api/client'
 import RecordFeedbackButton from '@/components/records/RecordFeedbackButton.vue'
 import { useAuth } from '@/store/auth'
 import { money, wan, wanNum } from '@/utils/format'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { detailBackTarget, returnToList } from '@/utils/detail-navigation'
 import KeyProjectForm from './market/KeyProjectForm.vue'
 import KeyProjectPauseButton from './market/KeyProjectPauseButton.vue'
@@ -96,7 +96,7 @@ const projectRemoval = computed(() => project.value?.can_delete && {
 })
 watch(() => project.value?.financials, value => { if (!value && tab.value === 'financials') tab.value = 'tasks' })
 watch(()=>route.params.code,()=>{project.value=null;tab.value='tasks';load()},{immediate:true})
-useBusinessRefresh(()=>load(true),{interval:12000,enabled:()=>!projectForm.value})
+useBusinessRefresh(()=>load(true),{interval:AUTO_REFRESH_MS,enabled:()=>!projectForm.value})
 </script>
 <style scoped>
 .project-meta{display:flex;gap:16px;align-items:center;flex-wrap:wrap;}.financial-period{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:16px;}.feedback-record{border-bottom:1px solid var(--jc-line);padding:14px 0;}.feedback-record p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;}@media(max-width:600px){.jc-grid.c4{grid-template-columns:repeat(2,minmax(0,1fr));}}

@@ -161,7 +161,7 @@ def inspect(module: str, body: Inspect, p=Depends(get_principal)):
 def create(module: str, body: Create, p=Depends(get_principal), db=Depends(get_db)):
     spec = catalog.module_for(p, module)
     source = sync.create_source(db, p, module, spec, reader.location(body.url, body.file_id), body.sheet_id,
-                                body.header_row, body.mapping.model_dump(), body.interval_minutes, body.title)
+                                body.header_row, body.mapping.model_dump(), body.title)
     return ok(sync.source_view(db, p, source))
 
 
@@ -175,7 +175,7 @@ def edit_mapping(module: str, source_id: int, body: Reconfigure, p=Depends(get_p
 @router.patch("/modules/{module}/sources/{source_id}/settings")
 def settings(module: str, source_id: int, body: Settings, p=Depends(get_principal), db=Depends(get_db)):
     source = sync.get_source(db, p, module, source_id, manage=True, lock=True)
-    sync.configure(db, p, source, body.revision, body.automatic, body.interval_minutes, body.audience)
+    sync.configure(db, p, source, body.revision, body.automatic, body.audience)
     return ok(sync.source_view(db, p, source))
 
 

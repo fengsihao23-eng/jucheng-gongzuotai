@@ -1,4 +1,4 @@
-"""企业微信汇报提交同步（近实时，每 10 分钟拉取近 3 天记录）。
+"""企业微信汇报提交同步（每 2 小时拉取近 3 天记录）。
 
 企微汇报接口未授权时不让任务失败告警刷屏，只把原因写进任务日志的 message（以「未同步：」开头），
 由汇报页的同步状态条提示管理员去开权限。
@@ -7,11 +7,11 @@ from datetime import timedelta
 
 from app.core.timeutil import now
 from app.integration.wecom.live import WeComApiError
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job
 from app.services import submission_service as ss
 
 
-@job("wecom_submission_sync", "同步企业微信汇报提交", {"minute": "*/10"}, "每 10 分钟")
+@data_sync_job("wecom_submission_sync", "同步企业微信汇报提交", 25)
 def wecom_submission_sync(db, params):
     end = now()
     days = max(1, min(int(params.get("days") or 3), 62))

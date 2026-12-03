@@ -78,7 +78,7 @@ const syncNote = computed(() => {
   if (!sync.value.bound) return '尚未绑定企业微信个人连接，绑定后才能读取你自己的待办和日程'
   const total = (sync.value.counts || []).reduce((sum, item) => sum + item.items, 0)
   const last = datetime(sync.value.last_sync_at)
-  return `已同步 ${total} 条${last && last !== '—' ? ' · 上次 ' + last : ''} · 每 10 分钟自动刷新`
+  return `已同步 ${total} 条${last && last !== '—' ? ' · 上次 ' + last : ''} · 每 2 小时自动刷新`
 })
 
 async function loadSync() {

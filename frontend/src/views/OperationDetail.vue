@@ -51,7 +51,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import ProjectForm from './operations/ProjectForm.vue'
 import ProjectProgress from './operations/ProjectProgress.vue'
 import ProjectTaskBoard from './operations/ProjectTaskBoard.vue'
@@ -110,6 +110,6 @@ watch(() => route.params.id, id => {
   tab.value = route.query.digest ? 'digest' : 'tasks'
   load()
 }, { immediate: true })
-useBusinessRefresh(() => load(true), { interval: 12000, enabled: () => Boolean(route.params.id) })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => Boolean(route.params.id) })
 onBeforeUnmount(() => { version++ })
 </script>

@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
+from app.core.data_sync import SYNC_MINUTES
 from app.core.response import BizError
 from app.jobs.contracts import sync_workbooks
 from app.models import BizPayment, FinReceipt
@@ -63,7 +64,7 @@ def test_scheduled_sync_reads_only_sporadic_cells_and_preserves_financial_totals
 
     assert sync_workbooks(db, {})["status"] == "success"
     first = read(size=2)
-    assert first["source"]["revision"] == "sporadic-2" and first["source"]["poll_minutes"] == 1
+    assert first["source"]["revision"] == "sporadic-2" and first["source"]["poll_minutes"] == SYNC_MINUTES
     assert not first["source"]["stale"] and first["source"]["enabled"]
     assert first["total"] == 5 and first["amount"] == "52659.75" and len(first["items"]) == 2
     assert [(r["cell"], r["amount"]) for r in first["items"]] == [("N3", "10800.00"), ("N4", "32160.00")]

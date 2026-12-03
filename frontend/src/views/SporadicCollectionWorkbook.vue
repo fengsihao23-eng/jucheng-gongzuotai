@@ -19,7 +19,7 @@
             <StatusPill :text="syncStatus" :tone="source.stale ? 'warn' : 'up'" />
           </div>
           <p class="jc-small jc-muted">最近检查 {{ datetime(source.checked_at) }} · 最近更新 {{ datetime(source.synced_at) }}
-            · 每 {{ source.poll_minutes }} 分钟检查</p>
+            · 每 {{ source.poll_minutes / 60 }} 小时检查</p>
           <el-alert v-if="source.stale" :title="syncWarning" type="warning" show-icon :closable="false">
             <WecomAuthorizationAction v-if="source.can_sync && source.authorization_required" :source="source"
               urgent show-retry :loading="syncing" @retry="syncNow" />
@@ -89,7 +89,7 @@ import api from '@/api/client'
 import CollectionContractName from '@/components/CollectionContractName.vue'
 import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vue'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime } from '@/utils/format'
 
 const emit = defineEmits(['manual', 'unconfigured'])
@@ -161,7 +161,7 @@ async function syncNow() {
 }
 
 load()
-useBusinessRefresh(() => load(true), { interval: 30000, enabled: () => !loading.value && !syncing.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !syncing.value })
 onBeforeUnmount(() => { version++ })
 </script>
 

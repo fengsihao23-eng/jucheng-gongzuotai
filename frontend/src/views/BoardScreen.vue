@@ -1,4 +1,4 @@
-<!-- FR-03-06 经营大屏：全屏无侧栏，深藏青底（无霓虹/发光），每 5 分钟自动刷新，板块轮播高亮 -->
+<!-- FR-03-06 经营大屏：全屏显示，板块轮播高亮。 -->
 <template>
   <div class="screen">
     <header class="hd">
@@ -8,7 +8,7 @@
       </div>
       <div class="r">
         <span class="jc-num clock">{{ clock }}</span>
-        <span class="muted">更新于 {{ ov ? datetime(ov._cached_at) : '—' }} · 每 30 秒刷新{{ ov?.source?.stale ? ' · 来源同步待检查' : '' }}</span>
+        <span class="muted">更新于 {{ ov ? datetime(ov._cached_at) : '—' }} · 每 2 小时刷新{{ ov?.source?.stale ? ' · 来源同步待检查' : '' }}</span>
         <button class="btn" @click="paused = !paused">{{ paused ? '继续轮播' : '暂停轮播' }}</button>
         <button class="btn" @click="$router.push('/board')">返回</button>
       </div>
@@ -92,6 +92,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import dayjs from 'dayjs'
 import api from '@/api/client'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime, num, percent, shortDate, wan as formatWan, wanNum as formatWanNum } from '@/utils/format'
 import { dailyOption, funnelOption, lineBarOption, monthlyOption, submitOption } from './board-charts'
 
@@ -108,7 +109,7 @@ const opp = computed(() => ov.value.opportunity)
 const tender = computed(() => ov.value.tender)
 const sub = computed(() => ov.value.submission)
 const kp = computed(() => ov.value.key_projects)
-let t1, t2, t3
+let t2, t3
 
 async function load() {
   try {
@@ -122,11 +123,11 @@ async function load() {
 }
 onMounted(() => {
   load()
-  t1 = setInterval(load, 30000)
   t2 = setInterval(() => { if (!paused.value) active.value = (active.value + 1) % 6 }, 8000)
   t3 = setInterval(() => (clock.value = dayjs().format('YYYY-MM-DD HH:mm:ss')), 1000)
 })
-onBeforeUnmount(() => { clearInterval(t1); clearInterval(t2); clearInterval(t3) })
+useBusinessRefresh(load, { interval: AUTO_REFRESH_MS })
+onBeforeUnmount(() => { clearInterval(t2); clearInterval(t3) })
 </script>
 
 <style scoped>

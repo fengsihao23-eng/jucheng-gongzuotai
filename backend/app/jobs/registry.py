@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal, engine
+from app.core.data_sync import SYNC_HOURS, SYNC_LABEL, sync_window
 from app.core.timeutil import utcnow
 from app.models import SyncJobLog
 from app.core.operation_audit import recorded
@@ -26,20 +27,26 @@ log = logging.getLogger("jobs")
 class JobDef:
     name: str
     title: str
-    cron: dict  # APScheduler cron kwargs, e.g. {"hour": 8, "minute": 0}
+    cron: dict | None  # None exposes a job for manual runs only.
     schedule_text: str
     func: Callable[[Session, dict], dict]  # 返回 {"rows": int, "message": str, "idempotency_key": str?}
     idempotency: Callable[[dict], str | None] | None = None
+    automatic_sync: bool = False
 
 
 JOBS: dict[str, JobDef] = {}
 
 
-def job(name: str, title: str, cron: dict, schedule_text: str, idempotency: Callable[[dict], str | None] | None = None):
+def job(name: str, title: str, cron: dict | None, schedule_text: str,
+        idempotency: Callable[[dict], str | None] | None = None, *, automatic_sync: bool = False):
     def deco(fn):
-        JOBS[name] = JobDef(name, title, cron, schedule_text, fn, idempotency)
+        JOBS[name] = JobDef(name, title, cron, schedule_text, fn, idempotency, automatic_sync)
         return fn
     return deco
+
+
+def data_sync_job(name: str, title: str, minute: int):
+    return job(name, title, {"hour": f"*/{SYNC_HOURS}", "minute": minute}, SYNC_LABEL, automatic_sync=True)
 
 
 @recorded("job")
@@ -58,11 +65,15 @@ def run_job(name: str, params: dict | None = None, trigger: str = "schedule", fo
                 lock_conn.close()
                 lock_conn = None
                 return _write(db, name, trigger, "skipped", message="另一进程正在执行")
-        key = jd.idempotency(params) if jd.idempotency else None
+        scheduled_sync = jd.automatic_sync and trigger == "schedule"
+        key = f"{name}:sync:{sync_window(utcnow()).isoformat(timespec='minutes')}" if scheduled_sync else (
+            jd.idempotency(params) if jd.idempotency else None)
         if key and not force:
-            done = db.scalar(select(SyncJobLog).where(SyncJobLog.idempotency_key == key, SyncJobLog.status == "success"))
+            states = ("running", "success", "failed") if scheduled_sync else ("success",)
+            done = db.scalar(select(SyncJobLog).where(SyncJobLog.idempotency_key == key,
+                                                     SyncJobLog.status.in_(states)).limit(1))
             if done:
-                return _write(db, name, trigger, "skipped", key=key, message=f"已于 {done.run_at:%m-%d %H:%M} 成功执行，幂等跳过")
+                return _write(db, name, trigger, "skipped", key=key, message=f"已于 {done.run_at:%m-%d %H:%M} 执行，幂等跳过")
         entry = _write(db, name, trigger, "running", key=key)
         try:
             result = jd.func(db, params) or {}
@@ -102,7 +113,7 @@ def _write(db: Session, name: str, trigger: str, status: str, key: str | None = 
 _scheduler = None
 
 
-def start_scheduler():
+def start_scheduler(*, only_sync=False):
     global _scheduler
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
@@ -110,7 +121,10 @@ def start_scheduler():
     from app.core.config import settings
     _scheduler = BackgroundScheduler(timezone=settings.timezone)
     for jd in JOBS.values():
-        _scheduler.add_job(run_job, CronTrigger(timezone=settings.timezone, **jd.cron), args=[jd.name],
+        if jd.cron is None or (only_sync and not jd.automatic_sync):
+            continue
+        cron = {**jd.cron, "hour": f"1-23/{SYNC_HOURS}"} if only_sync else jd.cron
+        _scheduler.add_job(run_job, CronTrigger(timezone=settings.timezone, **cron), args=[jd.name],
                            id=jd.name, misfire_grace_time=300, coalesce=True, max_instances=1)
     _scheduler.start()
     log.info("scheduler started with %d jobs", len(JOBS))

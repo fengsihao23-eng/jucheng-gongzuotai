@@ -8,14 +8,14 @@ import logging
 from sqlalchemy import select
 
 from app.core.response import BizError
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job
 from app.models import ContractWorkbook
 from app.services import contract_workbook_sync, contracts_sync, dict_service
 
 log = logging.getLogger(__name__)
 
 
-@job("contracts_source_sync", "合同台账固定来源同步", {"minute": 5}, "每小时第 5 分钟")
+@data_sync_job("contracts_source_sync", "合同台账固定来源同步", 5)
 def sync_sources(db, params):
     configs = dict_service.items(db, contracts_sync.DICT_TYPE)
     lines, failures = [], []
@@ -46,8 +46,7 @@ def sync_sources(db, params):
     return {"rows": 1, "message": "；".join(lines)[:1200]}
 
 
-@job(contract_workbook_sync.JOB, "企业微信合同工作簿同步", {"minute": f"*/{contract_workbook_sync.POLL_MINUTES}"},
-     f"每 {contract_workbook_sync.POLL_MINUTES} 分钟检查版本")
+@data_sync_job(contract_workbook_sync.JOB, "企业微信合同工作簿同步", 0)
 def sync_workbooks(db, params):
     enabled = [(key, cfg) for key, cfg in db.execute(select(ContractWorkbook.source_key, ContractWorkbook.config))
                if cfg["enabled"]]
@@ -76,3 +75,10 @@ def sync_workbooks(db, params):
             lines.append("有来源未完成，详情见合同台账同步页面")
     return {"rows": rows, "message": "；".join(lines)[:1200] or "没有启用的合同工作簿",
             "status": "failed" if errors else "success"}
+
+
+@data_sync_job("operations_performance_sync", "运营项目业绩微盘同步", 10)
+def sync_operations_performance(db, params):
+    from app.services import operations_performance
+
+    return operations_performance.sync(db)

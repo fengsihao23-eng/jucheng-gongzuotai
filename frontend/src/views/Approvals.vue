@@ -2,7 +2,7 @@
 <template>
   <div class="jc-page">
     <PageHeader eyebrow="台账中心 · 企业微信" title="审批台账"
-                desc="企业微信审批每 10 分钟自动对账同步。已映射的合同/报销/商机审批通过后自动登记台账，未映射模板只留档不写账。">
+                desc="企业微信审批每 2 小时自动对账同步。已映射的合同/报销/商机审批通过后自动登记台账。">
       <el-select v-model="f.status" placeholder="审批状态" clearable style="width: 120px" @change="load">
         <el-option v-for="(t, k) in STATUS" :key="k" :label="t" :value="Number(k)" />
       </el-select>

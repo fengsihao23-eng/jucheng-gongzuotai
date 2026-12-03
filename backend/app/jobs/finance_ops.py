@@ -1,8 +1,8 @@
-"""财务运营定时任务：银行流水目录自动解析（FR-09-04）、柠檬云每晚增量同步+对账（FR-08-01/03）。"""
+"""财务运营定时任务：银行流水目录自动解析与柠檬云增量同步对账。"""
 
 
 from app.core.timeutil import prev_month, today
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job, job
 
 
 @job("bank_flow_auto_parse", "流水目录自动解析", {"hour": 7, "minute": 0}, "每日 07:00")
@@ -20,8 +20,7 @@ def bank_flow_auto_parse(db, params):
     return {"rows": r["rows"], "message": msg}
 
 
-@job("lemoncloud_sync", "柠檬云凭证/余额同步", {"hour": 23, "minute": 0}, "每晚 23:00",
-     idempotency=lambda p: f"lemoncloud_sync:{p.get('period') or today().isoformat()}")
+@data_sync_job("lemoncloud_sync", "柠檬云凭证/余额同步", 50)
 def lemoncloud_sync(db, params):
     """增量同步当月凭证+科目余额并对账；每月前 3 天同时补同步上月（月结后凭证调整）。"""
     from app.services import lemoncloud_service

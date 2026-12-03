@@ -6,12 +6,12 @@ from sqlalchemy import select
 from app.api.source_checks import FINANCE, RESULT, ROBOT, _read_result, can_manage, signature, spreadsheet_view
 from app.core.deps import build_principal
 from app.core.timeutil import today
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job, job
 from app.models import SysNotify, SysUser
 from app.services import dict_service as cfg, notify_service, wecom_import_service as reader
 
 
-@job("workbench_finance_read", "已核对财务源表试读", {"hour": 17, "minute": 20}, "每日 17:20")
+@data_sync_job("workbench_finance_read", "已核对财务源表试读", 40)
 def read_verified_sources(db, params):
     count = 0
     for key, source in cfg.items(db, FINANCE).items():
