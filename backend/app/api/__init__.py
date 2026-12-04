@@ -30,6 +30,7 @@ MODULES = [
     "imports",
     # MCP 配置
     "mcp_config", "assistant",
+    "arrears",
 ]
 
 for _m in MODULES:

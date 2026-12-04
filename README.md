@@ -29,6 +29,8 @@
 
 ## 本地运行
 
+### macOS / Linux（bash / zsh）
+
 ```bash
 # 后端
 cd backend
@@ -38,8 +40,26 @@ cp .env.example .env            # 本地开发把 DATA_SOURCE_MODE 改为 mock�
 .venv/bin/python -m scripts.seed  # 写入演示数据
 .venv/bin/uvicorn app.main:app --port 8100
 
-# 前端
-cd frontend && npm install && npm run dev   # http://localhost:5180
+# 前端（另开一个终端）
+cd frontend && npm install && npm run dev   # http://localhost:5180，已配代理到后端 8100
+```
+
+### Windows（PowerShell）
+
+```powershell
+# 后端
+cd backend
+py -3 -m venv .venv             # 若 py 不可用，改用 python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+createdb jucheng
+Copy-Item .env.example .env     # 本地开发把 DATA_SOURCE_MODE 改为 mock、DATABASE_URL 指向本机库
+.\.venv\Scripts\python -m scripts.seed  # 写入演示数据
+.\.venv\Scripts\uvicorn app.main:app --port 8100
+
+# 前端（另开一个终端）
+cd frontend
+npm install
+npm run dev                     # http://localhost:5180，已配代理到后端 8100
 ```
 
 演示账号统一口令 `Jc@2026`（登录页可按部门选择）：董事长 `zhangzhenhua`、财务经理 `chenjing`、出纳 `zhaoli`、市场经理 `wujun`、营销管控 `songjia`、项目经理 `xuhao`、人事 `caofang`、售前 `xiekai`、客服 `yangyue`、管理员 `admin`。

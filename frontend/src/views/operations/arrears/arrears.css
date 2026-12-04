@@ -1,0 +1,192 @@
+/* 欠款维护模块私有样式：唯一强调色 #1B3275；所有标题微软雅黑；无渐变/发光/玻璃拟态/emoji。
+   所有规则限定在 .jc-arrears-scope 内，不污染全局 theme/layout。
+   布局与按钮位置对齐交互原型 v0.3。 */
+.jc-arrears-scope {
+  --jc-ar-brand: #1B3275;
+  --jc-ar-brand-soft: #EEF1F8;
+  --jc-ar-line: #d8dde6;
+  --jc-ar-line-soft: #e8ebf0;
+  --jc-ar-ink: #1e2430;
+  --jc-ar-ink-3: #7a8290;
+  color: var(--jc-ar-ink);
+}
+.jc-arrears-scope .jc-ar-title,
+.jc-arrears-scope .jc-ar-section-title,
+.jc-arrears-scope .jc-ar-kpi-title,
+.jc-arrears-scope .jc-ar-entry-title,
+.jc-arrears-scope .jc-ar-task-title,
+.jc-arrears-scope .jc-ar-task-subtitle,
+.jc-arrears-scope .jc-ar-sheet-name,
+.jc-arrears-scope .jc-ar-crumb,
+.jc-arrears-scope .jc-ar-btn,
+.jc-arrears-scope .jc-ar-fixed-chip,
+.jc-arrears-scope .jc-arrears-grid th,
+.jc-arrears-scope .ctx-title,
+.jc-arrears-scope .ctx-item {
+  font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+}
+
+/* 页面抬头：面包屑文字 + 标题 + 副标题；不含任何页面编号标记 */
+.jc-arrears-scope .jc-ar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.jc-arrears-scope .jc-ar-crumb { display: block; font-size: 12px; color: var(--jc-ar-ink-3); margin-bottom: 6px; }
+.jc-arrears-scope .jc-ar-title { font-size: 25px; font-weight: 600; letter-spacing: .5px; color: var(--jc-ar-ink); margin: 0; }
+.jc-arrears-scope .jc-ar-subtitle { font-size: 12.5px; color: var(--jc-ar-ink-3); margin: 6px 0 0; }
+
+/* 顶部操作行：右对齐，位置对齐原型 .actions */
+.jc-arrears-scope .jc-ar-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.jc-arrears-scope .jc-ar-btn { font-size: 12.5px; padding: 6px 14px; border-radius: 8px; cursor: pointer; line-height: 1.5; border: 1px solid var(--jc-ar-brand); background: var(--jc-ar-brand); color: #fff; white-space: nowrap; }
+.jc-arrears-scope .jc-ar-btn:hover { opacity: .9; }
+.jc-arrears-scope .jc-ar-btn.ghost { background: #fff; color: var(--jc-ar-brand); border-color: var(--jc-ar-line); }
+.jc-arrears-scope .jc-ar-btn.ghost:hover { border-color: var(--jc-ar-brand); opacity: 1; }
+
+/* 信息条：左右两组，对齐原型 .infobar */
+.jc-arrears-scope .jc-ar-info-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border: 1px solid var(--jc-ar-line); border-radius: 10px; background: #fff; font-size: 12px; color: var(--jc-ar-ink-3); margin-bottom: 16px; }
+.jc-arrears-scope .jc-ar-info-left { color: var(--jc-ar-ink); }
+.jc-arrears-scope .jc-ar-info-left b { font-weight: 600; }
+.jc-arrears-scope .jc-ar-info-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #0E6B60; margin-right: 6px; }
+
+.jc-arrears-scope .jc-ar-error-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid #e2b8b3; border-left: 3px solid #a33b30; border-radius: 6px; background: #fdf5f3; font-size: 13px; color: #7d332b; }
+.jc-arrears-scope .jc-ar-muted { color: var(--jc-ar-ink-3); font-size: 13px; }
+.jc-arrears-scope .jc-ar-empty { padding: 28px 0; }
+.jc-arrears-scope .jc-ar-f-note { font-size: 11.5px; color: var(--jc-ar-ink-3); line-height: 1.9; margin: 16px 0 0; }
+.jc-arrears-scope .jc-ar-link { color: var(--jc-ar-brand); background: none; border: 0; padding: 0 0 0 10px; font-size: 12px; cursor: pointer; text-decoration: underline; }
+.jc-arrears-scope .jc-ar-link:disabled { color: var(--jc-ar-ink-3); cursor: not-allowed; }
+
+/* 分类标题：微软雅黑 + 藏青竖条 + 分隔线 */
+.jc-arrears-scope .jc-ar-section-title { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 600; color: var(--jc-ar-ink); margin: 24px 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--jc-ar-line); }
+.jc-arrears-scope .jc-ar-section-title::before { content: ""; display: inline-block; width: 4px; height: 17px; background: var(--jc-ar-brand); border-radius: 2px; }
+.jc-arrears-scope .jc-ar-section-title:first-of-type { margin-top: 4px; }
+
+/* A 页三卡：标题 32px > 数字 30px；底部带分隔线的「查看明细」链接区 */
+.jc-arrears-scope .jc-ar-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.jc-arrears-scope .jc-ar-kpi-card { background: #fff; border: 1px solid var(--jc-ar-line); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: transform .15s, box-shadow .15s; outline: none; }
+.jc-arrears-scope .jc-ar-kpi-card:hover, .jc-arrears-scope .jc-ar-kpi-card:focus-visible { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(27, 50, 117, .08); }
+.jc-arrears-scope .jc-ar-kpi-title { display: flex; align-items: center; gap: 10px; font-size: 32px; font-weight: 600; line-height: 1.25; color: var(--jc-ar-ink); }
+.jc-arrears-scope .jc-ar-kpi-title::before { content: ""; display: inline-block; width: 4px; height: 28px; background: var(--jc-ar-brand); border-radius: 2px; }
+.jc-arrears-scope .jc-ar-kpi-value { margin: 12px 0 0; font-size: 30px; font-weight: 600; color: var(--jc-ar-ink); font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+.jc-arrears-scope .jc-ar-kpi-unit { font-size: 13px; font-weight: 400; color: var(--jc-ar-ink-3); margin-left: 6px; }
+.jc-arrears-scope .jc-ar-kpi-foot { font-size: 11.5px; color: var(--jc-ar-ink-3); margin-top: 8px; min-height: 18px; }
+.jc-arrears-scope .jc-ar-kpi-links { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--jc-ar-line); display: flex; gap: 18px; flex-wrap: wrap; }
+.jc-arrears-scope .jc-ar-kpi-link { color: var(--jc-ar-brand); font-size: 12.5px; font-weight: 600; cursor: pointer; text-decoration: none; }
+.jc-arrears-scope .jc-ar-kpi-link:hover { text-decoration: underline; }
+
+/* A 页下半区催收入口卡 */
+.jc-arrears-scope .jc-ar-entry-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.jc-arrears-scope .jc-ar-entry-card { background: #fff; border: 1px solid var(--jc-ar-line); border-radius: 12px; padding: 20px 22px; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; outline: none; }
+.jc-arrears-scope .jc-ar-entry-card:hover, .jc-arrears-scope .jc-ar-entry-card:focus-visible { transform: translateY(-2px); border-color: var(--jc-ar-brand); box-shadow: 0 6px 18px rgba(27, 50, 117, .08); }
+.jc-arrears-scope .jc-ar-entry-tag { display: inline-block; font-size: 11.5px; color: var(--jc-ar-brand); background: var(--jc-ar-brand-soft); border-radius: 5px; padding: 3px 9px; }
+.jc-arrears-scope .jc-ar-entry-title { font-size: 21px; font-weight: 600; margin: 12px 0 6px; }
+.jc-arrears-scope .jc-ar-entry-desc { font-size: 12.5px; color: var(--jc-ar-ink-3); }
+.jc-arrears-scope .jc-ar-entry-link { display: inline-block; margin-top: 16px; color: var(--jc-ar-brand); font-size: 12.5px; font-weight: 600; }
+
+/* 统计条（B/C/D，位于查询工具栏之前） */
+.jc-arrears-scope .jc-ar-stat { display: flex; gap: 28px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid var(--jc-ar-line); border-radius: 10px; padding: 14px 18px; font-size: 12.5px; color: var(--jc-ar-ink-3); margin-bottom: 14px; }
+.jc-arrears-scope .jc-ar-stat b { display: block; font-size: 20px; color: var(--jc-ar-ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+.jc-arrears-scope .jc-ar-stat .jc-ar-caliber { font-size: 11.5px; color: var(--jc-ar-ink-3); max-width: 420px; }
+
+/* 查询工具栏：条件顺序为 关键词 → 区域 → 分组 → 查询 → 重置（运营商与分组重复，只保留分组） */
+.jc-arrears-scope .jc-ar-toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.jc-arrears-scope .jc-ar-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--jc-ar-ink-3); white-space: nowrap; }
+.jc-arrears-scope .jc-ar-fixed-chip { font-size: 12px; color: var(--jc-ar-brand); background: var(--jc-ar-brand-soft); border-radius: 6px; padding: 7px 12px; white-space: nowrap; }
+
+/* E 页任务卡：固定 216×140，左侧藏青竖线，副标题藏青 18px */
+.jc-arrears-scope .jc-ar-task-list { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.jc-arrears-scope .jc-ar-task-card { position: relative; box-sizing: border-box; width: 216px; min-height: 140px; flex: 0 0 216px; background: #fff; border: 1px solid var(--jc-ar-line); border-left: 3px solid var(--jc-ar-brand); border-radius: 12px; padding: 22px 20px; cursor: pointer; display: flex; flex-direction: column; justify-content: center; transition: transform .15s, box-shadow .15s; }
+.jc-arrears-scope .jc-ar-task-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(27, 50, 117, .08); }
+.jc-arrears-scope .jc-ar-task-title { font-size: 24px; font-weight: 600; color: var(--jc-ar-ink); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jc-arrears-scope .jc-ar-task-subtitle { display: block; font-size: 18px; color: var(--jc-ar-brand); margin-top: 8px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* E 页右键菜单（参照 Operations.vue，独立私有类名不改动原文件） */
+.jc-arrears-scope .ctx-mask { position: fixed; inset: 0; z-index: 3000; }
+.jc-arrears-scope .ctx-menu { position: fixed; z-index: 3001; min-width: 164px; padding: 6px; background: #fff; border: 1px solid var(--jc-ar-line); border-radius: 10px; box-shadow: 0 12px 32px rgba(20, 26, 40, .18); }
+.jc-arrears-scope .ctx-title { padding: 8px 10px 6px; font-size: 11.5px; color: var(--jc-ar-ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 200px; border-bottom: 1px solid var(--jc-ar-line); margin-bottom: 4px; }
+.jc-arrears-scope .ctx-item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--jc-ar-ink); font-size: 12.5px; text-align: left; cursor: pointer; }
+.jc-arrears-scope .ctx-item:hover { background: var(--jc-ar-brand-soft); color: var(--jc-ar-brand); }
+.jc-arrears-scope .ctx-item.danger { color: #A23A2F; }
+.jc-arrears-scope .ctx-item.danger:hover { background: #FBEDEB; }
+
+/* G 页极简卡片：3 列，卡内只有 sheet 名称 */
+.jc-arrears-scope .jc-ar-sheet-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.jc-arrears-scope .jc-ar-sheet-card { display: flex; align-items: center; min-height: 96px; padding: 20px 24px; background: #fff; border: 1px solid var(--jc-ar-line); border-left: 3px solid var(--jc-ar-brand); border-radius: 12px; box-shadow: 0 1px 3px rgba(27, 50, 117, .04); cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s; outline: none; }
+.jc-arrears-scope .jc-ar-sheet-card:hover, .jc-arrears-scope .jc-ar-sheet-card:focus-visible { border-color: var(--jc-ar-brand); transform: translateY(-2px); box-shadow: 0 6px 18px rgba(27, 50, 117, .10); }
+.jc-arrears-scope .jc-ar-sheet-name { font-size: 19px; font-weight: 600; line-height: 1.6; color: var(--jc-ar-ink); overflow-wrap: anywhere; letter-spacing: .3px; }
+
+/* 分页 */
+.jc-arrears-scope .jc-ar-pager { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 12px; font-size: 12px; color: var(--jc-ar-ink-3); }
+
+/* 完整网格边框：表头/单元格 1px 四边、表头下边线 2px、外框加深、横向滚动不丢边框 */
+.jc-arrears-scope .jc-ar-grid-wrap { width: 100%; overflow-x: auto; border: 1px solid #D8DDE6; border-radius: 10px; }
+.jc-arrears-scope .jc-arrears-grid { border-collapse: collapse; width: 100%; min-width: 100%; font-size: 12.5px; background: #fff; }
+.jc-arrears-scope .jc-arrears-grid th,
+.jc-arrears-scope .jc-arrears-grid td { border: 1px solid var(--jc-ar-line); padding: 10px 12px; text-align: left; vertical-align: middle; white-space: nowrap; }
+.jc-arrears-scope .jc-arrears-grid thead th { background: #FAFAF8; border-bottom: 2px solid #D8DDE6; color: var(--jc-ar-ink-3); font-weight: 500; font-size: 12.5px; }
+.jc-arrears-scope .jc-arrears-grid tbody tr:hover { background: #FAFBFE; }
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-num { text-align: right; font-variant-numeric: tabular-nums; }
+.jc-arrears-scope .jc-arrears-grid .jc-ar-row-index { color: var(--jc-ar-ink-3); }
+
+/* 欠费明细（B/C/D）冻结前四列：学校名称 / 区域 / 分组 / 应补缴金额。
+   四列固定宽度后按累计宽度 sticky 左移，横向滚动时始终贴在左侧；
+   单元格必须不透明，否则滚动时会透出后面的列；不占用 box-shadow，避免覆盖表头排序高亮。 */
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-freeze,
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze {
+  position: sticky; overflow: hidden; text-overflow: ellipsis;
+}
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze { background: #fff; z-index: 2; }
+.jc-arrears-scope .jc-arrears-grid tbody tr:hover td.jc-ar-freeze { background: #FAFBFE; }
+.jc-arrears-scope .jc-arrears-grid thead th.jc-ar-freeze { z-index: 3; }
+/* 宽度累计：200 / 92 / 112 / 190，left 为左侧各列宽度之和 */
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-freeze-1,
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze-1 { left: 0; width: 200px; min-width: 200px; max-width: 200px; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-freeze-2,
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze-2 { left: 200px; width: 92px; min-width: 92px; max-width: 92px; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-freeze-3,
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze-3 { left: 292px; width: 112px; min-width: 112px; max-width: 112px; }
+/* 最后一列用藏青竖线标示冻结区与可滚动区的分界（border 不与表头排序高亮的 box-shadow 冲突） */
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-freeze-4,
+.jc-arrears-scope .jc-arrears-grid td.jc-ar-freeze-4 { left: 404px; width: 190px; min-width: 190px; max-width: 190px;
+  border-right: 2px solid var(--jc-ar-brand); }
+
+/* 三态排序：三套明显不同的表头视觉 + 状态徽标 + aria-sort */
+.jc-arrears-scope .jc-ar-sort-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; border-radius: 4px; padding: 2px 8px; cursor: pointer; background: none; font-size: 12.5px; font-weight: 600; color: inherit; }
+.jc-arrears-scope .jc-ar-sort-badge { display: inline-block; font-size: 10.5px; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-none { background: #FAFAF8; color: var(--jc-ar-ink-3); }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-none .jc-ar-sort-btn { color: #9BA1AD; border-color: var(--jc-ar-line); background: #EDEFF3; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-none .jc-ar-sort-badge { background: #EDEFF3; color: #9BA1AD; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-asc { background: var(--jc-ar-brand-soft); color: var(--jc-ar-brand); font-weight: 600; box-shadow: inset 0 -2px 0 var(--jc-ar-brand); }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-asc .jc-ar-sort-btn { color: var(--jc-ar-brand); border-color: #b9c8ea; background: #d9e2f6; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-asc .jc-ar-sort-badge { background: var(--jc-ar-brand); color: #fff; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-desc { background: #DDE5F5; color: var(--jc-ar-brand); font-weight: 600; box-shadow: inset 0 -2px 0 var(--jc-ar-brand); }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-desc .jc-ar-sort-btn { color: #0F2358; border-color: #9fb4e0; background: #c1d0ee; }
+.jc-arrears-scope .jc-arrears-grid th.jc-ar-sort-desc .jc-ar-sort-badge { background: #0F2358; color: #fff; }
+
+/* 低饱和语义状态色 */
+.jc-arrears-scope .jc-ar-status { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.jc-arrears-scope .jc-ar-status.overdue { background: #FBEDEB; color: #A23A2F; }
+.jc-arrears-scope .jc-ar-status.collecting { background: #FBF3E6; color: #96601A; }
+.jc-arrears-scope .jc-ar-status.promised { background: #E8F3F1; color: #0E6B60; }
+.jc-arrears-scope .jc-ar-status.other { background: #eceef2; color: #5a6270; }
+
+/* 弹窗 append-to-body，挂在 body 下，需独立命名空间的规则 */
+.jc-arrears-dialog .jc-ar-form-note { font-size: 12.5px; color: var(--jc-ar-ink-3); line-height: 1.8; margin: 0 0 12px; }
+.jc-arrears-dialog .jc-ar-form-note b { color: var(--jc-ar-ink); }
+.jc-arrears-dialog .jc-ar-fixed-chip { display: inline-block; font-size: 12px; color: #1B3275; background: #EEF1F8; border-radius: 6px; padding: 7px 12px; }
+.jc-arrears-dialog .jc-ar-muted { color: #7a8290; font-size: 12px; line-height: 1.7; }
+.jc-arrears-dialog .el-form-item__label,
+.jc-arrears-dialog .el-dialog__title { font-family: "Microsoft YaHei", "微软雅黑", sans-serif; }
+.jc-arrears-dialog .jc-ar-src-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
+.jc-arrears-dialog .jc-ar-src-status { display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid #e8ebf0; border-radius: 8px; background: #fbfaf7; font-size: 12px; color: #7a8290; }
+.jc-arrears-dialog .jc-ar-src-status b { color: #1e2430; font-weight: 600; }
+.jc-arrears-dialog .jc-ar-src-error { font-size: 12px; color: #a33b30; margin: 10px 0 0; }
+.jc-arrears-dialog .jc-ar-src-title { font-family: "Microsoft YaHei", "微软雅黑", sans-serif; font-size: 14px; font-weight: 600; margin: 18px 0 10px; }
+.jc-arrears-dialog .jc-ar-period-list { max-height: 240px; overflow-y: auto; border: 1px solid #e8ebf0; border-radius: 8px; }
+.jc-arrears-dialog .jc-ar-period-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid #eef0f4; font-size: 12.5px; }
+.jc-arrears-dialog .jc-ar-period-row:last-child { border-bottom: 0; }
+.jc-arrears-dialog .jc-ar-period-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jc-arrears-dialog .jc-ar-period-tag { color: #1B3275; background: #EEF1F8; border-radius: 5px; padding: 2px 8px; font-size: 11.5px; white-space: nowrap; }
+.jc-arrears-dialog .jc-ar-period-row .jc-ar-link { padding: 0; white-space: nowrap; }
+
+@media (max-width: 900px) {
+  .jc-arrears-scope .jc-ar-kpi-grid,
+  .jc-arrears-scope .jc-ar-sheet-grid,
+  .jc-arrears-scope .jc-ar-entry-grid { grid-template-columns: 1fr; }
+}

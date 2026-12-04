@@ -2,7 +2,7 @@
 import importlib
 
 DOMAIN_MODULES = ["core", "finance_ops", "reports", "exec", "market", "hr", "knowledge", "marketing", "receivables",
-                  "contracts", "operations", "submissions", "workbench", "wecom_sync"]
+                  "contracts", "operations", "submissions", "workbench", "wecom_sync", "arrears"]
 
 
 def load_all() -> None:
