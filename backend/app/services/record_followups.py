@@ -11,7 +11,7 @@ from app.core.audit import log_op
 from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found
 from app.core.timeutil import now
-from app.models import (BizProject, BizProjectFeedback, ContractWorkbook, KeyProjectTaskUpdate, MktCompetitorProject, MktCompetitorUpdate,
+from app.models import (BizProject, BizProjectFeedback, ContractWorkbook, KeyProjectTaskUpdate, MktCompetitorProject, MktCompetitorUpdate, OpsSchoolVisit,
                         RecordFollowup as Entry, RptReport, SysNotify, SysUser, WorkbookProjectFeedback)
 from app.services import feedback_attachments, notify_service, operations_scope, record_followup_targets as targets, workbook_project_feedback as workbook_feedback
 
@@ -67,12 +67,14 @@ def latest_progress_by_key(db, kind, keys):
 
 
 def _can_request(p, record):
+    if record.kind == targets.OUTREACH_SCHOOL:
+        return record.writer and record.manager
     return _can_discuss(record) and (
         p.is_admin or "ZB-01" in p.role_codes or p.can("record:manage") or record.manager or p.id in record.owner_ids)
 
 
 def _can_discuss(record):
-    return record.kind != "competitor-project" or record.writer
+    return record.kind not in {"competitor-project", targets.OUTREACH_SCHOOL} or record.writer
 
 
 def _assigned(db, p, record):
@@ -80,6 +82,9 @@ def _assigned(db, p, record):
 
 
 def _can_feedback(db, p, record):
+    if record.kind == targets.OUTREACH_SCHOOL:
+        # School follow-up dates, transitions and attachments are handled by the visits API.
+        return False
     if record.kind == "competitor-project":
         return record.writer
     return record.writer or _can_request(p, record) or _assigned(db, p, record)
@@ -98,6 +103,10 @@ def _legacy_rows(db, record):
         model = MktCompetitorUpdate
         q = select(model, SysUser.name).outerjoin(SysUser, SysUser.id == model.author_id).where(model.project_id == ident)
         fields = lambda row: ("doing", "", "", None)
+    elif kind == "school-visit":
+        model = OpsSchoolVisit
+        q = select(model, SysUser.name).outerjoin(SysUser, SysUser.id == model.author_id).where(model.school_id == ident)
+        fields = lambda row: (row.status or "doing", row.incomplete_reason, row.next_action, row.next_contact_date)
     elif kind == "workbook":
         model = WorkbookProjectFeedback
         q = select(WorkbookProjectFeedback, SysUser.name).outerjoin(SysUser, SysUser.id == WorkbookProjectFeedback.author_id)
@@ -117,7 +126,8 @@ def _legacy_rows(db, record):
     attachments = feedback_attachments.by_record(db, model, (row.id for row, _ in rows))
     return [{"key": f"{kind}-{row.id}", "action": "progress", "author": name or "历史成员", "created_at": row.created_at,
              "content": row.content, "status": status, "problems": problems, "next_step": next_step, "next_due_on": due,
-             "attachments": attachments[row.id]}
+             "attachments": attachments[row.id],
+             **({"title": f"{row.occurred_on} 实际跟进"} if kind == "school-visit" else {})}
             for row, name in rows
             for status, problems, next_step, due in [fields(row)]]
 

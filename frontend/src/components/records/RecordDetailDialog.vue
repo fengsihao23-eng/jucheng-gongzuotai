@@ -28,9 +28,11 @@
         <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon class="record-error">
           <el-button link type="primary" @click="load()">重试</el-button>
         </el-alert>
+        <slot name="notice" />
         <div class="record-grid">
           <div class="record-stack">
-            <section v-if="($slots.default && !fullWidthContent) || data?.record.context || (data?.record.path && linked)" class="record-section">
+            <slot name="details" />
+            <section v-if="!$slots.details && (($slots.default && !fullWidthContent) || data?.record.context || (data?.record.path && linked))" class="record-section">
               <slot v-if="!fullWidthContent && $slots.default" />
               <template v-else-if="data?.record.context"><h3>{{ contextTitle || '业务内容' }}</h3><p class="record-text">{{ data.record.context }}</p></template>
               <el-button v-if="linked && data?.record.path" link type="primary" @click="router.push(data.record.path)">打开业务页面</el-button>
@@ -189,7 +191,7 @@ import FeedbackAttachmentList from './FeedbackAttachmentList.vue'
 import FeedbackAttachmentPicker from './FeedbackAttachmentPicker.vue'
 
 const props = defineProps({ modelValue: Boolean, title: String, dialogTitle: String, heading: String, subtitle: String,
-  status: String, statusTone: { type: String, default: 'brand' }, facts: Array, historyEntries: Array,
+  status: String, statusTone: { type: String, default: 'brand' }, facts: Array, fixedFacts: Boolean, historyEntries: Array,
   target: Object, initial: Object, linked: Boolean, progressHint: String, feedbackTitle: String, contextTitle: String,
   closeLocked: Boolean, fullWidthContent: Boolean, archiveOnOpen: Boolean, taskFeedback: Boolean,
   removal: Object, historyRemoval: Function })
@@ -214,7 +216,7 @@ const actionLabels = { note: '留言', request: '办理要求', reply: '回复',
 const latest = computed(() => data.value?.latest)
 const summary = computed(() => {
   const fields = props.facts || data.value?.record.facts || []
-  if (!data.value) return fields.slice(0, 4)
+  if (!data.value || props.fixedFacts) return fields.slice(0, 4)
   const tracking = { label: data.value.pending ? '跟进情况' : '最新反馈',
     value: (data.value.pending ? `${data.value.pending} 项待回复` : progressLabels[latest.value?.status]) || '待反馈',
     hint: latest.value?.next_due_on ? `下次跟进 ${latest.value.next_due_on}` : undefined }

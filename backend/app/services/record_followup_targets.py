@@ -16,6 +16,9 @@ from app.services.finance_ledger_fields import can_import as can_import_ledger
 from app.services.workbook_project_feedback import tracking_key
 
 
+OUTREACH_SCHOOL = "outreach-school"
+
+
 @dataclass(frozen=True)
 class Target:
     menu: str
@@ -295,6 +298,22 @@ def resolve(db, p, kind, ref, *, lock=False):
                       role in {"manager", "member", "reviewer"}, role == "manager",
                       facts(row, (("项目分类", "category"), ("目标日期", "target_date"))), row.objective,
                       f"/operations/{row.id}", operation_project_id=row.id)
+    if kind == OUTREACH_SCHOOL:
+        row = get_or_404(db, m.OpsSchool, number(ident), "项目学校")
+        project = operations_service.get_project(db, p, row.project_id, lock=lock)
+        operations_scope.require(db, p, project, "outreach")
+        if lock:
+            from app.services.record_removals import is_removed
+
+            row = db.get(m.OpsSchool, row.id, populate_existing=True)
+            if row is None or is_removed(db, row):
+                raise not_found("项目学校")
+        role = operations_service.role(db, p, project)
+        writer = project.status == "active" and role in {"manager", "member", "reviewer"}
+        return Record(kind, str(row.id), "任务详情", row.name, "市场开拓", owners(project.owner_id),
+                      writer=writer, manager=role == "manager",
+                      facts=facts(row, (("下次跟进", "next_contact_date"),)), context=project.name,
+                      path=f"/operations/{project.id}", legacy=("school-visit", row.id), operation_project_id=project.id)
     if kind in {"school", "maintenance", "operation-product", "asset-movement"}:
         models = {"school": m.OpsSchool, "maintenance": m.OpsMaintenanceRecord,
                   "operation-product": m.OpsProduct, "asset-movement": m.OpsAssetMovement}

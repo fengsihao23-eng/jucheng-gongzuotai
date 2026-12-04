@@ -140,3 +140,66 @@ def test_workbook_lots_share_history_when_rows_move_and_revision_changes(client,
     from app.models import SysDict
     db.execute(delete(SysDict).where(SysDict.dict_type == business_workbook.CONFIG, SysDict.dict_key == "primary"))
     db.commit()
+
+
+
+def test_outreach_school_discussion_without_task_reuses_history_and_notifications(client, login, db, monkeypatch):
+    from sqlalchemy import func
+
+    from app.core.timeutil import today
+    from app.models import OpsMember, OpsMemberView, OpsProject, OpsSchool, OpsSchoolVisit, OpsTask
+
+    deliveries = []
+
+    class Provider:
+        def send_app_message(self, users, message):
+            deliveries.append((users, message))
+            return SendResult(True, "school-discussion-test")
+
+    monkeypatch.setattr(notify_service, "get_wecom", Provider)
+    owner, member, other, viewer = [get_user(db, name) for name in ("wujun", "xiekai", "xuhao", "yangyue")]
+    author, receiver, readonly = login("wujun"), login("xiekai"), login("yangyue")
+    project = OpsProject(name="留言验收-" + uuid4().hex[:8], owner_id=owner.id)
+    db.add(project)
+    db.flush()
+    school = OpsSchool(name="待安排学校", project_id=project.id)
+    db.add(school)
+    db.add_all([OpsMember(project_id=project.id, user_id=user.id, role=role)
+                for user, role in ((member, "member"), (other, "member"), (viewer, "viewer"))])
+    db.flush()
+    db.add(OpsMemberView(project_id=project.id, user_id=other.id, sections=["tasks"], updated_by=owner.id))
+    db.add(OpsSchoolVisit(school_id=school.id, author_id=owner.id, occurred_on=today(), content="既有实地跟进"))
+    db.commit()
+    url = f"{BASE}/outreach-school/{school.id}"
+    denied = login("xuhao")
+    own = data(client.get(url, headers=author))
+    assert own["can_discuss"] and own["can_request"] and not own["can_feedback"]
+    assert own["legacy"][0]["content"] == "既有实地跟进" and "实际跟进" in own["legacy"][0]["title"]
+    assert not data(client.get(url, headers=readonly))["can_discuss"]
+    assert client.get(url, headers=denied).status_code == 403
+    assert send(client, readonly, url, "note", "缺少权限").status_code == 403
+    assert send(client, receiver, url, "request", "非负责人", recipient_id=owner.id).status_code == 403
+    assert send(client, author, url, "request", "指定无权限成员", recipient_id=other.id).status_code == 403
+    assert send(client, author, url, "progress", "应由学校跟进表单提交", status="done",
+                expected_progress=own["progress_revision"]).status_code == 403
+
+    recipients = data(client.get(url + "/recipients", headers=author))
+    assert {person["id"] for person in recipients} == {member.id}
+    assert data(client.get(url, headers=receiver))["default_note_recipients"] == [{"id": owner.id, "name": owner.name}]
+    body = {"client_id": str(uuid4()), "action": "note", "content": "请核对下次走访时间"}
+    saved = data(client.post(url, json=body, headers=receiver))
+    assert data(client.post(url, json=body, headers=receiver))["items"] == saved["items"]
+    assert len(deliveries) == 1 and deliveries[0][0] == [owner.wecom_userid]
+    assert body["content"] not in deliveries[0][1].content
+
+    request = data(send(client, author, url, "request", "确认校方联系人", recipient_id=member.id))["items"][0]
+    entry_id = request["id"]
+    linked = data(client.get(f"{BASE}/entries/{entry_id}", headers=receiver))
+    assert linked["target"]["id"] == str(school.id) and linked["my_requests"][0]["can_reply"]
+    assert client.get(f"{BASE}/entries/{entry_id}", headers=denied).status_code == 403
+    assert send(client, author, url, "reply", "非指定人员回复", reply_to_id=entry_id).status_code == 403
+    replied = data(send(client, receiver, url, "reply", "联系人已确认", reply_to_id=entry_id))
+    assert replied["pending"] == 0 and replied["items"][0]["content"] == "联系人已确认"
+    assert send(client, receiver, url, "reply", "重复回复", reply_to_id=entry_id).status_code == 409
+    assert db.scalar(select(func.count()).select_from(OpsSchoolVisit).where(OpsSchoolVisit.school_id == school.id)) == 1
+    assert db.scalar(select(func.count()).select_from(OpsTask).where(OpsTask.project_id == project.id)) == 0
