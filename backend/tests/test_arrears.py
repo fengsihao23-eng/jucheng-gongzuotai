@@ -54,13 +54,14 @@ def arrears_context(client):
 
     with SessionLocal.begin() as db:
         admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
-        project = db.scalar(select(OpsProject).where(OpsProject.name == "一键报警", OpsProject.status == "active"))
-        created_project = None
-        if not project:
-            project = OpsProject(name="一键报警", category="一键报警", owner_id=admin.id)
-            db.add(project)
-            db.flush()
-            created_project = project.id
+        existing = {row.id: row.name for row in db.scalars(select(OpsProject).where(
+            func.trim(OpsProject.name) == "一键报警", OpsProject.status != "deleted"))}
+        for ident in existing:
+            db.get(OpsProject, ident).name = "其他测试中的同名项目"
+        project = OpsProject(name="一键报警", category="一键报警", owner_id=admin.id)
+        db.add(project)
+        db.flush()
+        created_project = project.id
         previous = dict_service.get(db, business_workbook.CONFIG, "primary")
         key = "qa-arrears-primary"
         db.add(ContractWorkbook(source_key=key, sheets=[], summary={},
@@ -73,9 +74,10 @@ def arrears_context(client):
             dict_service.put(db, business_workbook.CONFIG, "primary", previous)
         else:
             db.execute(delete(SysDict).where(SysDict.dict_type == business_workbook.CONFIG, SysDict.dict_key == "primary"))
-        if created_project:
-            db.execute(delete(OpsMember).where(OpsMember.project_id == created_project))
-            db.execute(delete(OpsProject).where(OpsProject.id == created_project))
+        db.execute(delete(OpsMember).where(OpsMember.project_id == created_project))
+        db.execute(delete(OpsProject).where(OpsProject.id == created_project))
+        for ident, name in existing.items():
+            db.get(OpsProject, ident).name = name
 
 
 @pytest.fixture(scope="module", autouse=True)

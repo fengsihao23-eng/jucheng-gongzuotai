@@ -82,6 +82,12 @@ ROUTE_EXCLUSIONS = {
     "wecom_sync.edit_mapping", "wecom_sync.settings", "wecom_sync.start", "wecom_sync.runs",
     "wecom_sync.run", "wecom_sync.finance_draft", "wecom_sync.start_analysis", "wecom_sync.analysis_status",
     "wecom_sync.original",
+    # Shared financial snapshots use the explicitly scoped operations workspace.
+    "arrears.arrears_overview", "arrears.arrears_options", "arrears.arrears_ledger", "arrears.arrears_ledger_source",
+    "arrears.configure_arrears_ledger_source", "arrears.refresh_arrears_ledger", "arrears.arrears_tasks",
+    "arrears.create_arrears_task", "arrears.verify_arrears_edit", "arrears.update_arrears_task", "arrears.delete_arrears_task",
+    "arrears.arrears_workbook_sheets", "arrears.arrears_workbook_sheet", "arrears.arrears_workbook_check",
+    "arrears.arrears_workbook_status",
 }
 LABELS = {
     "list_competitor_projects": "查询学校、对手与合同到期情况",
