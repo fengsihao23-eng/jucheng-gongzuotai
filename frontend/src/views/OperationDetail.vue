@@ -26,7 +26,8 @@
             <CompetitorInfo :key="project.id" :project-id="project.id" :active="tab === 'competitors'" />
           </el-tab-pane>
           <el-tab-pane v-for="section in maintenanceSections.filter(s => canSection(s.key))" :key="section.key" :label="section.label" :name="section.key" lazy>
-            <OperationsMaintenance :project="project" :kind="section.key" :label="section.label" :active="tab === section.key" />
+            <ArrearsWorkspace v-if="section.key === 'arrears'" :project="project" :active="tab === section.key" />
+            <OperationsMaintenance v-else :project="project" :kind="section.key" :label="section.label" :active="tab === section.key" />
           </el-tab-pane>
           <el-tab-pane v-if="canSection('warehouse')" label="仓库物料" name="warehouse" lazy><OperationsWarehouse :project="project" :active="tab === 'warehouse'" /></el-tab-pane>
           <el-tab-pane v-if="canSection('scrap')" label="设备报废" name="scrap" lazy><OperationsWarehouse :project="project" :active="tab === 'scrap'" scrap-only /></el-tab-pane>
@@ -66,6 +67,7 @@ import ProjectFunds from './operations/ProjectFunds.vue'
 import ProjectUserList from './operations/ProjectUserList.vue'
 import OperationsWarehouse from './operations/OperationsWarehouse.vue'
 import OperationsMaintenance from './operations/OperationsMaintenance.vue'
+import ArrearsWorkspace from './operations/ArrearsWorkspace.vue'
 import { PROJECT_STATUS, projectProgressPrompt } from './operations/shared'
 const route = useRoute(), router = useRouter(), auth = useAuth(), assistant = useAssistant()
 const project = ref(null), loading = ref(false), tab = ref('tasks'), projectForm = ref(false), taskBoard = ref(null)

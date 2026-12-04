@@ -1,0 +1,103 @@
+"""全局企微授权来源只读服务测试（独立库 TEST_DB=jucheng_test_wecom_authorization）。
+
+断言均为相对增量 / 针对本测试新建数据，不依赖执行顺序。
+"""
+from sqlalchemy import select
+
+from app.models import ContractWorkbook, SysDict
+from app.services import business_workbook, dict_service
+from app.services import wecom_authorization as svc
+
+READER_ID = 880001
+BINDING_ID = "a" * 32
+
+
+def _install_global(db, source_key, *, required=False, sheets=None):
+    """建/复用一条全局来源行并把 primary 指向它（每个测试自带唯一 key）。"""
+    wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == source_key))
+    if wb is None:
+        wb = ContractWorkbook(source_key=source_key, config={}, sheets=[], summary={})
+        db.add(wb)
+    wb.config = {"title": "全局来源", "enabled": True,
+                 "reader_id": READER_ID, "binding_id": BINDING_ID}
+    wb.sheets = [] if sheets is None else sheets
+    wb.summary = {}
+    wb.revision = None
+    wb.checked_at = None
+    wb.synced_at = None
+    wb.last_error = None
+    wb.authorization_required = required
+    wb.authorization_label = "重新授权文档" if required else None
+    wb.authorization_url = None
+    dict_service.put(db, business_workbook.CONFIG, "primary",
+                     {"enabled": True, "source_key": source_key})
+    db.commit()
+    return wb
+
+
+def test_global_binding_returns_reader_and_binding(db):
+    key = "qa-global-binding-01"
+    _install_global(db, key)
+    g = svc.global_binding(db)
+    assert g["configured"] is True
+    assert g["source_key"] == key
+    assert g["reader_id"] == READER_ID
+    assert g["binding_id"] == BINDING_ID
+
+
+def test_global_binding_without_primary_is_explicit_empty(db, monkeypatch):
+    monkeypatch.setattr(dict_service, "get", lambda *a, **k: None)
+    g = svc.global_binding(db)
+    assert g["configured"] is False
+    assert g["reader_id"] is None and g["binding_id"] is None
+    assert g["connection_available"] is False
+    assert set(g) == {"configured", "source_key", "reader_id", "binding_id",
+                      "connection_available", "authorization_required",
+                      "authorization_label", "last_error", "stale"}
+
+
+def test_global_binding_reads_binding_even_with_empty_sheets(db):
+    """sheets=[] 仍能读到 binding，证明没有走 configured_source() 的抛错路径。"""
+    key = "qa-global-binding-02"
+    _install_global(db, key, sheets=[])
+    g = svc.global_binding(db)
+    assert g["configured"] is True and g["source_key"] == key
+    assert g["reader_id"] == READER_ID and g["binding_id"] == BINDING_ID
+
+
+def test_global_binding_never_returns_authorization_url(db):
+    key = "qa-global-binding-03"
+    wb = _install_global(db, key, required=True)
+    wb.authorization_url = "https://work.weixin.qq.com/ai/aiHelper/authorizationList?a=1"
+    db.commit()
+    g = svc.global_binding(db)
+    assert "authorization_url" not in g
+    assert g["authorization_required"] is True
+    assert g["authorization_label"] == "重新授权文档"
+
+
+def test_global_binding_is_read_only(db):
+    key = "qa-global-binding-04"
+    _install_global(db, key)
+
+    def snap():
+        return (
+            sorted((r.id, r.source_key, str(r.config), bool(r.authorization_required))
+                   for r in db.scalars(select(ContractWorkbook)).all()),
+            sorted((r.id, r.dict_type, r.dict_key, str(r.dict_value))
+                   for r in db.scalars(select(SysDict)).all()),
+        )
+
+    before = snap()
+    result = svc.global_binding(db)
+    db.expire_all()
+    assert snap() == before
+    assert result["configured"] is True
+
+
+def test_global_binding_mirrors_authorization_required_and_stale(db):
+    key = "qa-global-binding-05"
+    _install_global(db, key, required=True)
+    g = svc.global_binding(db)
+    assert g["authorization_required"] is True
+    assert g["stale"] is True  # checked_at 为空时只读快照判为过期
