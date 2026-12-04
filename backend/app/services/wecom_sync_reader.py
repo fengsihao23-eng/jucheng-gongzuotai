@@ -123,7 +123,7 @@ def search(p, kind, keyword, cursor=""):
     return {"items": found, "skipped": skipped, "next_cursor": result.get("next_cursor") or ""}
 
 
-def _file(fetch, state, target, *, inspect, metadata=None):
+def _file(fetch, state, target, *, inspect, metadata=None, extra_extensions=()):
     args = {"file_id": target["file_id"]} if target.get("file_id") else {"url": target["url"]}
     info = metadata if metadata is not None else fetch("disk.files.get", args).get("file")
     if not isinstance(info, dict) or not FILE_ID.fullmatch(str(info.get("id") or "")):
@@ -136,7 +136,7 @@ def _file(fetch, state, target, *, inspect, metadata=None):
     link = original_url(target.get("url") or target.get("original_url") or info.get("url"))
     if link:
         canonical["original_url"] = link
-    if ext not in DOCUMENT_FILE_EXTS | TABLE_FILE_EXTS:
+    if ext not in DOCUMENT_FILE_EXTS | TABLE_FILE_EXTS and ext not in extra_extensions:
         raise bad_request("请选择 XLSX、XLSM、CSV、TSV、Word、文字版 PDF 或纯文本文档")
     if inspect and ext in DOCUMENT_FILE_EXTS:
         return title, canonical, None, ""

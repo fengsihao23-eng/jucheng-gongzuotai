@@ -50,3 +50,11 @@ def remind_renewal(db, params):
         link="/admin?tab=robot", ref_type=ROBOT, ref_id=reference, wecom=False)
     db.commit()
     return {"rows": len(rows), "message": f"已生成 {len(rows)} 条站内提醒"}
+
+
+
+@data_sync_job("operations_warehouse_report_sync", "运营项目仓库报表微盘同步", 52)
+def sync_warehouse_reports(db, params):
+    from app.services import operations_warehouse_reports
+
+    return operations_warehouse_reports.sync(db)

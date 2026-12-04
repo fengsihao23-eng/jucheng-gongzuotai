@@ -65,7 +65,7 @@ def _version(fetch, docid):
     return str(version)
 
 
-def read_online(fetch, docid, previous=None):
+def read_online(fetch, docid, previous=None, *, allow_empty_merge_response=False):
     """Return (revision, sheets or None). Never publish a mix of revisions."""
     version = _version(fetch, docid)
     if version == previous:
@@ -87,7 +87,12 @@ def read_online(fetch, docid, previous=None):
         if total_cells > MAX_CELLS:
             raise bad_request("整份表格超出单次同步上限，保留上次完整版本")
         args = {"docid": docid, "sheet": sid}
-        merges = _complete(fetch("sheet.merge.get", {**args, "range": area})).get("merges")
+        merge_info = _complete(fetch("sheet.merge.get", {**args, "range": area}))
+        merges = merge_info.get("merges")
+        # These online collection sheets return a success envelope without a merges field for empty ranges.
+        if (allow_empty_merge_response and "merges" not in merge_info and merge_info.get("errcode") == 0
+                and set(merge_info) <= {"errcode", "errmsg", "security_notice", "extra_identity_context"}):
+            merges = []
         if not isinstance(merges, list):
             raise bad_request("企微未返回完整的合并单元格信息")
         # Merges are part of the source: validate their geometry before
@@ -192,6 +197,8 @@ def fetch_workbook(config, previous):
 
     try:
         if config["format"] == "workbook":
+            if config.get("arrears_only"):
+                return read_online(fetch, config["docid"], previous, allow_empty_merge_response=True)
             return read_online(fetch, config["docid"], previous)
         result = _complete(fetch("disk.files.download", {"file_id": config["file_id"]}))
         if not result.get("file_path"):

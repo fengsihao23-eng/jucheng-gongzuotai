@@ -18,7 +18,17 @@
             <ProjectProgress :project="project" @saved="load" @open-task="openTask" />
           </el-tab-pane>
           <el-tab-pane v-if="canSection('procurement')" label="学校采购" name="procurement" lazy><SchoolData mode="procurement" :project="project" @saved="load" /></el-tab-pane>
-          <el-tab-pane v-if="canSection('income')" label="收入情况" name="income" lazy><CampusIncomeReport v-if="legacyCampusIncome" /><SchoolData v-else mode="income" :project="project" @saved="load" /></el-tab-pane>
+          <el-tab-pane v-if="canSection('income')" label="收入情况" name="income" lazy>
+            <ProjectPerformanceIncome :key="project.id" :project-id="project.id" :active="tab === 'income'" />
+            <el-collapse v-model="incomePanels" class="mt-16">
+              <el-collapse-item title="历史营收与每日收款登记" name="recorded-income">
+                <template v-if="incomePanels.includes('recorded-income')">
+                  <CampusIncomeReport v-if="legacyCampusIncome" />
+                  <SchoolData v-else mode="income" :project="project" @saved="load" />
+                </template>
+              </el-collapse-item>
+            </el-collapse>
+          </el-tab-pane>
           <el-tab-pane v-if="canSection('outreach')" label="市场开拓" name="outreach" lazy><SchoolData mode="outreach" :project="project" @saved="load" @open-task="openTask" @assign-school="newOutreach" /></el-tab-pane>
           <el-tab-pane v-if="canSection('products')" label="设备产品库" name="products" lazy><ProductLibrary :project="project" @saved="load" /></el-tab-pane>
           <el-tab-pane v-if="canSection('team')" label="项目团队" name="team" lazy><TeamMembers :project="project" @saved="load" @settings="projectForm = true" /></el-tab-pane>
@@ -59,6 +69,7 @@ import ProjectTaskBoard from './operations/ProjectTaskBoard.vue'
 import CompetitorInfo from './operations/CompetitorInfo.vue'
 import OpsDigest from './operations/OpsDigest.vue'
 import SchoolData from './operations/SchoolData.vue'
+import ProjectPerformanceIncome from './operations/ProjectPerformanceIncome.vue'
 import CampusIncomeReport from './operations/CampusIncomeReport.vue'
 import ProductLibrary from './operations/ProductLibrary.vue'
 import TeamMembers from './operations/TeamMembers.vue'
@@ -75,6 +86,7 @@ const taskId = computed({
   get: () => /^[1-9]\d*$/.test(String(route.query.task)) ? Number(route.query.task) : undefined,
   set: id => router.replace({ query: { ...route.query, task: id } }),
 })
+const incomePanels = ref([])
 const legacyCampusIncome = computed(() => project.value?.feature_settings?.legacy_campus_income ?? project.value?.name === '智慧校园')
 const visibleSections = computed(() => (project.value?.visible_sections || []).filter(section =>
   section !== 'funds' || (auth.hasMenu('expenses') && auth.hasMenu('projects'))))
@@ -109,6 +121,7 @@ function ask() { assistant.open(projectProgressPrompt(project.value)) }
 watch(() => route.params.id, id => {
   if (!id) return
   project.value = null
+  incomePanels.value = []
   tab.value = route.query.digest ? 'digest' : 'tasks'
   load()
 }, { immediate: true })

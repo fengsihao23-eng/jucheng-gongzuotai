@@ -48,8 +48,9 @@
     <Panel v-if="mode === 'income' && project.financials.daily.length" title="每日收入" class="mt-16"><Chart :option="incomeChart" height="240px" /></Panel>
     <Panel v-if="mode === 'income' && project.unassigned_incomes?.length" title="项目公共收入（未分摊学校）" :sub="`合计 ${money(project.financials.unassigned_income)}，已计入累计登记收入`" class="mt-16"><el-table :data="project.unassigned_incomes" max-height="300" @row-contextmenu="projectIncomeMenu"><el-table-column prop="income_date" label="收款日期" width="130" /><el-table-column label="金额（元）" width="130"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="note" label="来源与说明" min-width="300" show-overflow-tooltip /></el-table></Panel>
 
-    <SchoolFollowup v-if="feedbackSchool && project.can_record_visits" :key="feedbackSchool.id"
-      :project="project" :school="feedbackSchool" direct @saved="emit('saved')" @closed="closeFeedback" />
+    <SchoolFollowup v-if="feedbackSchool" :key="feedbackSchool.id"
+      :project="project" :school="feedbackSchool" :tasks="marketTasks(feedbackSchool.id)" direct
+      @assign="assignFromFeedback" @open-task="task => emit('open-task', task)" @saved="emit('saved')" @closed="closeFeedback" />
 
     <el-dialog :model-value="!!selected" @update:model-value="v => { if (!v) selectedId = null }"
       :title="selected?.name || '学校资料'" class="ops-task-dialog" width="min(1050px, calc(100vw - 40px))"
@@ -173,13 +174,17 @@ const selected = computed(() => props.project.schools.find(s => s.id === selecte
 const feedbackSchoolId = ref(null)
 const feedbackSchool = computed(() => props.project.schools.find(s => s.id === feedbackSchoolId.value))
 function openSchool(school) {
-  if (props.mode === 'outreach' && props.project.can_record_visits) feedbackSchoolId.value = school.id
-  else selectedId.value = school.id
+  if (props.mode !== 'outreach') {
+    selectedId.value = school.id
+    return
+  }
+  const tasks = marketTasks(school.id).filter(task => task.status !== 'done')
+  if (tasks.length === 1 && can('tasks')) emit('open-task', tasks[0])
+  else feedbackSchoolId.value = school.id
 }
-function openGoal(goal) {
-  const school = props.project.schools.find(s => s.id === goal.school_id)
-  if (school) openSchool(school)
-  else emit('open-task', goal)
+function openGoal(goal) { emit('open-task', goal) }
+function assignFromFeedback() {
+  if (feedbackSchool.value) emit('assign-school', feedbackSchool.value)
 }
 function closeFeedback(showDetails) {
   if (showDetails) selectedId.value = feedbackSchoolId.value

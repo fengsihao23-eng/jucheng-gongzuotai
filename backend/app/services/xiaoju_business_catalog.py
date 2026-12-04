@@ -81,7 +81,7 @@ ROUTE_EXCLUSIONS = {
     "wecom_sync.detail", "wecom_sync.search", "wecom_sync.inspect", "wecom_sync.create",
     "wecom_sync.edit_mapping", "wecom_sync.settings", "wecom_sync.start", "wecom_sync.runs",
     "wecom_sync.run", "wecom_sync.finance_draft", "wecom_sync.start_analysis", "wecom_sync.analysis_status",
-    "wecom_sync.original",
+    "wecom_sync.original", "operations.sync_warehouse_wecom_report",
     # Shared financial snapshots use the explicitly scoped operations workspace.
     "arrears.arrears_overview", "arrears.arrears_options", "arrears.arrears_ledger", "arrears.arrears_ledger_source",
     "arrears.configure_arrears_ledger_source", "arrears.refresh_arrears_ledger", "arrears.arrears_tasks",

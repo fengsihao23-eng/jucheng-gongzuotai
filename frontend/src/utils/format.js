@@ -25,6 +25,12 @@ export function percent(v, digits = 1) {
   return (num(v) * 100).toFixed(digits) + '%'
 }
 
+const wholeYuan = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
+export const wholeYuanAmount = value => {
+  const yuan = Number(value)
+  return Number.isFinite(yuan) && yuan !== 0 ? wholeYuan.format(yuan) : '—'
+}
+
 export const thousands = (v) => num(v).toLocaleString('zh-CN')
 
 export const date = (v) => (v ? dayjs(v).format('YYYY-MM-DD') : '—')

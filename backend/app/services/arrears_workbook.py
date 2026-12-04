@@ -171,7 +171,8 @@ def refresh_snapshot(db: Session, key: str, *, actor_id: int | None = None,
     binding = wecom_authorization.global_binding(db)
     if not binding["reader_id"] or not binding["binding_id"]:
         raise bad_request("请先在经营业绩页绑定企业微信读取账号")
-    cfg = {**(wb.config or {}), "reader_id": binding["reader_id"], "binding_id": binding["binding_id"]}
+    cfg = {**(wb.config or {}), "reader_id": binding["reader_id"], "binding_id": binding["binding_id"],
+           "arrears_only": True}
     try:
         revision, sheets = source.fetch_workbook(cfg, wb.revision)
         changed = sheets is not None

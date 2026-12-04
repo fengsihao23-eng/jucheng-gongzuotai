@@ -191,6 +191,26 @@ def view(db, principal):
     workbook = _fixed_source(db)
     if workbook and not business.can_access_view(principal, workbook.config, "contracts"):
         raise forbidden()
+    return _view(db, principal, workbook)
+
+
+PROJECT_REPORT_NAMES = {"阳光饭堂": "阳光智慧饭堂", "学科运营": "学科项目"}
+
+
+def project_income(db, principal, project):
+    """The income endpoint already checks the project's income permission."""
+    result = _view(db, principal, _fixed_source(db))
+    report = result["report"]
+    if report is None:
+        return result
+    project_name = text(project.name)
+    name = norm(PROJECT_REPORT_NAMES.get(project_name, project_name))
+    matches = [row for row in report["projects"] if norm(row["name"]) == name]
+    result["report"] = {"year": report["year"], "months": report["months"], "summary": matches[0]} if len(matches) == 1 else None
+    return result
+
+
+def _view(db, principal, workbook):
     state = _state(db, workbook)
     checked_at = state.get("checked_at")
     synced_at = state.get("synced_at")

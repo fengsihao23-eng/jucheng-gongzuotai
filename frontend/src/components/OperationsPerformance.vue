@@ -64,7 +64,7 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import PerformanceSummaryCard from '@/components/PerformanceSummaryCard.vue'
 import { announceBusinessChange, AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
-import { datetime } from '@/utils/format'
+import { datetime, wholeYuanAmount as amount } from '@/utils/format'
 
 const endpoint = '/business-workbook/contracts/operations-performance'
 const data = ref(null), loading = ref(false), error = ref(''), syncing = ref(false)
@@ -74,11 +74,6 @@ const source = computed(() => data.value?.source)
 const latestMonth = computed(() => report.value?.months.at(-1))
 const coverage = computed(() => `${report.value.year} 年 1–${latestMonth.value} 月`)
 const displayMonths = computed(() => month.value ? [month.value] : report.value?.months || [])
-const wholeYuan = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
-const amount = value => {
-  const yuan = Number(value)
-  return Number.isFinite(yuan) && yuan !== 0 ? wholeYuan.format(yuan) : '—'
-}
 const rowClass = ({ rowIndex }) => rowIndex === 0 ? 'ops-performance-total' : ''
 let request = 0
 
