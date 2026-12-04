@@ -18,7 +18,7 @@ def reconcile(db, p):
         BizOpportunity.is_deleted.is_(False), owner_scope(BizOpportunity.owner_id, p)))}
     items, sources, linked = [], [], set()
     occurrences = Counter()
-    for workbook in db.scalars(select(ContractWorkbook).order_by(ContractWorkbook.id)):
+    for workbook in db.scalars(select(ContractWorkbook).where(source.contract_sources()).order_by(ContractWorkbook.id)):
         if not source.can_view(p, workbook.config):
             continue
         sources.append({"key": workbook.source_key, "title": workbook.config["title"], "revision": workbook.revision,

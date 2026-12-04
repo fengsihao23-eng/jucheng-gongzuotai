@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import re
-import time
 from datetime import timezone
 from typing import Any
 
@@ -15,9 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
+from app.core.data_sync import SYNC_MINUTES
 from app.core.response import bad_request, forbidden, not_found
 from app.core.timeutil import utcnow
 from app.models import ContractWorkbook
+from app.services import contract_workbook_sync as workbook_sync
 from app.services import contract_workbook_source as source
 from app.services import wecom_authorization
 from app.services.contract_workbook_source import cell_value, occupied
@@ -26,9 +27,8 @@ OPS: tuple[str, ...] = ("telecom", "mobile")
 _NUMERIC_RE = re.compile(
     r"^[+-]?\s*[¥￥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万|亿|%|元)?\s*$"
 )
-STALE_SECONDS = 300
+STALE_SECONDS = (SYNC_MINUTES + 10) * 60
 CHECK_THROTTLE_SECONDS = 30.0
-_LAST_CHECK: dict[str, float] = {}
 _CROSS_OP_MESSAGE = "当前账号无权查看欠款维护"
 
 
@@ -148,53 +148,50 @@ def sheet_view(db: Session, task, sheet_index: int, op: str, keyword: str = "") 
     }
 
 
-def check(db: Session, task) -> dict[str, Any]:
-    """「检查表格更新」：用全局绑定只读拉取源表；同 key 30 秒节流。
+def check(db: Session, task, *, actor_id: int | None = None) -> dict[str, Any]:
+    """Refresh an existing task's snapshot without publishing it to the contract ledger."""
+    return refresh_snapshot(db, task.source_key, actor_id=actor_id)
 
-    不调用 ``contract_workbook_sync.sync()``，避免 arrears 行被写入自己的授权信息。
-    返回值形状恒为 ``{changed, revision, summary, throttled}``。
-    """
-    key = task.source_key
-    moment = time.monotonic()
-    if moment - _LAST_CHECK.get(key, 0.0) < CHECK_THROTTLE_SECONDS:
-        wb = load_workbook(db, task)
-        return {
-            "changed": False,
-            "revision": wb.revision if wb is not None else None,
-            "summary": (wb.summary if wb is not None else None) or {},
-            "throttled": True,
-        }
-    _LAST_CHECK[key] = moment
-    g = wecom_authorization.global_binding(db)
-    wb = load_workbook(db, task)
+
+def refresh_snapshot(db: Session, key: str, *, actor_id: int | None = None,
+                     throttle_seconds: int = CHECK_THROTTLE_SECONDS) -> dict[str, Any]:
+    if not workbook_sync.is_arrears_source(key):
+        raise not_found("欠费催收来源")
+    workbook_sync.lock(db, key)
+    wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key))
     if wb is None:
         raise not_found("固定来源")
-    # 全局值只注入临时 cfg，不落库；官方错误文案由 _owned() 抛出后原样透传。
-    cfg = {**(wb.config or {}), "reader_id": g["reader_id"] or 0, "binding_id": g["binding_id"]}
     checked_at = utcnow()
+    last = wb.checked_at
+    if last is not None:
+        last = last if last.tzinfo else last.replace(tzinfo=timezone.utc)
+        if (checked_at - last).total_seconds() < throttle_seconds:
+            return {"changed": False, "revision": wb.revision, "summary": wb.summary or {}, "throttled": True}
+
+    binding = wecom_authorization.global_binding(db)
+    if not binding["reader_id"] or not binding["binding_id"]:
+        raise bad_request("请先在经营业绩页绑定企业微信读取账号")
+    cfg = {**(wb.config or {}), "reader_id": binding["reader_id"], "binding_id": binding["binding_id"]}
     try:
         revision, sheets = source.fetch_workbook(cfg, wb.revision)
-        if sheets is None:
-            wb.checked_at, wb.last_error = checked_at, None
-            log_op(db, g["reader_id"], "arrears.workbook.check", "contract_workbook", key,
-                   after={"changed": False, "revision": wb.revision})
-            db.commit()
-            return {"changed": False, "revision": wb.revision,
-                    "summary": wb.summary or {}, "throttled": False}
-        summary = {"sheets": len(sheets),
-                   "rows": sum(len(s.get("rows") or []) for s in sheets),
-                   "source_only": True}
-        wb.sheets, wb.revision, wb.summary = sheets, revision, summary
-        wb.synced_at, wb.checked_at, wb.last_error = utcnow(), checked_at, None
-        log_op(db, g["reader_id"], "arrears.workbook.check", "contract_workbook", key,
-               after={"changed": True, "revision": revision, "sheets": summary["sheets"]})
+        changed = sheets is not None
+        if changed:
+            wb.sheets, wb.revision = sheets, revision
+            wb.summary = {"sheets": len(sheets), "rows": sum(len(s.get("rows") or []) for s in sheets), "source_only": True}
+            wb.synced_at = checked_at
+        wb.checked_at, wb.last_error = checked_at, None
+        log_op(db, actor_id, "arrears.workbook.check", "contract_workbook", key,
+               after={"changed": changed, "revision": wb.revision})
         db.commit()
-        return {"changed": True, "revision": revision, "summary": summary, "throttled": False}
-    except Exception as exc:  # noqa: BLE001 - 保留旧 sheets，异常态沿用官方文案
+        return {"changed": changed, "revision": wb.revision, "summary": wb.summary or {}, "throttled": False}
+    except Exception as exc:
         db.rollback()
-        wb.checked_at = checked_at
-        wb.last_error = getattr(exc, "message", None) or str(exc) or None
-        db.commit()
+        workbook_sync.lock(db, key)
+        latest = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key))
+        if latest and (latest.checked_at is None or latest.checked_at <= checked_at):
+            latest.checked_at = checked_at
+            latest.last_error = getattr(exc, "message", None) or str(exc)
+            db.commit()
         raise
 
 
@@ -216,7 +213,8 @@ def status(db: Session, task) -> dict[str, Any]:
         if checked.tzinfo is None:
             checked = checked.replace(tzinfo=timezone.utc)
         age = (utcnow() - checked).total_seconds()
-    enabled = bool((wb.config or {}).get("enabled"))
+    config = wb.config or {}
+    enabled = bool(config.get("arrears_only") or config.get("enabled"))
     last_error = g["last_error"] or wb.last_error
     stale = bool(last_error or age is None or age > STALE_SECONDS or not enabled)
     return {

@@ -12,7 +12,7 @@ from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import bad_request, forbidden, ok
+from app.core.response import bad_request, forbidden, not_found, ok
 from app.core.timeutil import today
 from app.services import contract_service as cs
 from app.services import contract_workbook_sync as workbook
@@ -234,6 +234,8 @@ def workbooks(p: Principal = Menu, db: Session = Depends(get_db)):
 
 @router.put("/workbooks")
 def configure_workbook(body: WorkbookIn, p: Principal = Menu, db: Session = Depends(get_db)):
+    if workbook.is_arrears_source(body.key):
+        raise not_found("合同工作簿来源")
     if not p.is_admin:
         raise forbidden("仅管理员可配置企业微信固定来源")
     from sqlalchemy import select

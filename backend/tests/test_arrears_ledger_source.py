@@ -16,6 +16,8 @@ from app.models import ArrearsLedger, ArrearsLedgerSource
 from app.services import arrears_ledger as ledger_svc
 from app.services import arrears_ledger_source as source_svc
 
+from tests.test_arrears import arrears_context  # noqa: F401
+
 BASE = "/api/v1/arrears"
 
 
@@ -158,7 +160,7 @@ def test_discover_files_requires_directory_config():
 
 # ------------------------------------------------------------------ 目录配置 / 快照覆盖
 
-def test_configure_and_status_roundtrip(client, login, db):
+def test_configure_and_status_roundtrip(client, login, db, arrears_context):
     h = login("admin")
     body = data(client.put(f"{BASE}/ledger/source", json={
         "space_keywords": "欠款台账目录", "keywords": "一键报警项目情况",
@@ -171,7 +173,7 @@ def test_configure_and_status_roundtrip(client, login, db):
     assert isinstance(again["files"], list)
 
 
-def test_refresh_without_directory_is_explicit_skip(client, login, db):
+def test_refresh_without_directory_is_explicit_skip(client, login, db, arrears_context):
     """未配置目录时不报错也不假刷新，给出明确原因。"""
     db.execute(ArrearsLedgerSource.__table__.delete())
     db.commit()
@@ -229,14 +231,13 @@ def test_numeric_column_full_sort_before_paging(client, login):
     assert [Decimal(str(i["values"]["amount"])) for i in desc["items"]] == [Decimal("400"), Decimal("250"), Decimal("100")]
 
 
-def test_daily_job_registered_at_0830():
-    """每天 08:30 定时刷新，不复用 1 分钟版本检查链路。"""
+def test_both_arrears_sources_follow_two_hour_schedule():
     from app.jobs import load_all
     from app.jobs.registry import JOBS
     load_all()
-    jd = JOBS.get("arrears_ledger_daily_sync")
-    assert jd is not None, "必须注册欠费概况每日同步任务"
-    assert jd.cron == {"hour": 8, "minute": 30}
+    for name, minute in (("arrears_ledger_sync", 55), ("arrears_workbook_sync", 58)):
+        assert JOBS[name].automatic_sync
+        assert JOBS[name].cron == {"hour": "*/2", "minute": minute}
 
 
 # ------------------------------------------------------------ 全局企微授权统一

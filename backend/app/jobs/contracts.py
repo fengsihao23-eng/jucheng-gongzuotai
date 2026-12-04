@@ -48,10 +48,10 @@ def sync_sources(db, params):
 
 @data_sync_job(contract_workbook_sync.JOB, "企业微信合同工作簿同步", 0)
 def sync_workbooks(db, params):
-    enabled = [(key, cfg) for key, cfg in db.execute(select(ContractWorkbook.source_key, ContractWorkbook.config))
-               if cfg["enabled"]]
+    sources = select(ContractWorkbook.source_key, ContractWorkbook.config).where(contract_workbook_sync.contract_sources())
+    enabled = [key for key, config in db.execute(sources) if config.get("enabled")]
     lines, rows, errors = [], 0, 0
-    for key, _ in enabled:
+    for key in enabled:
         try:
             result = contract_workbook_sync.sync(db, key)
             if result["changed"]:

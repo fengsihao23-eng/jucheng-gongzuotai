@@ -1,6 +1,6 @@
 <template>
   <div class="jc-ar-actions">
-    <button v-for="action in actions" :key="action.key" type="button" class="jc-ar-btn"
+    <button v-for="action in visibleActions" :key="action.key" type="button" class="jc-ar-btn"
             :class="action.primary ? '' : 'ghost'" :disabled="busy === action.key"
             @click="run(action.key)">
       {{ action.label }}
@@ -48,6 +48,10 @@ const actions = computed(() => {
   ]
   return []
 })
+
+const sourceActions = ['new', 'source', 'refreshLedger']
+const visibleActions = computed(() => actions.value.filter(action =>
+  ctx.state.source.canManage || !sourceActions.includes(action.key)))
 
 async function run(key) {
   if (key === 'new') { emit('new-task'); return }

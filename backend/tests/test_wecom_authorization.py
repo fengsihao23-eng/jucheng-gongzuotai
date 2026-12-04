@@ -2,7 +2,8 @@
 
 断言均为相对增量 / 针对本测试新建数据，不依赖执行顺序。
 """
-from sqlalchemy import select
+import pytest
+from sqlalchemy import delete, select
 
 from app.models import ContractWorkbook, SysDict
 from app.services import business_workbook, dict_service
@@ -10,6 +11,19 @@ from app.services import wecom_authorization as svc
 
 READER_ID = 880001
 BINDING_ID = "a" * 32
+
+
+@pytest.fixture(autouse=True)
+def restore_primary(db):
+    previous = dict_service.get(db, business_workbook.CONFIG, "primary")
+    yield
+    db.rollback()
+    db.execute(delete(ContractWorkbook).where(ContractWorkbook.source_key.like("qa-global-binding-%")))
+    if previous is not None:
+        dict_service.put(db, business_workbook.CONFIG, "primary", previous)
+    else:
+        db.execute(delete(SysDict).where(SysDict.dict_type == business_workbook.CONFIG, SysDict.dict_key == "primary"))
+    db.commit()
 
 
 def _install_global(db, source_key, *, required=False, sheets=None):

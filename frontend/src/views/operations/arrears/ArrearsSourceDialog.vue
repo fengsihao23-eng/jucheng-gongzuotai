@@ -5,7 +5,7 @@
              @update:model-value="value => emit('update:modelValue', value)">
     <p class="jc-ar-form-note">
       欠费概况与欠费明细读取企业微盘<b>目录</b>下每期上传的 Excel 的「全量」sheet；与催收任务绑定的 Excel<b>完全独立</b>。
-      目录里新增文件后，每天 08:30 自动取最新一期，也可在此手动刷新或查看历史期次。系统侧只读，不写回企微。
+      目录里新增文件后，每 2 小时检查最新一期，也可在此手动刷新或查看历史期次。系统侧只读，不写回企微。
     </p>
 
     <el-form label-position="top" @submit.prevent="save">

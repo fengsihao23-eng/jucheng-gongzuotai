@@ -7,9 +7,9 @@ from decimal import Decimal
 
 import pytest
 from conftest import data
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
-from app.models import ArrearsLedger, ArrearsTask, ContractWorkbook, LogOperation
+from app.models import ArrearsLedger, ArrearsTask, ContractWorkbook, LogOperation, OpsMember, OpsProject, SysDict, SysUser
 from app.services import arrears_workbook as workbook_svc
 from app.services import arrears_tasks as tasks_svc
 
@@ -47,24 +47,49 @@ def _demo_sheets():
     ]
 
 
+@pytest.fixture(scope="module")
+def arrears_context(client):
+    from app.core.db import SessionLocal
+    from app.services import business_workbook, dict_service
+
+    with SessionLocal.begin() as db:
+        admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+        project = db.scalar(select(OpsProject).where(OpsProject.name == "一键报警", OpsProject.status == "active"))
+        created_project = None
+        if not project:
+            project = OpsProject(name="一键报警", category="一键报警", owner_id=admin.id)
+            db.add(project)
+            db.flush()
+            created_project = project.id
+        previous = dict_service.get(db, business_workbook.CONFIG, "primary")
+        key = "qa-arrears-primary"
+        db.add(ContractWorkbook(source_key=key, sheets=[], summary={},
+                                config={"reader_id": admin.id, "binding_id": "f" * 32, "enabled": False}))
+        dict_service.put(db, business_workbook.CONFIG, "primary", {"source_key": key})
+    yield
+    with SessionLocal.begin() as db:
+        db.execute(delete(ContractWorkbook).where(ContractWorkbook.source_key == key))
+        if previous is not None:
+            dict_service.put(db, business_workbook.CONFIG, "primary", previous)
+        else:
+            db.execute(delete(SysDict).where(SysDict.dict_type == business_workbook.CONFIG, SysDict.dict_key == "primary"))
+        if created_project:
+            db.execute(delete(OpsMember).where(OpsMember.project_id == created_project))
+            db.execute(delete(OpsProject).where(OpsProject.id == created_project))
+
+
 @pytest.fixture(scope="module", autouse=True)
-def arrears_seed(client):
-    """显式调用领域种子（scripts/seed.py 的 DOMAINS 是禁改硬编码列表）。"""
+def arrears_seed(arrears_context):
     from app.core.db import SessionLocal
     from scripts.seed_arrears import seed
 
-    session = SessionLocal()
-    try:
-        seed(session, None)
-        wb = session.scalar(select(ContractWorkbook).where(
+    with SessionLocal() as db:
+        seed(db, None)
+        workbook = db.scalar(select(ContractWorkbook).where(
             ContractWorkbook.source_key == tasks_svc.source_key_for(DEMO_URL)))
-        if wb is not None:
-            wb.sheets = _demo_sheets()
-            wb.revision = "demo-revision-1"
-            session.commit()
-    finally:
-        session.close()
-    yield
+        workbook.sheets = _demo_sheets()
+        workbook.revision = "demo-revision-1"
+        db.commit()
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +107,10 @@ def _task_id(client, h, op="telecom"):
     body = data(client.get(f"{BASE}/tasks", params={"op": op}, headers=h))
     assert body["items"], "种子应至少有一个催收任务"
     return body["items"][0]["id"]
+
+
+def _task_workbook(db, task_id):
+    return workbook_svc.load_workbook(db, db.get(ArrearsTask, task_id))
 
 
 def _reload_task(db, task_id):
@@ -423,13 +452,15 @@ def test_all_get_endpoints_are_read_only(client, login, db, password):
     assert (wb.revision, str(wb.sheets), wb.checked_at, wb.synced_at, wb.last_error) == snapshot
 
 
-def test_check_uses_readonly_fetch_and_status_shape(client, login, monkeypatch):
+def test_check_uses_readonly_fetch_and_status_shape(client, login, db, monkeypatch):
     """check() 只读拉取源表，不再触发经营业绩 sync；30s 节流与返回形状不变。"""
     import app.services.contract_workbook_source as cw_source
 
     h = _headers(login)
     tid = _task_id(client, h)
-    workbook_svc._LAST_CHECK.clear()
+    wb = _task_workbook(db, tid)
+    wb.checked_at = None
+    db.commit()
     calls = []
 
     def fake_fetch(config, previous):
@@ -476,7 +507,7 @@ def test_single_global_authorization_feeds_check_and_refresh(client, login, db, 
     from app.models import SysUser
 
     # log_op 有 sys_user 外键，用库里真实账号作为全局 reader_id。
-    real_uid = int(db.scalar(select(SysUser.id).order_by(SysUser.id).limit(1)))
+    real_uid = int(db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "admin")))
     g = {"configured": True, "source_key": "qa-global", "reader_id": real_uid,
          "binding_id": "d" * 32, "connection_available": True,
          "authorization_required": False, "authorization_label": None,
@@ -500,7 +531,9 @@ def test_single_global_authorization_feeds_check_and_refresh(client, login, db, 
 
     h = _headers(login)
     tid = _task_id(client, h)
-    workbook_svc._LAST_CHECK.clear()
+    wb = _task_workbook(db, tid)
+    wb.checked_at = None
+    db.commit()
     result = data(client.post(f"{BASE}/workbook/check", json={"task_id": tid}, headers=h))
     assert result["changed"] is True and result["revision"] == "v-global"
     assert captured["reader_id"] == g["reader_id"]
@@ -559,3 +592,52 @@ def test_task_crud_does_not_write_arrears_primary(client, login, db):
     data(client.request("DELETE", f"{BASE}/tasks/{task_id}",
                         json=deletion_body(), headers=h))
     assert count_primary() == before == 0
+
+
+
+def test_restricted_project_member_cannot_view_or_refresh_arrears(client, login, db):
+    from app.core.config import settings
+    from app.core.security import hash_password
+    from app.models import OpsMember, SysUserPermission
+
+    project = db.scalar(select(OpsProject).where(OpsProject.name == "一键报警", OpsProject.status == "active"))
+    user = SysUser(wecom_userid="qa_arrears_read_only", name="欠费权限验收",
+                   password_hash=hash_password(settings.demo_password), workbench_enabled=True)
+    db.add(user)
+    db.flush()
+    db.add(OpsMember(project_id=project.id, user_id=user.id, role="viewer"))
+    grant = SysUserPermission(user_id=user.id, menus=["operations"], buttons=[], data_scope="self",
+                              sections={"operations": ["tasks"]})
+    db.add(grant)
+    db.commit()
+    headers = login(user.wecom_userid)
+    assert client.get(f"{BASE}/overview", headers=headers).status_code == 403
+
+    grant.sections = {"operations": ["tasks", "arrears"]}
+    db.commit()
+    assert client.get(f"{BASE}/overview", headers=headers).status_code == 200
+    assert data(client.get(f"{BASE}/ledger/source", headers=headers))["can_manage"] is False
+    assert client.post(f"{BASE}/ledger/refresh", json={}, headers=headers).status_code == 403
+    assert client.post(f"{BASE}/tasks", params={"op": "telecom"}, headers=headers,
+                       json={"title": "临时任务", "source_url": "wedrive:dummy"}).status_code == 403
+
+
+
+def test_contract_sync_skips_existing_arrears_sources(db, monkeypatch):
+    from app.jobs.contracts import sync_workbooks
+    from app.services import contract_workbook_sync
+
+    workbook = db.scalar(select(ContractWorkbook).where(
+        ContractWorkbook.source_key == tasks_svc.source_key_for(DEMO_URL)))
+    original = workbook.config.copy()
+    workbook.config = {**original, "enabled": True}
+    db.commit()
+    calls = []
+    monkeypatch.setattr(contract_workbook_sync, "sync",
+                        lambda db, key: calls.append(key) or {"changed": False})
+    try:
+        assert sync_workbooks(db, {})["status"] == "success"
+        assert workbook.source_key not in calls
+    finally:
+        workbook.config = original
+        db.commit()

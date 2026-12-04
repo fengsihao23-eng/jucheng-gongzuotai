@@ -3,8 +3,7 @@
 设计要点（Q2 方案）：
 - 地址规范化正则在本模块内复制一份，**不修改** ``contract_workbook_sync.configure()``。
 - ``source_key`` 由规范化地址稳定派生，多个任务绑定同一文件会复用同一 ``ContractWorkbook`` 行。
-- ``ensure_source()`` 只登记元数据：不调 ``configure()``、不调企微 CLI、不写 ``log_op``；
-  ``presentation_only=True`` 保证现有 1 分钟定时任务只做版本检查并整份覆盖 ``sheets``，零业务写入。
+- ``ensure_source()`` 只登记来源元数据，催收快照由欠费模块同步。
 """
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ from app.core.audit import log_op, snapshot
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.response import bad_request, not_found
 from app.models import ArrearsTask, ContractWorkbook
-from app.services import wecom_authorization
+from app.services import contract_workbook_sync
 
 OPS: tuple[str, ...] = ("telecom", "mobile")
 TASK_FIELDS: list[str] = ["id", "title", "subtitle", "operator", "source_url", "source_key", "sort_order"]
@@ -56,23 +55,22 @@ def normalize_source_url(url: str) -> tuple[str, str, str]:
 def source_key_for(url: str) -> str:
     """由规范化地址派生稳定 key（长度 23，落在 ``String(48)`` 内）。"""
     normalized, _, _ = normalize_source_url(url)
-    return "ar-" + sha256(normalized.encode("utf-8")).hexdigest()[:20]
+    return contract_workbook_sync.ARREARS_SOURCE_PREFIX + sha256(normalized.encode("utf-8")).hexdigest()[:20]
 
 
 def ensure_source(db: Session, url: str, title: str = "欠款催收共享表") -> ContractWorkbook:
-    """登记/复用固定来源元数据行，随后提交。绝不调用 configure() 或企微 CLI。"""
+    """在任务保存事务中登记或复用催收来源。"""
     normalized, fmt, ident = normalize_source_url(url)
     key = source_key_for(url)
+    contract_workbook_sync.lock(db, key)
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key))
     if wb is None:
-        g = wecom_authorization.global_binding(db)
-        # g 只作只读探测：全局 reader_id / binding_id 由 check() 在拉取时注入临时 cfg，
-        # 不写入 config，避免物理第二份授权信息。
         config: dict[str, Any] = {
             "title": (title or "欠款催收共享表").strip()[:160],
             "format": fmt,
             "url": normalized,
-            "enabled": True,
+            "enabled": False,
+            "arrears_only": True,
             "auto_apply": False,
             "auto_receipts": False,
             "presentation_only": True,
@@ -85,7 +83,7 @@ def ensure_source(db: Session, url: str, title: str = "欠款催收共享表") -
         config["docid" if fmt == "workbook" else "file_id"] = ident
         wb = ContractWorkbook(source_key=key, config=config, sheets=[], summary={})
         db.add(wb)
-    db.commit()
+    db.flush()
     return wb
 
 

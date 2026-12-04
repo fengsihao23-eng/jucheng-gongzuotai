@@ -10,7 +10,7 @@
 - 目录每期新增一个 Excel，按文件名期次（YYMMDD）/ 更新时间取最新一期；
 - 整份覆盖 ``arrears_ledger`` 只读快照，系统侧不写回企微源文件。
 
-刷新时机：每天 08:30 定时任务 + 手动刷新；不复用 1 分钟版本检查链路。
+刷新时机：工作台两小时定时检查和手动刷新。
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app.core.response import bad_request, not_found
 from app.core.timeutil import now
 from app.models import ArrearsLedger, ArrearsLedgerSource
-from app.services import wecom_authorization
+from app.services import contract_workbook_sync, wecom_authorization
 from app.services import wecom_cli_service as cli
 from app.services import wecom_import_formats as formats
 from app.services.xlsx_compat import repair_empty_fills
@@ -305,6 +305,7 @@ def _ensure_source(db: Session) -> ArrearsLedgerSource:
 
 def configure(db: Session, config: dict[str, Any]) -> ArrearsLedgerSource:
     """人工配置目录（不改企微源文件）；仅保存目录/关键词/启用状态。"""
+    contract_workbook_sync.lock(db, SOURCE_KEY)
     source = _ensure_source(db)
     current = dict(source.config or {})
     for key in ("space_keywords", "keywords", "enabled", "sheet_name"):
@@ -348,13 +349,15 @@ def refresh(db: Session, *, force: bool = False, file_id: str | None = None) -> 
 
     ``force=True`` 为手动刷新；``file_id`` 可指定查看某一历史期次。
     """
-    source = _ensure_source(db)
-    cfg = dict(source.config or {})
+    contract_workbook_sync.lock(db, SOURCE_KEY)
+    source = _load_source(db)
+    cfg = dict(source.config or {}) if source else {}
     if not cfg.get("enabled", True) and not force:
         return {"changed": False, "skipped": True, "reason": "来源已停用"}
     if not (cfg.get("space_keywords") or cfg.get("keywords")):
         return {"changed": False, "skipped": True, "reason": "尚未配置微盘目录"}
 
+    checked_at = str(now())
     g = wecom_authorization.global_binding(db)
     reader_id = g["reader_id"] or 0
     request_id = uuid.uuid4().hex
@@ -369,7 +372,7 @@ def refresh(db: Session, *, force: bool = False, file_id: str | None = None) -> 
             raise not_found("指定的期次文件不存在")
         revision = f"{target['file_id']}:{target['update_time']}"
         if not force and source.revision == revision and source.synced_at:
-            source.checked_at = str(now())
+            source.checked_at = checked_at
             source.files = files
             source.last_error = None
             db.commit()
@@ -388,16 +391,20 @@ def refresh(db: Session, *, force: bool = False, file_id: str | None = None) -> 
         source.active_file_name = target["file_name"]
         source.summary = {**summary, "file_name": target["file_name"],
                           "period": target["period"], "digest": digest}
-        source.checked_at = str(now())
+        source.checked_at = checked_at
         source.synced_at = str(now())
         source.last_error = None
         db.commit()
         return {"changed": True, "skipped": False, "revision": revision,
                 "period": target["period"], "file_name": target["file_name"], **summary}
     except Exception as exc:  # noqa: BLE001 - 保留上次快照，异常态可见
-        source.checked_at = str(now())
-        source.last_error = getattr(exc, "message", None) or str(exc) or "刷新失败"
-        db.commit()
+        db.rollback()
+        contract_workbook_sync.lock(db, SOURCE_KEY)
+        latest = _load_source(db)
+        if latest and latest.config == cfg and (not latest.checked_at or latest.checked_at <= checked_at):
+            latest.checked_at = checked_at
+            latest.last_error = getattr(exc, "message", None) or str(exc) or "刷新失败"
+            db.commit()
         raise
 
 

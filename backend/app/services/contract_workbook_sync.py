@@ -65,8 +65,19 @@ def profile_for(name):
                  or (not prefix.isdigit() and title == layout.norm(prefix))), None)
 
 
+ARREARS_SOURCE_PREFIX = "ar-"
+
+
+def is_arrears_source(key):
+    return key.startswith(ARREARS_SOURCE_PREFIX)
+
+
+def contract_sources():
+    return ContractWorkbook.source_key.not_like(f"{ARREARS_SOURCE_PREFIX}%")
+
+
 def can_view(p, config):
-    if p is None:
+    if p is None or config.get("reader_id") is None or config.get("arrears_only"):
         return False
     return (p.id == config["reader_id"] or p.id in config.get("view_user_ids", [])
             or p.user.department_id in config.get("view_department_ids", []))
@@ -86,7 +97,7 @@ def reader(db, config):
 
 def configure(db, key, *, title, url, reader_id, view_department_ids=(), view_user_ids=(),
               profiles=None, enabled=True, auto_apply=False, auto_receipts=False, actor_id=None):
-    if not SLUG.fullmatch(key) or not title.strip() or len(title) > 160:
+    if is_arrears_source(key) or not SLUG.fullmatch(key) or not title.strip() or len(title) > 160:
         raise bad_request("请填写有效的来源名称和标识")
     doc = re.fullmatch(r"https://doc\.weixin\.qq\.com/sheet/([A-Za-z0-9_-]{5,200})(?:\?[^\s#]*)?(?:#[^\s]*)?", url)
     file = re.fullmatch(r"wedrive:([A-Za-z0-9_-]{1,200})", url)
@@ -443,6 +454,8 @@ def lock(db, key):
 
 
 def sync(db, key, *, force=False, preview=False, allow_create=True, expected_revision=None):
+    if is_arrears_source(key):
+        raise not_found("合同工作簿来源")
     lock(db, key)
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key).options(defer(ContractWorkbook.sheets)))
     if not wb:
@@ -558,12 +571,12 @@ def review_link(db, p, key, *, sheet_id, row_number, number, revision, ip=None):
 
 def visible_sources(db, p):
     workbooks = db.scalars(select(ContractWorkbook).options(defer(ContractWorkbook.sheets))
-                          .order_by(ContractWorkbook.source_key))
+                          .where(contract_sources()).order_by(ContractWorkbook.source_key))
     return [describe(wb, p) for wb in workbooks if can_view(p, wb.config)]
 
 
 def has_source(db, p):
-    return any(can_view(p, config) for config in db.scalars(select(ContractWorkbook.config)))
+    return any(can_view(p, config) for config in db.scalars(select(ContractWorkbook.config).where(contract_sources())))
 
 
 def describe(wb, p):
@@ -582,6 +595,8 @@ def describe(wb, p):
 
 
 def for_view(db, p, key):
+    if is_arrears_source(key):
+        raise not_found("合同工作簿来源")
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key)
                    .options(defer(ContractWorkbook.sheets)))
     if not wb or not can_view(p, wb.config):

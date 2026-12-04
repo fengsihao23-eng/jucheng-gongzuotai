@@ -6,7 +6,7 @@
         <span>{{ state.ui.lastError }}</span>
         <span v-if="statusHint" class="jc-ar-muted">最近检查错误：{{ statusHint }}</span>
         <el-button size="small" @click="refreshCurrentPage(false)">重试</el-button>
-        <el-button v-if="state.taskId && state.page !== 'F'" size="small" @click="runCheck">检查表格更新</el-button>
+        <el-button v-if="state.source.canManage && state.taskId && state.page !== 'F'" size="small" @click="runCheck">检查表格更新</el-button>
       </div>
       <ArrearsOverview v-if="state.page === 'A'" @navigate="onNavigate" />
       <ArrearsLedgerPage v-else-if="state.page === 'B' || state.page === 'C' || state.page === 'D'"
@@ -24,7 +24,7 @@ import { computed, provide, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuth } from '@/store/auth'
-import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import {
   arrearsApi, state, ledgerParams, resetDraftPair, prefixOf, arrearsAmountColumn,
 } from './arrears/useArrears'
@@ -57,6 +57,7 @@ async function loadSource(silent = true) {
   try {
     const payload = await arrearsApi.ledgerSource()
     section.configured = !!payload.configured
+    section.canManage = !!payload.can_manage
     section.directory = payload.directory || ''
     section.keywords = payload.keywords || ''
     section.sheetName = payload.sheet_name || '全量'
@@ -69,7 +70,7 @@ async function loadSource(silent = true) {
     section.lastError = payload.last_error || ''
     section.summary = payload.summary || {}
   } catch {
-    // 目录状态读取失败不阻断明细展示，保留上次的异常提示
+    section.canManage = false
   } finally {
     section.loading = false
   }
@@ -247,7 +248,7 @@ async function refreshCurrentPage(silent = false) {
 }
 
 async function runCheck(taskId = state.taskId) {
-  if (!taskId) return
+  if (!taskId || !state.source.canManage) return
   try {
     await arrearsApi.check(taskId)
     state.ui.lastError = ''
@@ -312,11 +313,11 @@ watch(() => route.query, query => {
   stack.length = 0
   prepareForPage(page)
   initialized = true
+  if (page !== "A") loadSource(true)
   refreshCurrentPage(false)
 }, { immediate: true, deep: true })
 
 watch(() => props.active, active => { if (active && initialized) refreshCurrentPage(true) })
 
-// 30s 只读刷新：与用户主动「查询」是两套独立机制，只调 reload，不调 submit、不碰 draft。
-useBusinessRefresh(() => refreshCurrentPage(true), { interval: 30000, enabled: () => props.active })
+useBusinessRefresh(() => refreshCurrentPage(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active })
 </script>

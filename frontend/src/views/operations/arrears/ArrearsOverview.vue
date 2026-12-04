@@ -13,14 +13,14 @@
     <div class="jc-ar-info-bar">
       <div class="jc-ar-info-left"><span class="jc-ar-info-dot"></span>欠费台账 · <b>只读快照</b></div>
       <div>
-        当前期次 {{ activePeriod || '—' }} · 目录内 {{ state.source.files.length }} 期 · 每天 08:30 自动刷新 · 最近刷新 {{ syncedAt }}
-        <button type="button" class="jc-ar-link" @click="state.source.open = true">目录与期次管理</button>
+        当前期次 {{ activePeriod || '—' }} · 目录内 {{ state.source.files.length }} 期 · 每 2 小时自动检查 · 最近刷新 {{ syncedAt }}
+        <button v-if="state.source.canManage" type="button" class="jc-ar-link" @click="state.source.open = true">目录与期次管理</button>
       </div>
     </div>
 
     <div v-if="state.source.lastError" class="jc-ar-error-bar">
       <span>{{ state.source.lastError }}</span>
-      <el-button size="small" :loading="state.source.busy" @click="ctx.refreshLedger()">重新刷新</el-button>
+      <el-button v-if="state.source.canManage" size="small" :loading="state.source.busy" @click="ctx.refreshLedger()">重新刷新</el-button>
     </div>
 
     <h2 class="jc-ar-section-title">欠费概况</h2>

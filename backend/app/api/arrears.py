@@ -1,26 +1,52 @@
-"""欠款维护标签页 A–G 的 12 个接口。
-
-- 全部 ``Depends(require_menu("operations"))``、全部 ``Cache-Control: no-store``。
-- 成功 ``ok(data, headers=HEADERS)``；失败 ``raise not_found / bad_request / forbidden``。
-- 所有 GET 只读；``check`` 用全局绑定只读拉取源表快照。
-"""
+"""一键报警欠款维护。按运营项目和欠费子项授权访问共享台账。"""
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import forbidden, ok
+from app.core.response import forbidden, not_found, ok
+from app.models import OpsProject
 from app.services import arrears_ledger as ledger_svc
 from app.services import arrears_ledger_source as source_svc
 from app.services import arrears_tasks as tasks_svc
 from app.services import arrears_workbook as workbook_svc
+from app.services import operations_scope, operations_service, wecom_authorization
 
-router = APIRouter(prefix="/arrears", tags=["欠款维护"])
 HEADERS = {"Cache-Control": "no-store"}
 Menu = Depends(require_menu("operations"))
+
+
+def _alarm_project(p: Principal = Menu, db: Session = Depends(get_db)) -> OpsProject:
+    ids = list(db.scalars(select(OpsProject.id).where(
+        func.trim(OpsProject.name) == "一键报警", OpsProject.status != "deleted",
+    ).limit(2)))
+    if len(ids) != 1:
+        raise not_found("唯一的有效一键报警项目")
+    project = operations_service.get_project(db, p, ids[0])
+    operations_scope.require(db, p, project, "arrears")
+    return project
+
+
+def _can_manage(db, p, project) -> bool:
+    if project.status != "active" or operations_service.role(db, p, project) != "manager":
+        return False
+    binding = wecom_authorization.global_binding(db)
+    return bool(binding["configured"] and binding["binding_id"] and p.id == binding["reader_id"])
+
+
+def _source_manager(project: OpsProject = Depends(_alarm_project), p: Principal = Menu,
+                    db: Session = Depends(get_db)) -> Principal:
+    if not _can_manage(db, p, project):
+        raise forbidden("仅绑定企业微信读取账号的项目管理员可维护欠费来源和催收任务")
+    return p
+
+
+router = APIRouter(prefix="/arrears", tags=["欠款维护"], dependencies=[Depends(_alarm_project)])
+SourceManager = Depends(_source_manager)
 
 
 class TaskCreateIn(BaseModel):
@@ -100,17 +126,16 @@ def arrears_ledger(op: str = "all", keyword: str = "", status: str = "", region:
 # ------------------------------------------------- A/B/C/D 数据源目录（独立于催收任务 Excel）
 
 @router.get("/ledger/source")
-def arrears_ledger_source(p: Principal = Menu, db: Session = Depends(get_db)):
-    """目录配置 + 已发现期次清单 + 当前生效期次 + 刷新状态。"""
-    return ok(source_svc.status(db), headers=HEADERS)
+def arrears_ledger_source(project: OpsProject = Depends(_alarm_project), p: Principal = Menu,
+                          db: Session = Depends(get_db)):
+    """返回目录状态和当前账号可用的维护操作。"""
+    return ok({**source_svc.status(db), "can_manage": _can_manage(db, p, project)}, headers=HEADERS)
 
 
 @router.put("/ledger/source")
-def configure_arrears_ledger_source(body: LedgerDirectoryIn, request: Request, p: Principal = Menu,
+def configure_arrears_ledger_source(body: LedgerDirectoryIn, request: Request, p: Principal = SourceManager,
                                     db: Session = Depends(get_db)):
     """人工配置微盘目录；仅保存配置，不触发读取，写审计。"""
-    if not p.can("operations:configure") and not p.can("*"):
-        raise forbidden("当前账号无权配置欠费概况数据来源")
     before = source_svc.status(db)
     source_svc.configure(db, body.model_dump())
     log_op(db, p.id, "arrears.ledger_source.configure", "arrears_ledger_source", 1,
@@ -121,7 +146,7 @@ def configure_arrears_ledger_source(body: LedgerDirectoryIn, request: Request, p
 
 
 @router.post("/ledger/refresh")
-def refresh_arrears_ledger(body: LedgerRefreshIn, p: Principal = Menu,
+def refresh_arrears_ledger(body: LedgerRefreshIn, p: Principal = SourceManager,
                            db: Session = Depends(get_db)):
     """手动刷新：整份覆盖只读快照；可指定 file_id 查看目录内某一历史期次。"""
     result = source_svc.refresh(db, force=True, file_id=body.file_id or None)
@@ -137,7 +162,7 @@ def arrears_tasks(op: str = "telecom", p: Principal = Menu, db: Session = Depend
 
 
 @router.post("/tasks")
-def create_arrears_task(body: TaskCreateIn, request: Request, op: str = "", p: Principal = Menu,
+def create_arrears_task(body: TaskCreateIn, request: Request, op: str = "", p: Principal = SourceManager,
                         db: Session = Depends(get_db)):
     """运营商标记由当前业务 ``op`` 固定产生，不由用户选择，也不采信请求体里的 operator。"""
     payload = tasks_svc.apply_business_op(body.model_dump(), op)
@@ -146,7 +171,7 @@ def create_arrears_task(body: TaskCreateIn, request: Request, op: str = "", p: P
 
 
 @router.post("/tasks/{task_id}/verify-edit")
-def verify_arrears_edit(task_id: int, body: DeletionIn, p: Principal = Menu,
+def verify_arrears_edit(task_id: int, body: DeletionIn, p: Principal = SourceManager,
                         db: Session = Depends(get_db)):
     """仅 ``{"password":"..."}``；首行验证，不改数据库、不写审计。"""
     verify_deletion(db, body)
@@ -156,7 +181,7 @@ def verify_arrears_edit(task_id: int, body: DeletionIn, p: Principal = Menu,
 
 @router.put("/tasks/{task_id}")
 def update_arrears_task(task_id: int, body: TaskUpdateIn, request: Request, op: str = "",
-                        p: Principal = Menu, db: Session = Depends(get_db)):
+                        p: Principal = SourceManager, db: Session = Depends(get_db)):
     """编辑同样不允许切换运营商：由业务 ``op`` 固定，忽略请求体里的 operator。"""
     payload = tasks_svc.apply_business_op(body.model_dump(), op)
     task = tasks_svc.update_task(db, p, task_id, payload, client_ip(request))
@@ -164,7 +189,7 @@ def update_arrears_task(task_id: int, body: TaskUpdateIn, request: Request, op: 
 
 
 @router.delete("/tasks/{task_id}")
-def delete_arrears_task(task_id: int, body: DeletionIn, request: Request, p: Principal = Menu,
+def delete_arrears_task(task_id: int, body: DeletionIn, request: Request, p: Principal = SourceManager,
                         db: Session = Depends(get_db)):
     """仅 ``{"password":"..."}``；首行验证，软删且不级联删除 ContractWorkbook。"""
     verify_deletion(db, body)
@@ -191,11 +216,11 @@ def arrears_workbook_sheet(task_id: int, sheet_index: int, op: str, keyword: str
 
 
 @router.post("/workbook/check")
-def arrears_workbook_check(body: WorkbookCheckIn, p: Principal = Menu,
+def arrears_workbook_check(body: WorkbookCheckIn, p: Principal = SourceManager,
                            db: Session = Depends(get_db)):
     """立即检查表格更新：用全局绑定只读拉取源表；同 key 30 秒节流。"""
     task = tasks_svc.load_task(db, body.task_id)
-    return ok(workbook_svc.check(db, task), headers=HEADERS)
+    return ok(workbook_svc.check(db, task, actor_id=p.id), headers=HEADERS)
 
 
 @router.get("/workbook/status")

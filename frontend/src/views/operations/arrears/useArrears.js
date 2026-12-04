@@ -46,7 +46,7 @@ export const state = reactive({
     sortKey: 'amount', sortDir: 'desc', numericColumns: [], columns: [], amountTotal: '0',
     loading: false, error: '',
   },
-  source: { configured: false, directory: '', keywords: '', sheetName: '全量', enabled: false,
+  source: { configured: false, canManage: false, directory: '', keywords: '', sheetName: '全量', enabled: false,
             files: [], activePeriod: '', activeFileName: '', checkedAt: '', syncedAt: '',
             lastError: '', summary: {}, loading: false, busy: false, open: false },
   tasks: { items: [], loading: false, error: '' },

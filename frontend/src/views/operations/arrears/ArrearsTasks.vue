@@ -4,7 +4,7 @@
       <div>
         <div class="jc-ar-crumb">运营项目 › 项目总览 › 一键报警 › 欠款维护 › {{ title }}</div>
         <h1 class="jc-ar-title">{{ title }}</h1>
-        <p class="jc-ar-subtitle">共用一套任务集按运营商标记过滤；右键卡片弹出编辑 / 删除菜单，操作需通过删除密码验证</p>
+        <p v-if="state.source.canManage" class="jc-ar-subtitle">右键卡片可编辑或删除任务，操作需验证删除密码</p>
       </div>
     </div>
 
@@ -27,8 +27,7 @@
       <el-empty v-else-if="!state.tasks.loading" description="暂无符合条件的记录" :image-size="80" />
     </div>
 
-    <!-- 右键菜单：所有可进入本页的用户都能弹出；真正的安全边界是服务端删除密码校验 -->
-    <div v-if="menu.open" class="ctx-mask" @click="menu.open = false" @contextmenu.prevent="menu.open = false">
+    <div v-if="state.source.canManage && menu.open" class="ctx-mask" @click="menu.open = false" @contextmenu.prevent="menu.open = false">
       <div class="ctx-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
            @click.stop @contextmenu.prevent.stop>
         <div class="ctx-title">{{ menu.task?.title }}</div>

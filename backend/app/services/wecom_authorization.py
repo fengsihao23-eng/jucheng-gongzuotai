@@ -18,12 +18,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.data_sync import SYNC_MINUTES
 from app.core.timeutil import utcnow
 from app.models import ContractWorkbook
 from app.services import business_workbook, dict_service
 from app.services import wecom_cli_service as cli
 
-STALE_SECONDS = 300.0
+STALE_SECONDS = (SYNC_MINUTES + 10) * 60
 
 _EMPTY: dict[str, Any] = {
     "configured": False,
