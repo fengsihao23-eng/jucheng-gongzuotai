@@ -6,6 +6,7 @@ import io
 import json
 import re
 import shutil
+import time
 import uuid
 from zipfile import ZipFile
 
@@ -65,7 +66,7 @@ def _version(fetch, docid):
     return str(version)
 
 
-def read_online(fetch, docid, previous=None, *, allow_empty_merge_response=False):
+def read_online(fetch, docid, previous=None, *, include_merges=True):
     """Return (revision, sheets or None). Never publish a mix of revisions."""
     version = _version(fetch, docid)
     if version == previous:
@@ -87,12 +88,8 @@ def read_online(fetch, docid, previous=None, *, allow_empty_merge_response=False
         if total_cells > MAX_CELLS:
             raise bad_request("整份表格超出单次同步上限，保留上次完整版本")
         args = {"docid": docid, "sheet": sid}
-        merge_info = _complete(fetch("sheet.merge.get", {**args, "range": area}))
-        merges = merge_info.get("merges")
-        # These online collection sheets return a success envelope without a merges field for empty ranges.
-        if (allow_empty_merge_response and "merges" not in merge_info and merge_info.get("errcode") == 0
-                and set(merge_info) <= {"errcode", "errmsg", "security_notice", "extra_identity_context"}):
-            merges = []
+        # The collection viewer reads cached cells directly and never interprets merged ranges.
+        merges = _complete(fetch("sheet.merge.get", {**args, "range": area})).get("merges") if include_merges else []
         if not isinstance(merges, list):
             raise bad_request("企微未返回完整的合并单元格信息")
         # Merges are part of the source: validate their geometry before
@@ -189,16 +186,27 @@ def fetch_workbook(config, previous):
     request_id = uuid.uuid4().hex
     work = cli.home(reader_id) / "work" / "imports" / request_id
 
+    arrears = bool(config.get("arrears_only"))
+
+    def read(method, payload):
+        return cli.import_read(reader_id, method, payload, binding["binding_id"], request_id)
+
     def fetch(method, payload):
-        result = cli.import_read(reader_id, method, payload, binding["binding_id"], request_id)
+        try:
+            result = read(method, payload)
+        except BizError as exc:
+            if not arrears or exc.code != 42901:
+                raise
+            time.sleep(15)
+            result = read(method, payload)
         if result.get("file_path") and method != "disk.files.download":
             return json.loads(formats.read_output(reader_id, request_id, result["file_path"]))
         return result
 
     try:
         if config["format"] == "workbook":
-            if config.get("arrears_only"):
-                return read_online(fetch, config["docid"], previous, allow_empty_merge_response=True)
+            if arrears:
+                return read_online(fetch, config["docid"], previous, include_merges=False)
             return read_online(fetch, config["docid"], previous)
         result = _complete(fetch("disk.files.download", {"file_id": config["file_id"]}))
         if not result.get("file_path"):

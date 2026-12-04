@@ -68,10 +68,12 @@ def test_project_income_has_only_the_matched_performance_row(monkeypatch):
     assert operations_performance.project_income(None, None, SimpleNamespace(name="无对应项目"))["report"] is None
 
 
-def test_arrears_accepts_explicit_empty_merge_response_without_relaxing_contracts():
+def test_arrears_read_only_needs_cells_without_relaxing_contracts():
     from app.services.contract_workbook_source import read_online
 
+    calls = []
     def fetch(method, params):
+        calls.append(method)
         if method == "sheet.version.get":
             return {"version": 1}
         if method == "sheet.workbook.get":
@@ -82,5 +84,7 @@ def test_arrears_accepts_explicit_empty_merge_response_without_relaxing_contract
 
     with pytest.raises(BizError, match="合并单元格"):
         read_online(fetch, "example")
-    version, [sheet] = read_online(fetch, "example", allow_empty_merge_response=True)
+    calls.clear()
+    version, [sheet] = read_online(fetch, "example", include_merges=False)
+    assert "sheet.merge.get" not in calls
     assert version == "1" and sheet["merges"] == [] and sheet["rows"][0]["cells"] == ["学校名称"]
