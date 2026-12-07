@@ -7,6 +7,7 @@
   <div v-else class="jc-page ledger-page" v-loading="loadingSchema">
     <PageHeader :title="route.meta.title">
       <el-button v-if="isJournal" text @click="go('reconciliation')">流水核对与补录</el-button>
+      <el-button v-if="activeLedger" text :icon="Connection" @click="openOrigins">数据来源</el-button>
       <el-button v-if="tabs.length" text :icon="Clock" @click="openHistory">导入记录</el-button>
       <el-button v-if="activeLedger?.can_import" type="primary" :icon="Upload" @click="openImport">导入财务账表</el-button>
     </PageHeader>
@@ -88,6 +89,41 @@
       </section>
     </template>
 
+    <el-dialog v-model="originsOpen" :title="`${activeLedger?.label || '财务账表'} · 数据来源`" width="min(700px, 95vw)">
+      <div v-loading="originsLoading" class="ledger-origins">
+        <template v-if="origins">
+          <article v-for="item in origins.online" :key="item.url" class="ledger-origin">
+            <header>
+              <a :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+              <el-tag size="small" :type="item.last_error ? 'warning' : item.enabled ? 'success' : 'info'">
+                {{ item.last_error ? '读取异常' : item.enabled ? '自动同步' : '已暂停' }}
+              </el-tag>
+            </header>
+            <p>{{ item.enabled ? `每 ${item.interval_minutes / 60} 小时检查` : '企微在线原表' }} · 最近更新 {{ datetime(item.synced_at) }}</p>
+            <p v-if="item.last_error" class="jc-muted">{{ item.last_error }}。当前显示上次可用数据。</p>
+            <template v-if="item.summary.counts">
+              <p>{{ item.summary.counts.sheets }} 张子表 · 本次新增 {{ item.summary.counts.new || 0 }} 笔 · 更新 {{ item.summary.counts.updated || 0 }} 笔</p>
+              <details v-if="item.summary.issues?.length">
+                <summary>查看本次核对事项</summary>
+                <ul>
+                  <li v-for="(issue, index) in item.summary.issues" :key="index">
+                    {{ issue.sheet }} · 第 {{ issue.row }} 行 · {{ issue.message }}
+                  </li>
+                </ul>
+              </details>
+            </template>
+          </article>
+          <el-table v-if="origins.imports.length" :data="origins.imports" size="small">
+            <el-table-column label="手工导入文件" prop="filename" min-width="200" show-overflow-tooltip />
+            <el-table-column label="当前记录" prop="rows" width="100" align="right" />
+            <el-table-column label="最近导入" min-width="140">
+              <template #default="{ row }">{{ datetime(row.imported_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!origins.online.length && !origins.imports.length" description="暂无可查看的台账来源" :image-size="65" />
+        </template>
+      </div>
+    </el-dialog>
     <el-dialog v-model="historyOpen" title="导入记录" width="min(920px, 95vw)" :close-on-click-modal="false">
       <el-table v-loading="historyLoading" :data="history.items" row-key="id" empty-text="这里会显示本模块的导入批次和待确认预览" stripe @row-contextmenu="historyMenu">
         <el-table-column label="文件名" prop="filename" min-width="160" show-overflow-tooltip />
@@ -127,6 +163,10 @@
           </el-descriptions-item>
         </el-descriptions>
         <div class="ledger-source">
+          <span v-if="invoiceFeedback.source.online">企微来源 ·
+            <a :href="invoiceFeedback.source.online.url" target="_blank" rel="noopener noreferrer">{{ invoiceFeedback.source.online.title }}</a>
+            · {{ invoiceFeedback.source.online.sheet }} · 第 {{ invoiceFeedback.source.online.row }} 行
+          </span>
           <b>导入来源</b><span>{{ invoiceFeedback.source.filename }} · {{ invoiceFeedback.source.sheet }} · 第 {{ invoiceFeedback.source.row }} 行</span>
           <span>{{ datetime(invoiceFeedback.source.imported_at) }}</span>
         </div>
@@ -140,7 +180,12 @@
             {{ field.type === 'money' ? money(selected.values[field.key]) : selected.values[field.key] || '—' }}
           </el-descriptions-item>
         </el-descriptions>
-        <div class="ledger-source"><b>导入来源</b><span>{{ selected.source.filename }} · {{ selected.source.sheet }} · 第 {{ selected.source.row }} 行</span>
+        <div class="ledger-source">
+          <span v-if="selected.source.online">企微来源 ·
+            <a :href="selected.source.online.url" target="_blank" rel="noopener noreferrer">{{ selected.source.online.title }}</a>
+            · {{ selected.source.online.sheet }} · 第 {{ selected.source.online.row }} 行
+          </span>
+          <b>导入来源</b><span>{{ selected.source.filename }} · {{ selected.source.sheet }} · 第 {{ selected.source.row }} 行</span>
           <span>{{ datetime(selected.source.imported_at) }}</span></div>
       </template>
       <template v-if="selected?.can_delete" #footer>
@@ -196,7 +241,7 @@
 import { rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Clock, Document, Memo, Money, Search, Upload, Wallet } from '@element-plus/icons-vue'
+import { ArrowLeft, Clock, Connection, Document, Memo, Money, Search, Upload, Wallet } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import FinanceLedgerImport from '@/components/finance/FinanceLedgerImport.vue'
@@ -247,6 +292,7 @@ const importOpen = ref(false), importKind = ref(''), resumeId = ref(''), importe
 const invoiceFeedback = ref(null)
 const historyOpen = ref(false), historyLoading = ref(false), historyPage = ref(1)
 const history = ref({ items: [], total: 0 })
+const originsOpen = ref(false), originsLoading = ref(false), origins = ref(null)
 const allocationOpen = ref(false), allocationRow = ref(null), allocationProject = ref(''), allocating = ref(false)
 const removal = ref(null), removalOpen = ref(false), removalReason = ref(''), removing = ref(false), loadingBatch = ref(false)
 const removalPassword = ref('')
@@ -288,6 +334,7 @@ onMounted(async () => {
 watch([activeKind, cashDirection, showReconciliation], ([kind, , reconciliation], [previousKind]) => {
   if (kind !== previousKind || reconciliation) invoiceFeedback.value = null
   if (kind !== previousKind) {
+    originsOpen.value = false
     filters.account = ''
     filters.keyword = ''
     filters.unassigned = false
@@ -305,6 +352,18 @@ function go(kind, direction = '') {
     if (direction) query.direction = direction
     router.push({ query })
   }
+}
+
+async function openOrigins() {
+  const kind = activeKind.value
+  originsOpen.value = true
+  originsLoading.value = true
+  origins.value = null
+  try {
+    const data = await api.get('/finance-ledgers/sources', { kind })
+    if (kind === activeKind.value) origins.value = data
+  } catch { /* API client reports the error. */ }
+  finally { if (kind === activeKind.value) originsLoading.value = false }
 }
 
 function changeDirection(direction) {
@@ -503,6 +562,13 @@ async function saveRemoval() {
 .ledger-empty .el-icon { background: var(--jc-brand-50); color: var(--jc-brand); border-radius: 10px; width: 44px; height: 44px; font-size: 21px; }
 .ledger-empty strong { color: var(--jc-ink-2); font-size: 14px; }
 .ledger-source { display: grid; gap: 5px; margin-top: 15px; color: var(--jc-ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.ledger-origins { min-height: 90px; display: grid; gap: 12px; }
+.ledger-origin { display: grid; gap: 7px; border: 1px solid var(--jc-line); border-radius: 8px; padding: 12px; }
+.ledger-origin header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ledger-origin p { margin: 0; color: var(--jc-ink-2); font-size: 13px; }
+.ledger-source a, .ledger-origin a { color: var(--jc-brand); text-decoration: underline; text-underline-offset: 3px; }
+.ledger-origin summary { cursor: pointer; color: var(--jc-brand); }
+.ledger-origin ul { margin: 8px 0 0; max-height: 220px; overflow: auto; padding-left: 22px; }
 .allocation-info { margin-top: 0; }
 .removal-body { display: grid; gap: 12px; }
 .removal-body p { margin: 0; }

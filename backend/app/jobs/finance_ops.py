@@ -3,6 +3,7 @@
 
 from app.core.timeutil import prev_month, today
 from app.jobs.registry import data_sync_job, job
+from app.services import finance_ledger_sync
 
 
 @job("bank_flow_auto_parse", "流水目录自动解析", {"hour": 7, "minute": 0}, "每日 07:00")
@@ -18,6 +19,11 @@ def bank_flow_auto_parse(db, params):
                             msg + "，请到流水核对工作台确认匹配建议。", link="/flows")
         db.commit()
     return {"rows": r["rows"], "message": msg}
+
+
+@data_sync_job(finance_ledger_sync.JOB, "财务台账企微原表同步", 48)
+def finance_ledger_wecom_sync(db, params):
+    return finance_ledger_sync.scheduled(db, params.get("source_id"))
 
 
 @data_sync_job("lemoncloud_sync", "柠檬云凭证/余额同步", 50)

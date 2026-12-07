@@ -10,7 +10,7 @@ from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
 from app.core.response import bad_request, ok
-from app.services import finance_ledger_fields as f, finance_ledgers as service
+from app.services import finance_ledger_fields as f, finance_ledger_sync as sync, finance_ledgers as service
 
 router = APIRouter(prefix="/finance-ledgers", tags=["财务账表"])
 PrincipalDep = Annotated[Principal, Depends(require_menu("receivables", "journal"))]
@@ -67,6 +67,12 @@ def schema(p: PrincipalDep):
     return ok({"ledgers": ledgers,
                "limits": {"bytes": f.MAX_BYTES, "rows": f.MAX_ROWS, "columns": f.MAX_COLUMNS},
                "can_allocate": p.can("expense:allocate") and f.can_read(p, "bank_expense")})
+
+
+@router.get("/sources")
+def sources(kind: Kind, p: PrincipalDep, db: DB):
+    service.require_access(p, kind)
+    return ok({"online": sync.source_views(db, kind), "imports": service.import_origins(db, kind)})
 
 
 @router.get("/entries/{kind}")

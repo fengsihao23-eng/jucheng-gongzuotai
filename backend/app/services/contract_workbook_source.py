@@ -66,14 +66,18 @@ def _version(fetch, docid):
     return str(version)
 
 
-def read_online(fetch, docid, previous=None, *, include_merges=True):
+def read_online(fetch, docid, previous=None, *, include_merges=True, select_sheets=None, max_sheets=MAX_SHEETS):
     """Return (revision, sheets or None). Never publish a mix of revisions."""
     version = _version(fetch, docid)
     if version == previous:
         return version, None
     sheets = _complete(fetch("sheet.workbook.get", {"docid": docid})).get("sheets")
-    if not isinstance(sheets, list) or not 1 <= len(sheets) <= MAX_SHEETS:
+    if not isinstance(sheets, list) or not all(isinstance(sheet, dict) for sheet in sheets):
         raise bad_request("企微没有返回完整的子表清单")
+    if select_sheets:
+        sheets = select_sheets(sheets)
+    if not 1 <= len(sheets) <= max_sheets:
+        raise bad_request("企微没有返回可读取的子表，或子表超出同步上限")
     snapshots, ids, total_cells = [], set(), 0
     for sheet in sheets:
         if not isinstance(sheet, dict):

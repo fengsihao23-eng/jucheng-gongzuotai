@@ -284,6 +284,16 @@ def lock_ledger(db):
     db.execute(text("select pg_advisory_xact_lock(73112611235)"))
 
 
+def apply_entry_values(entry, row):
+    values = row["values"]
+    entry.identity, entry.signature = row["identity"], row["signature"]
+    entry.ledger_date = date.fromisoformat(values["date"]) if values.get("date") else None
+    entry.period = values["date"][:7] if values.get("date") else values.get("period") or None
+    entry.account, entry.project = values.get("account") or None, values.get("project") or None
+    entry.inflow, entry.outflow, entry.fee = f.amounts(row["kind"], values)
+    entry.search_text, entry.values = search_text(values), values
+
+
 def write_rows(db, batch, principal, version, row_ids, ip):
     require_version(batch, version)
     if batch.result is not None:
@@ -307,14 +317,10 @@ def write_rows(db, batch, principal, version, row_ids, ip):
         if row["status"] == "duplicate" or row["identity"] in seen:
             skipped += 1
             continue
-        v, kind = row["values"], row["kind"]
-        inflow, outflow, fee = f.amounts(kind, v)
-        db.add(FinLedgerEntry(import_id=batch.id, source_sheet=row["sheet"], source_row=row["row"], kind=kind,
-                              identity=row["identity"], signature=row["signature"],
-                              ledger_date=date.fromisoformat(v["date"]) if v.get("date") else None,
-                              period=v["date"][:7] if v.get("date") else v.get("period") or None,
-                              account=v.get("account") or None, project=v.get("project") or None, search_text=search_text(v),
-                              inflow=inflow, outflow=outflow, fee=fee, values=v))
+        kind = row["kind"]
+        entry = FinLedgerEntry(import_id=batch.id, source_sheet=row["sheet"], source_row=row["row"], kind=kind)
+        apply_entry_values(entry, row)
+        db.add(entry)
         inserted[kind] += 1
         seen.add(row["identity"])
     result = {"inserted": sum(inserted.values()), "skipped": skipped, "inserted_by_kind": dict(inserted),
@@ -343,7 +349,20 @@ def entry_row(row, batch, principal):
             "cash_category": f.cash_category(row.values) if row.kind == "cash_journal" else None,
             "can_delete": can_remove(principal, row.kind, batch.owner_id),
             "source": {"filename": batch.filename, "sheet": row.source_sheet, "row": row.source_row,
-                       "batch": batch.token, "imported_at": row.created_at}}
+                       "batch": batch.token, "imported_at": row.created_at,
+                       "online": {key: row.online_position[key] for key in ("title", "url", "sheet", "row")}
+                       if row.online_position else None}}
+
+
+def import_origins(db, kind):
+    m, batch = FinLedgerEntry, FinLedgerImport
+    count = func.count(m.id).label("rows")
+    stmt = (select(batch.filename, count, func.max(m.created_at))
+            .join(m, m.import_id == batch.id)
+            .where(m.kind == kind, m.deleted_at.is_(None), m.online_source_id.is_(None))
+            .group_by(batch.filename).order_by(count.desc(), batch.filename).limit(30))
+    return [{"filename": filename, "rows": rows, "imported_at": at}
+            for filename, rows, at in db.execute(stmt)]
 
 
 def list_entries(db, principal, kind, period, account, keyword, project, page, size, direction=None):
@@ -397,6 +416,8 @@ def assign_project(db, principal, ident, project, ip):
     before = row.project
     row.project = project or None
     row.values = {**row.values, "project": project}
+    if row.online_position:
+        row.online_position = {**row.online_position, "project_override": True}
     row.search_text = search_text(row.values)
     log_op(db, principal.id, "finance_ledger.allocate", "finance_ledger_entry", row.id,
            before={"project": before}, after={"project": row.project}, ip=ip)
