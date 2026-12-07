@@ -2,9 +2,11 @@
 import re
 from time import sleep
 
+from openpyxl.utils.cell import range_boundaries
+
+from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, forbidden
 from app.models import FinLedgerImport, SysUser
-from app.core.deps import build_principal
 from app.services import contract_workbook_source as workbook, finance_ledger_fields as fields
 from app.services import finance_ledger_source as intake, finance_ledgers as ledger
 from app.services import wecom_sync_catalog as catalog, wecom_sync_reader as reader
@@ -70,8 +72,25 @@ def read(db, source, *, force=False):
                 sleep(12)
                 return fetch(method, params)
 
-        return workbook.read_online(request, source.docid, previous, include_merges=False,
+        return workbook.read_online(request, source.docid, previous, include_merges=source.kind == fields.COLLECTION,
                                     select_sheets=lambda tabs: source_tabs(source, tabs), max_sheets=MAX_SHEETS)
+
+
+def _apply_merged_receipt_dates(cells, plan, merges):
+    date_index = next(int(col) for col, field in plan["mapping"].items() if field == "date")
+    by_row = dict(cells)
+    for area in merges:
+        left, top, right, bottom = range_boundaries(area)
+        if left != right or left != date_index + 1 or top <= plan["header"] or top == bottom:
+            continue
+        # WeCom returns the displayed date only in the first cell of the merge.
+        anchor = by_row.get(top)
+        if not anchor or not anchor[date_index]:
+            continue
+        for row in range(top + 1, bottom + 1):
+            target = by_row.get(row)
+            if target and not target[date_index]:
+                target[date_index] = anchor[date_index]
 
 
 def prepared_rows(source, tabs):
@@ -93,6 +112,8 @@ def prepared_rows(source, tabs):
         candidate_keys = [known.get(fields.header(value)) for value in headings]
         if any(candidate_keys.count(field) != 1 for field in mapped_fields):
             raise bad_request(f"子表「{name}」存在含义重复的台账列，请核对表头")
+        if kind == fields.COLLECTION and tab.get("merges"):
+            _apply_merged_receipt_dates(cells, plan, tab["merges"])
         group.update(plan)
         if kind == "cash_journal":
             group["period"] = period_for_tab(kind, name) or group["period"]

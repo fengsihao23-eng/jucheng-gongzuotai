@@ -1,5 +1,6 @@
 """The online original can extend its ledger without reimporting the XLSX history."""
 from copy import deepcopy
+from contextlib import contextmanager
 
 import pytest
 from openpyxl.utils.cell import get_column_letter
@@ -118,6 +119,49 @@ def test_month_tabs_use_cash_formulas_and_preserve_allocations_and_manual_remova
     assert posted["id"] == old["id"] and posted["values"]["payment"] == "10.00"
     assert posted["values"]["project"] == "手工归集"
     assert show(client, headers, "cash_journal", period="2024-07", direction="income")["total"] == 0
+
+
+def test_collection_inherits_dates_only_from_explicit_source_merges(client, login, db, monkeypatch):
+    headers = login("chenjing")
+    owner_id = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
+    filename = "验收已收明细_合并收款日.xlsx"
+    name = "2024年已收"
+    columns = ["开票日期", "开票单位", "名称", "收款日期", "收款金额", "备注"]
+    top = ["2024/8/1", "示例单位", "验收收款甲", "2024/8/10", 300, ""]
+    underneath = ["2024/8/1", "示例单位", "验收收款乙", "2024/8/10", 500, ""]
+    import_legacy(client, headers, filename, "collection_receipt", {name: [columns, top, underneath]})
+    before = {r["id"]: r for r in show(client, headers, "collection_receipt", keyword="验收收款")["items"]}
+    beneath_merge = [*underneath]
+    beneath_merge[3] = ""
+    snapshot = tab(name, [columns, top, beneath_merge,
+                         ["2024/8/3", "示例单位", "验收收款新增甲", "2024/8/15", 60, ""],
+                         ["2024/8/3", "示例单位", "验收收款新增乙", "", 90, ""],
+                         ["2024/8/3", "示例单位", "验收收款日期缺失", "", 110, ""]])
+    snapshot["merges"] = ["D2:D3", "D4:D5"]
+    source = configured(db, filename, "collection_receipt", owner_id)
+    source.config = {"first_period": "2024-01"}
+    db.commit()
+
+    @contextmanager
+    def mock_request(*args):
+        yield None, None
+
+    def mock_workbook(fetch, docid, previous, *, include_merges, select_sheets, max_sheets):
+        assert include_merges
+        return "2", select_sheets([snapshot]) if previous != "2" else None
+
+    monkeypatch.setattr(online, "authorized_reader", lambda *args: None)
+    monkeypatch.setattr(online.reader, "_request", mock_request)
+    monkeypatch.setattr(online.workbook, "read_online", mock_workbook)
+    counts = sync.refresh(db, source.id)["counts"]
+    assert (counts["verified_legacy"], counts["missing"], counts["invalid"], counts["new"]) == (2, 0, 1, 2)
+    assert sync.refresh(db, source.id) == {}
+    posted = show(client, headers, "collection_receipt", keyword="验收收款")
+    assert posted["total"] == 4 and posted["totals"]["inflow"] == "950.00"
+    assert {r["id"]: r for r in posted["items"] if r["id"] in before} == before
+    inherited = next(r for r in posted["items"] if r["values"]["name"] == "验收收款新增乙")
+    assert inherited["values"]["date"] == "2024-08-15"
+    assert inherited["source"]["online"]["row"] == 5
 
 
 def test_known_period_and_exact_named_tabs_reject_invalid_source(db):
