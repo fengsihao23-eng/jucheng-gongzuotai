@@ -416,8 +416,6 @@ def assign_project(db, principal, ident, project, ip):
     before = row.project
     row.project = project or None
     row.values = {**row.values, "project": project}
-    if row.online_position:
-        row.online_position = {**row.online_position, "project_override": True}
     row.search_text = search_text(row.values)
     log_op(db, principal.id, "finance_ledger.allocate", "finance_ledger_entry", row.id,
            before={"project": before}, after={"project": row.project}, ip=ip)

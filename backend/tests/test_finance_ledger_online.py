@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 from openpyxl.utils.cell import get_column_letter
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.response import BizError
 from app.models import FinLedgerOnlineSource, SysUser
@@ -33,7 +33,7 @@ def import_legacy(client, headers, filename, kind, sheets):
     assert data(confirm(client, headers, batch))["inserted"] > 0
 
 
-def test_original_bank_history_is_linked_only_once_and_safe_changes_update_in_place(client, login, db, monkeypatch):
+def test_original_bank_history_stays_intact_and_only_new_rows_are_added(client, login, db, monkeypatch):
     headers = login("chenjing")
     owner_id = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
     filename = "验收_银行收入导出.xlsx"
@@ -45,17 +45,18 @@ def test_original_bank_history_is_linked_only_once_and_safe_changes_update_in_pl
         "2026": [BANK_COLUMNS, [1, "2026-06-01", bank, "独立手工行", 12, "", ""]],
     })
     prior = {r["values"]["payer"]: r["id"] for r in show(client, headers, "bank_receipt", account=bank)["items"]}
+    original = db.execute(text("SELECT to_jsonb(e) FROM fin_ledger_entry e WHERE id = :id"),
+                          {"id": prior["历史匹配"]}).scalar_one()
     source = configured(db, filename, "bank_receipt", owner_id)
     current = tab("2026", [BANK_COLUMNS, old, missing, [3, "2026-06-03", bank, "新增到账", 30]])
     version, tabs = "101", [current]
     monkeypatch.setattr(online, "read", lambda db, row, **kwargs: (version, tabs if row.source_version != version else None))
     result = sync.refresh(db, source.id)["counts"]
-    assert (result["verified_legacy"], result["linked"], result["new"]) == (2, 2, 1)
+    assert (result["verified_legacy"], result["existing"], result["new"]) == (2, 2, 1)
     assert sync.refresh(db, source.id) == {}
     assert show(client, headers, "bank_receipt", account=bank)["total"] == 4
 
-    # Retain the unmatched history and block an unverified correction in its range.
-    # The unique date/bank/payer anchor allows correcting the amount of the matched row.
+    # Compare original corrections while keeping the posted amounts and all metadata.
     version = "102"
     tabs = [tab("2026", [BANK_COLUMNS, [1, "2026-06-01", bank, "历史匹配", 11.15, "新摘要", "甲"],
                          [2, "2026-06-02", bank, "可能是调整", 21],
@@ -63,12 +64,16 @@ def test_original_bank_history_is_linked_only_once_and_safe_changes_update_in_pl
                          [4, "2026-06-04", bank, "追加", 40],
                          [5, "2026-06-05", bank, None, 60]])]
     result = sync.refresh(db, source.id)["counts"]
-    assert (result["updated"], result["new"], result["missing"], result["conflicts"], result["invalid"]) == (1, 1, 1, 1, 1)
+    assert (result["corrections"], result["new"], result["missing"], result["conflicts"], result["invalid"]) == (1, 1, 1, 1, 1)
     posted = show(client, headers, "bank_receipt", account=bank)
-    assert posted["total"] == 5 and posted["totals"]["inflow"] == "113.15"
+    assert posted["total"] == 5 and posted["totals"]["inflow"] == "112.15"
     matched = next(r for r in posted["items"] if r["id"] == prior["历史匹配"])
-    assert matched["values"]["net"] == "11.15"
-    assert matched["source"]["filename"] == filename and matched["source"]["online"]["row"] == 2
+    assert matched["values"]["net"] == "10.15"
+    assert matched["source"]["filename"] == filename and matched["source"]["online"] is None
+    added = next(r for r in posted["items"] if r["values"]["payer"] == "追加")
+    assert added["source"]["online"]["row"] == 5
+    assert db.execute(text("SELECT to_jsonb(e) FROM fin_ledger_entry e WHERE id = :id"),
+                      {"id": matched["id"]}).scalar_one() == original
     provenance = data(client.get(f"{API}/sources", headers=headers, params={"kind": "bank_receipt"}))
     assert provenance["online"][0]["source_version"] == version
     assert any(row["filename"] == "另一原件.xlsx" for row in provenance["imports"])
@@ -81,7 +86,7 @@ def test_original_bank_history_is_linked_only_once_and_safe_changes_update_in_pl
     assert sync.scheduled(db, source.id)["status"] == "failed"
     db.refresh(source)
     assert source.source_version == "102" and source.last_error == "企微授权失效"
-    assert show(client, headers, "bank_receipt", account=bank)["totals"]["inflow"] == "113.15"
+    assert show(client, headers, "bank_receipt", account=bank)["totals"]["inflow"] == "112.15"
 
 
 def test_month_tabs_use_cash_formulas_and_preserve_allocations_and_manual_removal(client, login, db):
@@ -107,10 +112,10 @@ def test_month_tabs_use_cash_formulas_and_preserve_allocations_and_manual_remova
     assert data(client.request("DELETE", f"{API}/entries/{july['id']}", headers=headers, json=deletion_body()))["removed"] == 1
     cells[2][6:8] = [12, {"value": 18.00000000000001, "formula": "=H2-G3"}]
     summary = sync.publish(db, source, "91", [tab("202406", cells[:3]), fresh[1]])["counts"]
-    assert summary["removed"] == 1 and summary["updated"] == 1
+    assert summary["removed"] == 1 and summary["corrections"] == 1 and summary["new"] == 0
     db.commit()
     posted = show(client, headers, "cash_journal", keyword="纸张")["items"][0]
-    assert posted["id"] == old["id"] and posted["values"]["payment"] == "12.00"
+    assert posted["id"] == old["id"] and posted["values"]["payment"] == "10.00"
     assert posted["values"]["project"] == "手工归集"
     assert show(client, headers, "cash_journal", period="2024-07", direction="income")["total"] == 0
 

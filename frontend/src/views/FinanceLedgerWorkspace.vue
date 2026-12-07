@@ -99,10 +99,10 @@
                 {{ item.last_error ? '读取异常' : item.enabled ? '自动同步' : '已暂停' }}
               </el-tag>
             </header>
-            <p>{{ item.enabled ? `每 ${item.interval_minutes / 60} 小时检查` : '企微在线原表' }} · 最近更新 {{ datetime(item.synced_at) }}</p>
+            <p>{{ item.enabled ? `每 ${item.interval_minutes / 60} 小时检查` : '企微在线原表' }} · 最近检查 {{ datetime(item.checked_at) }}</p>
             <p v-if="item.last_error" class="jc-muted">{{ item.last_error }}。当前显示上次可用数据。</p>
             <template v-if="item.summary.counts">
-              <p>{{ item.summary.counts.sheets }} 张子表 · 本次新增 {{ item.summary.counts.new || 0 }} 笔 · 更新 {{ item.summary.counts.updated || 0 }} 笔</p>
+              <p>{{ item.summary.counts.sheets }} 张子表 · 上次原表版本新增 {{ item.summary.counts.new || 0 }} 笔</p>
               <details v-if="item.summary.issues?.length">
                 <summary>查看本次核对事项</summary>
                 <ul>

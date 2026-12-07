@@ -48,7 +48,7 @@ def location(entry):
     return position.get("sheet", entry.source_sheet), position.get("row", entry.source_row)
 
 
-def cohort(db, source, *, lock):
+def cohort(db, source):
     entry = FinLedgerEntry
     imported = FinLedgerImport
     stmt = select(entry).join(imported, imported.id == entry.import_id).where(
@@ -56,8 +56,6 @@ def cohort(db, source, *, lock):
         or_(entry.online_source_id == source.id if source.id is not None else False,
             and_(entry.online_source_id.is_(None), imported.filename == source.legacy_filename)),
     ).order_by(entry.id.desc())
-    if lock:
-        stmt = stmt.with_for_update(of=entry)
     entries = list(db.scalars(stmt))
     # Earlier revoked uploads of the same workbook are superseded by its latest
     # import for that tab. A deletion from a current batch is retained.
@@ -68,24 +66,9 @@ def cohort(db, source, *, lock):
             or row.import_id == last_batch[row.source_sheet]]
 
 
-def merged_values(source, row, sheet, old):
-    position = {
-        "sheet_id": sheet["id"], "sheet": row["sheet"], "row": row["row"],
-        "title": source.title, "url": source_url(source),
-    }
-    values = row["values"]
-    if old is not None and source.kind in {"cash_journal", "bank_expense"}:
-        local_override = ((old.online_position or {}).get("project_override") or
-                          old.online_source_id is None and old.project and "project" not in sheet["columns"])
-        if local_override:
-            position["project_override"] = True
-            values = {**values, "project": old.project or ""}
-    return values, position
-
-
-def prepare(db, source, tabs, *, lock=False):
+def prepare(db, source, tabs):
     rows, sheets, placeholders = online.prepared_rows(source, tabs)
-    old_rows = cohort(db, source, lock=lock)
+    old_rows = cohort(db, source)
     entries = {entry.id: entry for entry in old_rows}
     active = {entry.identity: entry for entry in old_rows if entry.deleted_at is None}
     removed = {}
@@ -96,7 +79,7 @@ def prepare(db, source, tabs, *, lock=False):
     occupied = dict(db.execute(select(FinLedgerEntry.identity, FinLedgerEntry.id).where(
         FinLedgerEntry.deleted_at.is_(None), FinLedgerEntry.identity.in_(identities.keys()))).all()) if identities else {}
     counts = Counter(sheets=len(sheets), rows=len(rows), placeholders=placeholders)
-    issues, matched, seen, candidates = [], {}, set(), []
+    issues, seen, candidates = [], set(), []
     labels = {field.key: field.label for field in fields.LEDGERS[source.kind].fields}
 
     def note(sheet, number, text):
@@ -121,9 +104,12 @@ def prepare(db, source, tabs, *, lock=False):
             continue
         prior = active.get(identity)
         if prior is not None and same_tab(prior, row):
-            matched[row["id"]] = prior
             seen.add(prior.id)
-            if prior.online_source_id is None and prior.signature == row["signature"]:
+            counts["existing"] += 1
+            if prior.signature != row["signature"]:
+                counts["corrections"] += 1
+                note(row["sheet"], row["row"], "已入账的同一编号在原表有差异，请核对")
+            elif prior.online_source_id is None:
                 counts["verified_legacy"] += 1
         elif identity in occupied:
             counts["existing"] += 1
@@ -146,8 +132,9 @@ def prepare(db, source, tabs, *, lock=False):
         if len(prospects) == 1 and row_anchors[key] == 1 and same_tab(prospects[0], row) and prospects[0].id not in seen:
             prior = prospects[0]
             if prior.deleted_at is None:
-                matched[row["id"]] = prior
                 seen.add(prior.id)
+                counts["corrections"] += 1
+                note(row["sheet"], row["row"], "与已入账记录相似且内容有变化，请核对")
             else:
                 counts["removed"] += 1
         else:
@@ -167,57 +154,40 @@ def prepare(db, source, tabs, *, lock=False):
         ends[name] = max(number, last_row), max(day, last_date)
     for entry in missing:
         note(*location(entry), "原表未找到可唯一对应的记录，保留原台账")
+    additions = []
     for row in new_rows:
         last_row, last_date = ends[row["sheet"]]
         if row["sheet"] in missing_tabs and (row["row"] <= last_row or row["values"]["date"] < last_date):
             counts["conflicts"] += 1
             note(row["sheet"], row["row"], "可能是既有记录的调整，待核对")
         else:
-            matched[row["id"]] = None
-
-    changes = []
-    for row in rows:
-        if row["id"] not in matched:
-            continue
-        entry = matched[row["id"]]
-        values, position = merged_values(source, row, sheets[row["group"]], entry)
-        if entry is None:
-            counts["new"] += 1
-        elif entry.values != values or entry.signature != row["signature"]:
-            counts["updated"] += 1
-        elif entry.online_source_id is None:
-            counts["linked"] += 1
-        elif entry.online_position != position:
-            counts["moved"] += 1
-        else:
-            counts["unchanged"] += 1
-            continue
-        changes.append((entry, {**row, "values": values}, position))
+            additions.append((row, sheets[row["group"]]["id"]))
+    counts["new"] = len(additions)
     meta = {"sheets": list(sheets.values()), "issues": issues, "counts": dict(counts)}
-    return changes, meta
+    return additions, meta
 
 
 def publish(db, source, version, tabs, *, first=False):
     ledger.lock_ledger(db)
-    changes, summary = prepare(db, source, tabs, lock=True)
+    additions, summary = prepare(db, source, tabs)
     counts = summary["counts"]
     if first and not counts.get("verified_legacy"):
         raise conflict("在线文档还未与原导入批次核对出一致记录，无法启用自动入账")
 
-    batch = None
-    if counts.get("new"):
+    if additions:
         result = {"inserted": counts["new"], "skipped": 0, "inserted_by_kind": {source.kind: counts["new"]},
                   "selection": {source.kind: counts["new"]}, "online_source": source.title, "source_version": version}
         batch = FinLedgerImport(token=uuid4().hex, owner_id=source.reader_id, filename=f"企微同步 · {source.title}",
                                 draft={}, result=result)
         db.add(batch)
         db.flush()
-    for entry, row, position in changes:
-        if entry is None:
+        for row, sheet_id in additions:
             entry = FinLedgerEntry(import_id=batch.id, source_sheet=row["sheet"], source_row=row["row"], kind=source.kind)
+            ledger.apply_entry_values(entry, row)
+            entry.online_source_id = source.id
+            entry.online_position = {"sheet_id": sheet_id, "sheet": row["sheet"], "row": row["row"],
+                                     "title": source.title, "url": source_url(source)}
             db.add(entry)
-        ledger.apply_entry_values(entry, row)
-        entry.online_source_id, entry.online_position = source.id, position
 
     source.checked_at = source.synced_at = utcnow()
     source.source_version, source.last_error, source.summary = version, None, summary
@@ -250,12 +220,12 @@ def scheduled(db, source_id=None):
     if source_id is not None:
         query = query.where(FinLedgerOnlineSource.id == source_id)
     ids = list(db.scalars(query))
-    updated, failures = 0, []
+    inserted, failures = 0, []
     for ident in ids:
         try:
             summary = refresh(db, ident)
             counts = summary.get("counts", {})
-            updated += counts.get("new", 0) + counts.get("updated", 0)
+            inserted += counts.get("new", 0)
         except Exception as exc:
             db.rollback()
             source = db.get(FinLedgerOnlineSource, ident)
@@ -266,8 +236,8 @@ def scheduled(db, source_id=None):
                 source.checked_at, source.last_error = utcnow(), reason[:500]
                 failures.append(source.title)
                 db.commit()
-    return {"rows": updated, "status": "failed" if failures else "success",
-            "message": f"检查 {len(ids)} 份财务原表，新增或更新 {updated} 笔"
+    return {"rows": inserted, "status": "failed" if failures else "success",
+            "message": f"检查 {len(ids)} 份财务原表，新增 {inserted} 笔"
             + (f"，读取失败 {len(failures)} 份，沿用上次数据" if failures else "")}
 
 
