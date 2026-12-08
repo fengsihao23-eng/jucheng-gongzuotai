@@ -19,7 +19,12 @@
           </el-tab-pane>
           <el-tab-pane v-if="canSection('procurement')" label="学校采购" name="procurement" lazy><SchoolData mode="procurement" :project="project" @saved="load" /></el-tab-pane>
           <el-tab-pane v-if="canSection('income')" label="收入情况" name="income" lazy>
-            <ProjectPerformanceIncome :key="project.id" :project-id="project.id" :active="tab === 'income'" />
+            <el-radio-group v-model="incomePeriod" aria-label="收入数据周期" class="income-period">
+              <el-radio-button value="month">月度业绩</el-radio-button>
+              <el-radio-button value="day">日收入</el-radio-button>
+            </el-radio-group>
+            <ProjectPerformanceIncome v-if="incomePeriod === 'month'" :key="project.id" :project-id="project.id" :active="tab === 'income'" />
+            <ProjectDailyIncome v-else :key="project.id" :project-id="project.id" :active="tab === 'income'" />
             <el-collapse v-model="incomePanels" class="mt-16">
               <el-collapse-item title="历史营收与每日收款登记" name="recorded-income">
                 <template v-if="incomePanels.includes('recorded-income')">
@@ -69,6 +74,7 @@ import ProjectTaskBoard from './operations/ProjectTaskBoard.vue'
 import CompetitorInfo from './operations/CompetitorInfo.vue'
 import OpsDigest from './operations/OpsDigest.vue'
 import SchoolData from './operations/SchoolData.vue'
+import ProjectDailyIncome from './operations/ProjectDailyIncome.vue'
 import ProjectPerformanceIncome from './operations/ProjectPerformanceIncome.vue'
 import CampusIncomeReport from './operations/CampusIncomeReport.vue'
 import ProductLibrary from './operations/ProductLibrary.vue'
@@ -86,6 +92,7 @@ const taskId = computed({
   get: () => /^[1-9]\d*$/.test(String(route.query.task)) ? Number(route.query.task) : undefined,
   set: id => router.replace({ query: { ...route.query, task: id } }),
 })
+const incomePeriod = ref('month')
 const incomePanels = ref([])
 const legacyCampusIncome = computed(() => project.value?.feature_settings?.legacy_campus_income ?? project.value?.name === '智慧校园')
 const visibleSections = computed(() => (project.value?.visible_sections || []).filter(section =>
@@ -121,6 +128,7 @@ function ask() { assistant.open(projectProgressPrompt(project.value)) }
 watch(() => route.params.id, id => {
   if (!id) return
   project.value = null
+  incomePeriod.value = 'month'
   incomePanels.value = []
   tab.value = route.query.digest ? 'digest' : 'tasks'
   load()
@@ -128,3 +136,7 @@ watch(() => route.params.id, id => {
 useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => Boolean(route.params.id) })
 onBeforeUnmount(() => { version++ })
 </script>
+
+<style scoped>
+.income-period { margin-bottom: 16px; }
+</style>

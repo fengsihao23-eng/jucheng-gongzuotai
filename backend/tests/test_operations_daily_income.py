@@ -1,0 +1,147 @@
+from contextlib import contextmanager
+from datetime import date
+from decimal import Decimal
+
+from openpyxl.utils.cell import get_column_letter, range_boundaries
+from sqlalchemy import delete, select
+
+from app.core.config import settings
+from app.core.deps import build_principal
+from app.core.response import bad_request
+from app.jobs import load_all, registry
+from app.models import OpsDailyReceipt, OpsProject, SysDict, SysUser
+from app.services import operations_daily_income as income, operations_daily_receipts as intake
+from tests.conftest import data
+
+
+def tab(kind, contents, merges=None):
+    name = "2026中信" if kind == "qr" else "2026"
+    labels = (["序号", "收款日期", "交易金额", "手续费", "实收金额", "备注", "项目"] if kind == "qr"
+              else ["序号", "收款日期", "收款银行", "汇款公司", "收入金额", "摘要", "项目"])
+    return {"id": kind + "-2026", "name": name, "merges": merges or [], "rows": [
+        {"row": number, "cells": row} for number, row in enumerate([[name], labels, *contents], 1)
+    ]}
+
+
+def test_original_formats_keep_net_money_dates_and_project_boundaries():
+    projects = [(1, "智慧校园"), (2, "体育综合"), (3, "阳光饭堂"), (4, "学科运营"), (5, "OA无纸化办公")]
+    bank = tab("bank", [
+        [1, 46312.5, "中行", "客户", "110.20", "智慧校园服务"],
+        [2, "2026/10/17", "中行", "客户", 200, "日常体测"],
+        [3, "2026/10/17", "中行", "结算账户", 2100, "智慧校园+体育跳绳，晖腾账户提现"],
+        [4, "2026/10/17", "中行", "客户", 1200, "智慧校园与体育跳绳"],
+        [5, "2026/10/17", "中行", "客户", 100, "项目服务", "阳光智慧饭堂"],
+        [6, "2026/10/17", "中行", "客户", 180, "学科项目"],
+        [7, "2026/10/17", "中行", "客户", 200, "无纸化办公"],
+        [8, "2026/10/17", "中行", "客户", 300, "学校设备采购"],
+        [None, None, None, None, 4390.2, "合计"],
+        [9],
+    ])
+    qr = tab("qr", [
+        [1, "2026-10-17", 100, .5, {"value": 99.50000000000001, "formula": "C3-D3"}, "跳绳"],
+        [2, None, 200, 1, 199, "智慧校园"],
+        [3, "2026-10-17", -50, 0, -50, "智慧校园退款"],
+        [4, "2026-10-17", 100, 0, 100, "智慧校园转错金额已退回"],
+        [5, "2026-10-17", 99, 0, "98.555", "智慧校园"],
+        [6, "2026-10-17", 50, 0, 50, "体育跳绳退款"],
+    ], ["B3:B4"])
+    bank_rows, bank_counts, _ = intake.report_rows("bank", [bank], projects)
+    qr_rows, qr_counts, _ = intake.report_rows("qr", [qr], projects)
+    assert dict(bank_counts) == {"rows": 8, "unassigned": 2, "excluded": 1, "summary": 1}
+    assert dict(qr_counts) == {"rows": 6, "excluded": 1, "invalid": 1, "unassigned": 1}
+    assert [row.project_id for row in bank_rows] == [1, 2, None, 3, 4, 5, None]
+    assert [(row.project_id, row.received_on, row.amount) for row in qr_rows] == [
+        (2, date(2026, 10, 17), Decimal("99.50")), (1, date(2026, 10, 17), Decimal("199.00")),
+        (1, date(2026, 10, 17), Decimal("-50.00")), (None, date(2026, 10, 17), Decimal("50.00"))]
+
+
+def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client, login, monkeypatch):
+    actor = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    campus = OpsProject(name="智慧校园", owner_id=actor.id)
+    sports = OpsProject(name="体育综合", owner_id=actor.id)
+    db.add_all((campus, sports))
+    db.commit()
+    monkeypatch.setattr(settings, "wecom_sync_reader_userid", actor.wecom_userid)
+    monkeypatch.setattr(type(settings), "source_mode", lambda self, name: "live")
+    monkeypatch.setattr(settings, "scheduler_sync_only", True)
+    fixtures = {
+        "bank": tab("bank", [[1, "2026-10-16", "中行", "客户", 500, "智慧校园"],
+                             [2, "2026-10-17", "中行", "客户", 99.5, "体育跳绳"]]),
+        "qr": tab("qr", [[1, "2026-10-17", 100, .5, 99.5, "体育跳绳"],
+                         [2, "2026-10-18", 20, 0, 20, "智慧校园"]]),
+    }
+    versions = {"bank": 100, "qr": 200}
+    calls = []
+    failure = False
+
+    @contextmanager
+    def bound(principal, binding):
+        assert principal.id == actor.id and binding == "test-bound-reader"
+
+        def fetch(method, params):
+            calls.append(method)
+            kind = params["docid"]
+            sheet = fixtures[kind]
+            if method == "sheet.version.get":
+                return {"version": versions[kind]}
+            if failure:
+                raise bad_request("测试企微权限失效")
+            width = len(sheet["rows"][1]["cells"])
+            if method == "sheet.workbook.get":
+                return {"sheets": [{"sheet_id": sheet["id"], "name": sheet["name"],
+                                     "range": f"A1:{get_column_letter(width)}{len(sheet['rows'])}"}]}
+            if method == "sheet.merge.get":
+                return {"merges": sheet["merges"]}
+            assert method == "sheet.cells.get"
+            _, top, _, bottom = range_boundaries(params["range"])
+            return {"actual_range": params["range"], "cells": [
+                row["cells"] + [None] * (width - len(row["cells"])) for row in sheet["rows"][top - 1:bottom]]}
+        yield {}, fetch
+
+    monkeypatch.setattr(income.reader, "_request", bound)
+    income.dict_service.put(db, income.JOB, income.CONFIG, {"reader_id": actor.id, "binding_id": "test-bound-reader",
+                            "documents": {"bank": "bank", "qr": "qr"}, "enabled": True})
+    db.commit()
+    try:
+        load_all()
+        assert registry.JOBS[income.JOB].automatic_sync
+        assert income.scheduled(db)["rows"] == 3
+        initial = list(db.scalars(select(OpsDailyReceipt).order_by(OpsDailyReceipt.id)))
+        assert [r.amount for r in initial] == [Decimal("500"), Decimal("99.50"), Decimal("20")]
+        calls.clear()
+        assert income.scheduled(db)["rows"] == 0
+        assert calls == ["sheet.version.get", "sheet.version.get"]
+
+        fixtures["bank"]["rows"][2]["cells"][4] = 501
+        fixtures["bank"]["rows"].append({"row": 5, "cells": [3, "2026-10-19", "中行", "新客户", 10, "智慧校园"]})
+        versions["bank"] += 1
+        assert income.scheduled(db)["rows"] == 1
+        versions["qr"] += 1
+        failure = True
+        assert income.scheduled(db)["status"] == "failed"
+        assert income.config(db)["versions"] == {"bank": "101", "qr": "200"}
+        assert len(db.scalars(select(OpsDailyReceipt)).all()) == 4
+
+        base = f"/api/v1/operations/{campus.id}/income/daily-receipts"
+        admin = login("admin")
+        assert client.get(base).status_code == 401
+        assert client.get(f"/api/v1/operations/{sports.id}/income/daily-receipts",
+                          headers=login("zhangzhenhua")).status_code in (403, 404)
+        result = data(client.get(base + "?month=2026-10&day=2026-10-16", headers=admin))
+        assert result["totals"] == {"bank": "510.00", "qr": "20.00", "total": "530.00"}
+        assert result["months"] == ["2026-10"]
+        assert result["details"]["items"][0]["id"] == initial[0].id
+        assert result["details"]["items"][0]["amount"] == "500.00"
+        assert result["source"]["error"] and result["source"]["poll_minutes"] == 120
+        assert all(row["date"] != "2026-10-17" for row in result["days"])
+        assert any(item["message"].startswith("已归属明细") for item in result["source"]["review"]["items"])
+        assert client.get(base + "?month=2026-10&day=2026-09-01", headers=admin).status_code == 400
+        sports_view = income.view(db, build_principal(actor), sports.id, "2026-10", date(2026, 10, 17), 1, 20)
+        assert sports_view["totals"]["total"] == "99.50"
+        assert sports_view["details"]["items"][0]["source"] == "qr"
+    finally:
+        db.execute(delete(OpsDailyReceipt))
+        db.execute(delete(SysDict).where(SysDict.dict_type == income.JOB))
+        db.delete(campus)
+        db.delete(sports)
+        db.commit()

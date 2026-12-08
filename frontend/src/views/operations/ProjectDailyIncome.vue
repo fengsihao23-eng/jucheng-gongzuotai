@@ -1,0 +1,202 @@
+<template>
+  <section v-loading="loading" class="daily-income" aria-label="项目日收入">
+    <header class="jc-row between wrap">
+      <div>
+        <h3>项目日收入</h3>
+        <p v-if="source?.synced_at" class="jc-small jc-muted">更新于 {{ datetime(source.synced_at) }}<template v-if="source.enabled"> · 每 {{ source.poll_minutes / 60 }} 小时检查</template></p>
+      </div>
+      <div class="jc-row wrap daily-controls">
+        <el-button v-if="source" @click="sourcesOpen = true">数据来源<span v-if="source.review?.count"> · {{ source.review.count }} 项待核对</span></el-button>
+        <el-select v-if="data?.months.length" :model-value="data.month" aria-label="查看收款月份" class="daily-month" @change="selectMonth">
+          <el-option v-for="period in data.months" :key="period" :label="monthLabel(period)" :value="period" />
+        </el-select>
+      </div>
+    </header>
+
+    <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon />
+    <template v-if="data?.count">
+      <div class="daily-metrics">
+        <div class="daily-metric primary"><span>本月实收</span><strong>{{ money(data.totals.total) }}</strong><small>{{ data.count }} 笔 · {{ data.days.length }} 天有收款</small></div>
+        <div class="daily-metric"><span>银行收款</span><strong>{{ money(data.totals.bank) }}</strong></div>
+        <div class="daily-metric"><span>二维码实收</span><strong>{{ money(data.totals.qr) }}</strong></div>
+      </div>
+      <section class="daily-chart">
+        <Chart :option="chart" height="208px" @click="pickChartDay" />
+      </section>
+      <el-table :data="data.days" stripe aria-label="按日汇总">
+        <el-table-column label="收款日期" prop="date" min-width="122" />
+        <el-table-column label="银行收款" min-width="125" align="right">
+          <template #default="{ row }">{{ money(row.bank) }}</template>
+        </el-table-column>
+        <el-table-column label="二维码实收" min-width="125" align="right">
+          <template #default="{ row }">{{ money(row.qr) }}</template>
+        </el-table-column>
+        <el-table-column label="当日合计" min-width="125" align="right">
+          <template #default="{ row }"><strong>{{ money(row.total) }}</strong></template>
+        </el-table-column>
+        <el-table-column label="笔数" prop="count" width="74" align="right" />
+        <el-table-column label="操作" width="92" align="center">
+          <template #default="{ row }"><el-button link type="primary" @click="showDay(row.date)">明细</el-button></template>
+        </el-table-column>
+      </el-table>
+    </template>
+    <el-empty v-else-if="data && !loading" :image-size="64" :description="source?.synced_at ? '该项目暂无已归属的日收入' : '等待企微收款原表同步'" />
+
+    <el-dialog v-model="dayOpen" :title="day + ' 收款明细'" width="min(760px, 96vw)" append-to-body @closed="clearDay">
+      <el-table v-loading="detailLoading" :data="details?.items || []" stripe>
+        <el-table-column label="来源" width="96">
+          <template #default="{ row }">{{ sourceLabels[row.source] }}</template>
+        </el-table-column>
+        <el-table-column label="实收金额" align="right" min-width="110">
+          <template #default="{ row }">{{ money(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="项目 / 摘要" min-width="172">
+          <template #default="{ row }">
+            <div v-if="row.project_label">{{ row.project_label }}</div>
+            <div v-if="row.memo && row.memo !== row.project_label" class="jc-muted">{{ row.memo }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="原表位置" min-width="115">
+          <template #default="{ row }">{{ row.sheet }} · 第 {{ row.row }} 行</template>
+        </el-table-column>
+      </el-table>
+      <el-alert v-if="detailError" :title="detailError" type="warning" :closable="false" />
+      <el-pagination v-if="details?.count > details?.size" :current-page="details.page" :page-size="details.size"
+        :total="details.count" layout="prev, pager, next" @current-change="loadDetails" />
+    </el-dialog>
+
+    <el-dialog v-model="sourcesOpen" title="日收入数据来源" width="min(620px, 96vw)" append-to-body @open="reviewPage = 1">
+      <ul class="daily-sources">
+        <li v-for="document in source?.documents" :key="document.kind">
+          <a v-if="document.url" :href="document.url" target="_blank" rel="noopener noreferrer">{{ document.title }}</a>
+          <span v-else>{{ document.title }}</span>
+        </li>
+      </ul>
+      <p v-if="source?.checked_at" class="jc-muted">最近检查 {{ datetime(source.checked_at) }}</p>
+      <p v-if="source?.review?.count">待核对 {{ source.review.count }} 项<template v-if="source.review.count > source.review.items.length">，下方显示前 {{ source.review.items.length }} 项</template></p>
+      <el-table v-if="reviewItems.length" :data="reviewItems" stripe max-height="330">
+        <el-table-column label="来源" width="96">
+          <template #default="{ row }">{{ sourceLabels[row.source] }}</template>
+        </el-table-column>
+        <el-table-column label="原表位置" min-width="118">
+          <template #default="{ row }">{{ row.sheet }} · 第 {{ row.row }} 行</template>
+        </el-table-column>
+        <el-table-column label="核对事项" prop="message" min-width="150" />
+      </el-table>
+      <el-pagination v-if="source?.review?.items.length > 20" v-model:current-page="reviewPage"
+        :page-size="20" :total="source.review.items.length" layout="prev, pager, next" />
+    </el-dialog>
+  </section>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import api from '@/api/client'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { datetime, money } from '@/utils/format'
+
+const props = defineProps({ projectId: Number, active: Boolean })
+const sourceLabels = { bank: '银行收款', qr: '二维码' }
+const data = ref(null), month = ref(''), error = ref(''), loading = ref(false)
+const sourcesOpen = ref(false), dayOpen = ref(false), day = ref(''), details = ref(null)
+const detailLoading = ref(false), detailError = ref('')
+const source = computed(() => data.value?.source)
+const reviewPage = ref(1)
+const reviewItems = computed(() => source.value?.review?.items.slice((reviewPage.value - 1) * 20, reviewPage.value * 20) || [])
+const warning = computed(() => error.value || source.value?.error || (source.value?.stale ? '企微检查延迟，当前显示上次同步数据' : ''))
+const monthLabel = value => value.slice(0, 4) + ' 年 ' + Number(value.slice(5)) + ' 月'
+const endpoint = computed(() => '/operations/' + props.projectId + '/income/daily-receipts')
+let reportRequest = 0, detailRequest = 0
+
+async function load(quiet = false) {
+  const id = ++reportRequest
+  if (!props.active) {
+    loading.value = false
+    return
+  }
+  if (!quiet) loading.value = true
+  try {
+    const result = await api.get(endpoint.value, { month: month.value || undefined }, { silent: true })
+    if (id !== reportRequest) return
+    data.value = result
+    error.value = ''
+  } catch (err) {
+    if (id === reportRequest) error.value = err.message || '暂时无法读取日收入'
+  } finally {
+    if (id === reportRequest) loading.value = false
+  }
+}
+
+watch(() => [props.projectId, props.active, month.value], () => load(), { immediate: true })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active && !loading.value })
+
+function selectMonth(value) {
+  month.value = value
+}
+
+const chartDays = computed(() => [...(data.value?.days || [])].reverse())
+const chart = computed(() => ({
+  animation: false,
+  legend: { data: ['银行收款', '二维码实收'], left: 0 },
+  tooltip: { trigger: 'axis', valueFormatter: value => money(value) },
+  grid: { left: 70, right: 18, top: 38, bottom: 27 },
+  xAxis: { type: 'category', data: chartDays.value.map(item => item.date.slice(5)), axisLabel: { hideOverlap: true } },
+  yAxis: { type: 'value', axisLabel: { formatter: value => Math.abs(value) >= 10000 ? value / 10000 + ' 万' : value } },
+  series: [['银行收款', 'bank', '#284989'], ['二维码实收', 'qr', '#379283']].map(([name, key, color]) => ({
+    name, type: 'bar', stack: 'received', barMaxWidth: 30, itemStyle: { color },
+    data: chartDays.value.map(item => Number(item[key])),
+  })),
+}))
+
+function pickChartDay(event) {
+  const item = chartDays.value[event.dataIndex]
+  if (item) showDay(item.date)
+}
+
+async function loadDetails(page) {
+  const id = ++detailRequest
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const result = await api.get(endpoint.value, { month: day.value.slice(0, 7), day: day.value, page }, { silent: true })
+    if (id === detailRequest) details.value = result.details
+  } catch (err) {
+    if (id === detailRequest) detailError.value = err.message || '暂时无法读取当日明细'
+  } finally {
+    if (id === detailRequest) detailLoading.value = false
+  }
+}
+
+function showDay(value) {
+  day.value = value
+  details.value = null
+  dayOpen.value = true
+  loadDetails(1)
+}
+
+function clearDay() {
+  detailRequest += 1
+  details.value = null
+}
+</script>
+
+<style scoped>
+.daily-income { display: grid; gap: 14px; }
+.daily-income h3 { margin: 2px 0; font-size: 18px; }
+.daily-income header p { margin: 5px 0 0; }
+.daily-controls { gap: 8px; }
+.daily-month { width: 134px; }
+.daily-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.daily-metric, .daily-chart { background: var(--jc-surface); border: 1px solid var(--jc-line); border-radius: 9px; padding: 14px; }
+.daily-metric { display: grid; align-content: start; gap: 6px; color: var(--jc-ink-2); }
+.daily-metric.primary { border-color: var(--jc-brand-100); background: var(--jc-brand-50); }
+.daily-metric strong { color: var(--jc-ink); font-size: clamp(17px, 2.6vw, 28px); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.daily-metric small { color: var(--jc-ink-3); }
+.daily-sources { margin: 0; padding-left: 20px; }
+.daily-sources li + li { margin-top: 6px; }
+@media (max-width: 600px) {
+  .daily-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .daily-metric.primary { grid-column: 1 / -1; }
+  .daily-metric, .daily-chart { padding: 10px; }
+}
+</style>

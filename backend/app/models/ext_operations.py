@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base, JSON, TimestampMixin
@@ -103,6 +103,26 @@ class OpsProjectIncome(TimestampMixin, Base):
     source: Mapped[str] = mapped_column(String(128))
     note: Mapped[str] = mapped_column(Text, default="")
     operator_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"))
+
+
+class OpsDailyReceipt(Base):
+    """Verified operations receipt from a pinned online workbook."""
+    __tablename__ = "ops_daily_receipt"
+    __table_args__ = (
+        UniqueConstraint("source", "sheet_id", "fingerprint", name="uq_ops_daily_receipt_source_row"),
+        Index("ix_ops_daily_receipt_project_date", "project_id", "received_on"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("ops_project.id"))
+    received_on: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(16, 2))
+    source: Mapped[str] = mapped_column(String(8))
+    sheet_id: Mapped[str] = mapped_column(String(200))
+    sheet_name: Mapped[str] = mapped_column(String(200))
+    source_row: Mapped[int] = mapped_column(Integer)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    project_label: Mapped[str] = mapped_column(String(500))
+    memo: Mapped[str] = mapped_column(String(1000))
 
 
 class OpsTask(TimestampMixin, Base):

@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from app.core.deps import build_principal
 from app.core.timeutil import now, today
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job, job
 from app.models import OpsProject, OpsTask, OpsTaskDiscussion, SysNotify, SysUser
 from app.services import notify_service, operations_service as ops
 from app.services.operations_notifications import needs_escalation
@@ -147,3 +147,9 @@ def weekly_digest(db, params):
 @job("operations_monthly_digest", "运营个人与项目月报", {"day": 1, "hour": 8, "minute": 20}, "每月 1 日 08:20")
 def monthly_digest(db, params):
     return generate_period_reports(db, "month")
+
+@data_sync_job("operations_daily_income_sync", "运营项目日收入企微同步", 22)
+def sync_daily_income(db, params):
+    from app.services import operations_daily_income
+
+    return operations_daily_income.scheduled(db)

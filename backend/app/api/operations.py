@@ -1,4 +1,5 @@
 """运营项目跟进：任务、学校基础资料、产品库及手工收入。"""
+from datetime import date
 from typing import Literal
 from decimal import Decimal
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
@@ -41,6 +42,18 @@ def operations_performance_income(project_id: int, p: Principal = Menu, db: Sess
     project = ops.get_project(db, p, project_id)
     content_scope.require(db, p, project, "income")
     return ok(operations_performance.project_income(db, p, project), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{project_id}/income/daily-receipts")
+def daily_receipts(project_id: int, month: str = Query("", pattern=r"^(?:20[0-9]{2}-(?:0[1-9]|1[0-2]))?$"),
+                   day: date | None = None, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+                   p: Principal = Menu, db: Session = Depends(get_db)):
+    from app.services import operations_daily_income
+
+    project = ops.get_project(db, p, project_id)
+    content_scope.require(db, p, project, "income")
+    return ok(operations_daily_income.view(db, p, project_id, month, day, page, size),
+              headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/warehouse")
