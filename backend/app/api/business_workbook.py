@@ -291,7 +291,7 @@ def collection_summary_report(body: CollectionSummaryIn, p: Principal = Depends(
 @router.get('/collections/progress-brief')
 def collection_progress_brief(page: int = Query(1, ge=1), size: int = Query(5, ge=1, le=30),
                               project_name: str = Query("", max_length=500),
-                              p: Principal = Depends(require_menu("contracts", "receivables")), db: Session = Depends(get_db)):
+                              p: Principal = Depends(require_menu("collections")), db: Session = Depends(get_db)):
     from app.services.workbook_query_report import collection_progress_brief as brief
     return ok(brief(db, p, page=page, size=size, project_name=project_name), headers=HEADERS)
 

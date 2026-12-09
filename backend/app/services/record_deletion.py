@@ -335,7 +335,7 @@ def _delete_other(db, p, kind, ident, ip):
     if kind == "sporadic-collection":
         from app.services import sporadic_collections
 
-        records.menu(p, "contracts", "receivables")
+        records.menu(p, "collections")
         if not (p.has_delete_grant or collection_service.can_request(p)):
             raise forbidden("无权删除零星回款")
         row = sporadic_collections.get_project(db, p, records.number(ident), lock=True)
@@ -353,7 +353,7 @@ def _delete_other(db, p, kind, ident, ip):
     if kind == "collection-thread":
         from app.services import collection_followups
 
-        records.menu(p, "contracts", "receivables")
+        records.menu(p, "collections")
         row = collection_followups._get(db, p, records.number(ident), lock=True)
         if row.author_id != p.id and not (p.has_delete_grant or collection_service.can_request(p)):
             raise forbidden("只有跟进发起人或获授权的管理人员可删除")

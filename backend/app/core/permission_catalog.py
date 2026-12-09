@@ -1,5 +1,7 @@
 """可配置的小项及操作归属；管理页面和运行时共用这份目录。"""
 
+from app.core.permissions import OPERATIONS_FEEDBACK
+
 OPERATION_SECTIONS = {
     "tasks": "任务情况 / 月度任务 / 当前待办", "team": "项目团队", "competitors": "对手信息",
     "progress": "项目进度", "reports": "周报 / 月报", "outreach": "市场开拓",
@@ -13,11 +15,12 @@ MENU_SECTIONS = {"operations": OPERATION_SECTIONS}
 
 BUTTON_MENUS = {
     "portal": ["record:manage", "record:delete"],
-    "operations": ["operations:manage", "operations:archive", "operations:approve"],
+    "operations": [OPERATIONS_FEEDBACK, "operations:manage", "operations:archive", "operations:approve"],
     "market": ["project:key"],
     "reviews": ["review:write"], "intel": ["intel:write"],
     "contracts": ["contracts:write", "contracts:export", "contracts:archive"],
-    "receivables": ["collections:request", "receivables:invoice", "receivables:receipt", "receivables:correct", "receivables:source"],
+    "collections": ["collections:request"],
+    "receivables": ["receivables:invoice", "receivables:receipt", "receivables:correct", "receivables:source"],
     "expenses": ["expense:allocate"], "flows": ["flows:import", "flows:match"],
     "journal": ["journal:write"], "finance_data": ["finance:sync", "tax:upload"],
     "profit": ["cost:write"], "reports": ["report:generate"], "board": ["board:target"],

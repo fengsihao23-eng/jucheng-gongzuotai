@@ -6,6 +6,8 @@ portal：门户卡片方案键，见 sys_dict(portal_cards)。
 
 SYSTEM_MANAGEMENT_ROLE = "SYS-MGMT"
 RECORD_DELETE_BUTTON = "record:delete"
+OPERATIONS_FEEDBACK = "operations:feedback"
+INDEPENDENT_MODULES = frozenset(("collections", "approvals"))
 PROJECT_PAGE_MENUS = ("projects", "general_projects", "history_projects", "tender_projects")
 PROJECT_MENUS = {"operations", "market", *PROJECT_PAGE_MENUS}
 PROJECT_PRIVILEGED_ACCOUNTS = {"SZGLY", "ken", "ZhuDanDan", "FengSiHao"}
@@ -13,7 +15,7 @@ TECHNICAL_DEPARTMENT = "技术服务部"
 
 MENUS = {
     "portal": "工作台", "board": "经营看板", "reports": "报表中心",
-    "contracts": "合同台账", "opportunities": "商机信息", "performance": "业绩与运营",
+    "contracts": "经营业绩", "collections": "回款情况", "approvals": "审批台账", "opportunities": "商机信息", "performance": "业绩与运营",
     "expenses": "报销归集", "flows": "流水核对", "journal": "出纳日记账", "finance_data": "财务数据",
     "profit": "项目利润", "receivables": "开票回款", "submissions": "汇报提交", "projects": "项目台账", "market": "重点项目",
     "general_projects": "一般项目", "history_projects": "历史项目", "tender_projects": "招标与在建",
@@ -28,7 +30,7 @@ BUTTONS = {
     "record:manage": "在已授权的业务记录中提出跟进要求",
     RECORD_DELETE_BUTTON: "删除已获准查看的业务记录",
     "operations:manage": "新建及管理参与的运营项目", "operations:view_all": "旧版运营项目范围设置",
-    "operations:archive": "作废与恢复运营任务", "operations:approve": "审核运营任务",
+    OPERATIONS_FEEDBACK: "反馈运营任务", "operations:archive": "作废与恢复运营任务", "operations:approve": "审核运营任务",
     "project:key": "管理重点项目", "project:weekly": "导出项目周进度", "milestone:write": "维护项目节点",
     "feedback:write": "登记项目进展", "review:write": "编辑项目复盘", "intel:write": "维护竞品情报",
     "contracts:write": "编辑合同", "contracts:export": "导出合同", "contracts:archive": "归档合同",
@@ -104,6 +106,22 @@ ROLE_DEFS: dict[str, dict] = {
     SYSTEM_MANAGEMENT_ROLE: {"name": "系统管理授权", "dept": "*", "portal": "employee", "data_scope": "self",
                              "menus": ["admin"], "buttons": []},
 }
+
+def default_independent_modules(menus):
+    """Defaults that preserve the entry points available before the menu split."""
+    grants = set()
+    if "contracts" in menus or "receivables" in menus:
+        grants.add("collections")
+    if "contracts" in menus:
+        grants.add("approvals")
+    return grants
+
+
+for role in ROLE_DEFS.values():
+    role["menus"].extend(sorted(default_independent_modules(role["menus"]) - set(role["menus"])))
+    if "*" not in role["buttons"]:
+        role["buttons"].append(OPERATIONS_FEEDBACK)
+
 
 # 首次登录按部门映射默认角色（FR-01-06）
 DEPT_DEFAULT_ROLE = {"ZB": "ZB-02", "CW": "CW-03", "SC": "SC-02", "YX": "YX-01", "CP": "CP-01",

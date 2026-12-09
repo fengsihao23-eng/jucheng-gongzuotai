@@ -17,6 +17,7 @@ from app.core.audit import log_op
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.deps import build_principal
+from app.core.permissions import INDEPENDENT_MODULES, OPERATIONS_FEEDBACK, default_independent_modules
 from app.core.response import BizError, bad_request, conflict, encode, forbidden
 from app.core.security import create_jwt
 from app.core.storage import file_brief, save_bytes
@@ -62,8 +63,16 @@ def actor_signature(user_id):
 
 
 def principal_signature(db, p):
-    value = {"menus": sorted(p.menus), "buttons": sorted(p.buttons), "scope": p.data_scope, "department": p.user.department_id,
-             "all_project_access": p.can_view_all_projects}
+    # A deployment that only converts existing access to equivalent grants
+    # keeps historic sessions readable. Explicit changes still revoke them.
+    menus = p.menus - INDEPENDENT_MODULES
+    value = {"menus": sorted(menus), "buttons": sorted(p.buttons - {OPERATIONS_FEEDBACK}), "scope": p.data_scope,
+             "department": p.user.department_id, "all_project_access": p.can_view_all_projects}
+    changes = (p.menus & INDEPENDENT_MODULES) ^ default_independent_modules(menus)
+    if changes:
+        value["module_access_changes"] = sorted(changes)
+    if not p.can(OPERATIONS_FEEDBACK):
+        value["operations_feedback"] = False
     if p.sections is not None:
         value["sections"] = p.sections
     from app.services import operations_service as ops, operations_scope as scope

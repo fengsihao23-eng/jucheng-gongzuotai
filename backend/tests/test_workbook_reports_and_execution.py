@@ -242,7 +242,7 @@ def test_sporadic_collections_use_scoped_list_and_shared_feedback(client, login,
         user = SysUser(wecom_userid="sporadic-" + uuid4().hex[:10], name=name, status=1, workbench_enabled=True)
         db.add(user)
         db.flush()
-        db.add(SysUserPermission(user_id=user.id, menus=["receivables"], buttons=[], data_scope="self"))
+        db.add(SysUserPermission(user_id=user.id, menus=["collections"], buttons=[], data_scope="self"))
         db.commit()
         return user.id, {"Authorization": "Bearer " + create_jwt(user.id)[0]}
 

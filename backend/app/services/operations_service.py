@@ -6,6 +6,7 @@ from sqlalchemy import delete, or_, select, update
 
 from app.core.audit import log_op, snapshot
 from app.core.permissions import PROJECT_PRIVILEGED_ACCOUNTS
+from app.core.permissions import OPERATIONS_FEEDBACK
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import TZ, now, today
 from app.models import (OpsEquipment, OpsImportBatch, OpsIncome, OpsMember, OpsOutreachGoal, OpsProduct, OpsProject, OpsProjectIncome,
@@ -458,9 +459,15 @@ def get_task(db, p, task_id, *, lock=False, archived=False):
     return task
 
 
-def can_feedback(db, p, project, task):
-    r = role(db, p, project)
-    return task.approval_status == "approved" and (r == "manager" or (r in {"member", "reviewer"} and task.owner_id == p.id))
+def can_feedback(db, p, project, task, *, viewer_role=None):
+    if not p.can(OPERATIONS_FEEDBACK) or task.approval_status != "approved":
+        return False
+    current = viewer_role or role(db, p, project)
+    if current in {"manager", "member", "reviewer"}:
+        return True
+    # A project-team observer is distinct from an outsider with global read access.
+    return current == "viewer" and db.scalar(select(OpsMember.id).where(
+        OpsMember.user_id == p.id, OpsMember.project_id == project.id)) is not None
 
 
 def _event(db, p, task, kind, content, next_step=""):
@@ -613,7 +620,7 @@ def feedback(db, p, task_id, body, *, uploads=None):
     project = get_project(db, p, task.project_id, lock=True)
     active(project)
     if not can_feedback(db, p, project, task):
-        raise forbidden("仅任务负责人或项目管理员可反馈")
+        raise forbidden("当前账号没有这条运营任务的反馈权限")
     if body.expected_revision is not None and task.revision != body.expected_revision:
         raise conflict("任务在反馈期间已更新，请核对最新进展后再提交")
     if task.status == "done":
@@ -684,7 +691,7 @@ def task_dict(db, p, project, task, updates=None, viewer_role=None, delay=None, 
             "progress": effective_task_progress(task),
             "owner_name": task.owner.name, "school_name": task.school.name if task.school else "",
             "last_feedback_at": task.last_feedback_at, "overdue": overdue, "needs_update": schedule["needs_feedback"], **cadence, **schedule,
-            "can_feedback": project.status == "active" and not finished and (my_role == "manager" or (my_role in {"member", "reviewer"} and task.owner_id == p.id)),
+            "can_feedback": not finished and can_feedback(db, p, project, task, viewer_role=my_role),
             "can_edit": not archived and project.status == "active" and task.status != "done" and (my_role == "manager" or (task.source == "self" and task.creator_id == p.id and my_role in {"member", "reviewer"})),
             "can_review": not archived and project.status == "active" and stage is not None, "review_stage": stage,
             "department_reviewer_name": task.department_reviewer.name if task.department_reviewer else None,

@@ -19,7 +19,7 @@ class Module:
 MODULES = {
     "portal": Module("工作台", "总览", "/", ("portal",), "通知"),
     "contracts": Module("经营业绩", "经营", "/contracts", ("contracts",), "合同台账", "contracts"),
-    "collections": Module("回款情况", "经营", "/collections", ("contracts", "receivables"), "回款明细", "collections"),
+    "collections": Module("回款情况", "经营", "/collections", ("collections",), "回款明细", "collections"),
     "opportunities": Module("商机信息", "经营", "/opportunities", ("opportunities",), "市场商机", "opportunities"),
     "tender_projects": Module("招标与在建", "经营", "/tender-projects", ("tender_projects",), "招标项目", "tender"),
     "competitor_projects": Module("对手信息", "经营", "/tender-projects", ("competitor_projects",), "竞争对手"),
@@ -45,7 +45,7 @@ MODULES = {
     "hr": Module("人事中心", "部门场景", "/hr", ("hr",), "人员花名册"),
     "reports": Module("报表中心", "报表与记录", "/reports", ("reports",), "报表"),
     "submissions": Module("汇报提交", "报表与记录", "/submissions", ("submissions",), "工作汇报"),
-    "approvals": Module("审批台账", "报表与记录", "/approvals", ("contracts",), "审批编号"),
+    "approvals": Module("审批台账", "报表与记录", "/approvals", ("approvals",), "审批编号"),
     "performance": Module("业绩与运营", "报表与记录", "/performance", ("performance",), "业绩", "performance"),
     "clean": Module("数据清洗", "报表与记录", "/clean", ("clean",), "数据登记"),
     "operation_records": Module("操作记录", "报表与记录", "/operation-records", ("operation_records",), "平台管理方案"),

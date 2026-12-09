@@ -266,7 +266,7 @@ def restore_operation_task(task_id: int, request: Request, p: Principal = Menu, 
 @router.post("/tasks/{task_id}/feedback")
 def operation_feedback(task_id: int, p: Principal = Menu, db: Session = Depends(get_db),
                        submission: FeedbackPayload[FeedbackIn] = Depends(feedback_payload(FeedbackIn))):
-    """提交本人负责的任务反馈，保留节点完成记录、结果和下一步安排。"""
+    """反馈本人有权查看且可反馈的项目任务，保留节点完成记录、结果和下一步安排。"""
     ops.feedback(db, p, task_id, submission.body, uploads=submission.uploads)
     submission.uploads.commit(db)
     return ok(ops.task_detail(db, p, task_id))
@@ -315,7 +315,7 @@ def draft_feedback(task_id: int, body: DraftIn, p: Principal = Menu, db: Session
     task = ops.get_task(db, p, task_id)
     project = ops.get_project(db, p, task.project_id)
     if not ops.can_feedback(db, p, project, task):
-        raise forbidden("仅任务负责人或项目管理员可整理反馈")
+        raise forbidden("当前账号没有这条运营任务的反馈权限")
     return ok(followups.draft_progress(body.text))
 
 

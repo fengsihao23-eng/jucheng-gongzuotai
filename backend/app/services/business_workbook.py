@@ -34,7 +34,7 @@ VIEWS = {
     "tender": {"tender", "pending"},
     "board": set(layout.PROFILES),
 }
-MENUS = {"contracts": ("contracts",), "collections": ("contracts", "receivables"),
+MENUS = {"contracts": ("contracts",), "collections": ("collections",),
          "performance": ("performance",), "opportunities": ("opportunities",),
          "tender": ("tender_projects",), "board": ("board",)}
 DEFAULTS = {"tender": "tender"}

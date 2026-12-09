@@ -35,7 +35,7 @@ def _eligible(user):
     if not user:
         return False
     owner = build_principal(user)
-    return owner.has_menu("contracts") or owner.has_menu("receivables")
+    return owner.has_menu("collections")
 
 
 def options(db, p):

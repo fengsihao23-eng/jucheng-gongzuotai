@@ -256,7 +256,7 @@
             <el-checkbox v-for="(v, k) in roles.menus" :key="k" :value="k">{{ v }}</el-checkbox>
           </el-checkbox-group>
         </el-form-item>
-        <el-form-item label="按钮权限"><el-select v-model="roleForm.buttons" multiple filterable allow-create style="width: 100%"><el-option v-for="(label, code) in PRIVILEGES" :key="code" :value="code" :label="label" /></el-select></el-form-item>
+        <el-form-item label="按钮权限"><el-select v-model="roleForm.buttons" multiple filterable allow-create style="width: 100%"><el-option v-for="(label, code) in { ...PRIVILEGES, ...roles.buttons }" :key="code" :value="code" :label="label" /></el-select></el-form-item>
       </el-form>
       <template #footer><el-button @click="roleDlg = false">取消</el-button><el-button type="primary" @click="saveRole">保存</el-button></template>
     </el-dialog>

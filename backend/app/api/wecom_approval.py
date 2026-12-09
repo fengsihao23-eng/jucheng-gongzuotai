@@ -68,7 +68,7 @@ def submit(body: SubmitBody, request: Request = None, p: Principal = Depends(get
 # ---------------------------------------------------------------- 审批台账（同步记录）
 STATUS_TEXT = {1: "审批中", 2: "已通过", 3: "已驳回", 4: "已撤销"}
 DISPATCH_TEXT = {0: "待处理", 1: "已登记台账", 2: "登记失败", 3: "无需处理"}
-LedgerMenu = Depends(require_menu("contracts"))
+LedgerMenu = Depends(require_menu("approvals"))
 
 
 @router.get("/records")

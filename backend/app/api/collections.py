@@ -16,7 +16,7 @@ from app.services import collection_service as service
 from app.services import sporadic_collections as sporadic
 
 router = APIRouter(prefix="/collections", tags=["回款台账"])
-Menu = Depends(require_menu("contracts", "receivables"))
+Menu = Depends(require_menu("collections"))
 HEADERS = {"Cache-Control": "no-store"}
 
 

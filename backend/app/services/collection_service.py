@@ -118,7 +118,8 @@ def board(db, p, *, year, basis, bucket, keyword, owner_id, state, page, size):
 
 
 def can_request(p):
-    return p.is_admin or p.can("collections:request") or p.can("contracts:write") or p.can("receivables:correct")
+    return p.has_menu("collections") and (p.is_admin or p.can("collections:request") or
+                                        p.can("contracts:write") or p.can("receivables:correct"))
 
 
 def _item(db, p, contract_id, plan_key, *, lock=False):
@@ -137,7 +138,7 @@ def _item(db, p, contract_id, plan_key, *, lock=False):
 
 def read_entry(db, p, entry):
     followup = db.get(BizCollectionFollowup, entry.followup_id)
-    if not followup or not any(p.has_menu(menu) for menu in ("contracts", "receivables")):
+    if not followup or not p.has_menu("collections"):
         raise not_found("回款跟进")
     _item(db, p, followup.contract_id, followup.plan_key)
 
@@ -146,7 +147,7 @@ def _eligible(db, c, u):
     if not u or u.status != 1 or u.is_deleted:
         return False
     recipient = build_principal(u)
-    if not (recipient.has_menu("contracts") or recipient.has_menu("receivables")):
+    if not recipient.has_menu("collections"):
         return False
     return bool(db.scalar(scoped(recipient).with_only_columns(BizContract.id).where(BizContract.id == c.id)))
 

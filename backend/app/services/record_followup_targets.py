@@ -389,7 +389,7 @@ def resolve(db, p, kind, ref, *, lock=False):
         row = _job(db, p, number(ident))
         return Record(kind, str(row.id), "清洗任务详情", row.filename, "数据清洗", owners(row.created_by), p.can("clean:import"), path="/clean")
     if kind == "approval":
-        menu(p, "contracts")
+        menu(p, "approvals")
         row = db.scalar(select(m.SyncWecomApproval).where(m.SyncWecomApproval.sp_no == ident))
         if not row:
             raise not_found("审批单")
@@ -407,14 +407,14 @@ def resolve(db, p, kind, ref, *, lock=False):
         return Record(kind, str(row.id), "回款跟进详情", row.contract_name, "回款情况", owners(row.author_id, row.recipient_id),
                       collection_service.can_request(p), path=f"/collections/followups/{row.id}")
     if kind == sporadic_collections.KIND:
-        menu(p, "contracts", "receivables")
+        menu(p, "collections")
         row = sporadic_collections.get_project(db, p, number(ident), lock=lock)
         fields = facts(row, (("截止日期", "due_on"), ("预计回款（元）", "expected_amount"), ("客户", "customer")))
         return Record(kind, str(row.id), "零星回款任务详情", row.name, "零星回款", owners(row.owner_id),
                       writer=row.owner_id == p.id, manager=collection_service.can_request(p), facts=fields,
                       context=row.requirements, path=f"/collections/sporadic?project={row.id}")
     if kind == "legacy-collection":
-        menu(p, "contracts", "receivables")
+        menu(p, "collections")
         contract_id, sep, plan = ident.partition(":")
         if not sep or not plan.isascii() or not plan.isdigit() or len(plan) > 18:
             raise bad_request("缺少回款计划编号")

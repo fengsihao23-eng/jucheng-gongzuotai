@@ -5,7 +5,7 @@ export const MENU_GROUPS = [
     title: '经营',
     items: [
       { key: 'contracts', path: '/contracts', label: '经营业绩' },
-      { key: 'contracts', anyMenu: ['contracts', 'receivables'], path: '/collections', label: '回款情况' },
+      { key: 'collections', path: '/collections', label: '回款情况' },
       { key: 'opportunities', path: '/opportunities', label: '商机信息' },
       { key: 'tender_projects', path: '/tender-projects', label: '招标与在建', hint: '控制「招标项目」和「在建项目」页签。对手信息可单独授权。' },
       { key: 'competitor_projects', label: '对手信息', permissionOnly: true, hint: '在「招标与在建」页打开。' },
@@ -49,7 +49,7 @@ export const MENU_GROUPS = [
     items: [
       { key: 'reports', path: '/reports', label: '报表中心' },
       { key: 'submissions', path: '/submissions', label: '汇报提交' },
-      { key: 'contracts', path: '/approvals', label: '审批台账' },
+      { key: 'approvals', path: '/approvals', label: '审批台账' },
       { key: 'performance', path: '/performance', label: '业绩与运营' },
       { key: 'clean', path: '/clean', label: '数据清洗' },
       { key: 'operation_records', path: '/operation-records', label: '操作记录' },

@@ -25,7 +25,7 @@ def test_individual_grant_enables_deletion_without_creating_write_permissions(cl
     actor = SysUser(wecom_userid=f"delete-grant-{uuid4().hex[:10]}", name="删除专项验收", workbench_enabled=True)
     db.add(actor)
     db.flush()
-    grant = SysUserPermission(user_id=actor.id, menus=["market", "projects", "receivables", "service"],
+    grant = SysUserPermission(user_id=actor.id, menus=["market", "projects", "collections", "receivables", "service"],
                               buttons=[], data_scope="all")
     db.add(grant)
     db.commit()

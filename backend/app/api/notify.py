@@ -68,7 +68,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
             SysNotify.ref_type.in_(task_notice) & visible_task,
             SysNotify.ref_type.in_(discussion_types) & visible_discussion,
             (SysNotify.ref_type == "ops_digest") & SysNotify.ref_id.in_(report_ids),
-            (SysNotify.ref_type == "collection_entry") & visible_collection & (p.has_menu("contracts") or p.has_menu("receivables"))))
+            (SysNotify.ref_type == "collection_entry") & visible_collection & p.has_menu("collections")))
     if hidden_reports:
         q = q.where(or_(SysNotify.ref_type.is_distinct_from("rpt_report"), SysNotify.ref_id.not_in(hidden_reports)))
     unread_n = db.scalar(select(func.count()).select_from(q.where(SysNotify.read_status.is_(False)).subquery()))

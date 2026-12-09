@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.deps import build_principal
+from app.core.permissions import OPERATIONS_FEEDBACK
 from app.core.response import BizError
 from app.core.timeutil import TZ
 from app.models import OpsTask, SysNotify, SysUser
@@ -180,17 +181,69 @@ def test_feedback_advances_node_progress_and_reads_existing_completed_nodes(clie
     assert submit("方案已确认", [], "done")["progress"] == 100
 
 
-def test_feedback_rejects_other_members_and_foreign_nodes(client, login, db, project):
-    t = task(client, login, db, project)
+def test_team_members_can_feedback_and_foreign_nodes_are_rejected(client, login, db, project):
+    t = task(client, login, db, project, visibility="team", due_date="2026-10-19")
+    assert t["overdue"]
     member(client, login, db, project, "yangyue")
-    assert report(client, login, t, "yangyue").status_code == 403
     member(client, login, db, project, "caofang", "viewer")
-    assert report(client, login, t, "caofang").status_code == 403
     other = task(client, login, db, project, nodes=[{"name": "其他任务节点", "due_date": "2026-10-24"}])
     assert report(client, login, t, completed_node_ids=[other["nodes"][0]["id"]]).status_code == 400
     assert data(client.get(f"{BASE}/tasks/{t['id']}", headers=login("xiekai")))["status"] == "todo"
     assert report(client, login, t, content="   ").status_code == 400
     assert report(client, login, t, status="doing", progress=100).status_code == 400
+
+    for name in ("yangyue", "caofang"):
+        detail = data(client.get(f"{BASE}/tasks/{t['id']}", headers=login(name)))
+        assert detail["can_feedback"] and not detail["can_edit"] and not detail["can_review"]
+        updated = data(report(client, login, t, name, expected_revision=detail["revision"]))
+        assert updated["owner_id"] == t["owner_id"]
+        assert updated["updates"][0]["author_name"] == db.get(SysUser, uid(db, name)).name
+
+    restricted = task(client, login, db, project, visibility="selected", viewer_ids=[uid(db, "xiekai")])
+    assert report(client, login, restricted, "yangyue").status_code == 404
+
+
+def test_personal_feedback_switch_revokes_current_session_without_changing_visibility(client, login, db, project):
+    t = task(client, login, db, project)
+    member(client, login, db, project, "yangyue")
+    user_id = uid(db, "yangyue")
+    root = f"/api/v1/admin/users/{user_id}"
+    admin, staff = login("admin"), login("yangyue")
+    baseline = data(client.get(root + "/effective-permissions", headers=admin))
+    permissions = baseline["individual_permissions"] or baseline["inherited_permissions"]
+    assert OPERATIONS_FEEDBACK in permissions["buttons"]
+
+    def save(current, grant):
+        return data(client.put(root + "/permissions", headers=admin, json={
+            "role_codes": baseline["assigned_roles"],
+            "expected_revision": current["permission_revision"], "permissions": grant,
+        }))
+
+    current = save(baseline, {**permissions, "buttons": [
+        key for key in permissions["buttons"] if key != OPERATIONS_FEEDBACK]})
+    try:
+        detail_path = f"{BASE}/tasks/{t['id']}"
+        assert not data(client.get(detail_path, headers=staff))["can_feedback"]
+        assert report(client, login, t, "yangyue").status_code == 403
+        assert client.post(detail_path + "/draft", headers=staff, json={"text": "进展"}).status_code == 403
+    finally:
+        save(current, baseline["individual_permissions"])
+    assert data(client.get(detail_path, headers=staff))["can_feedback"]
+
+
+def test_global_project_view_does_not_grant_nonmembers_feedback(client, login, db, project):
+    t = task(client, login, db, project)
+    person = db.get(SysUser, uid(db, "chenjing"))
+    old_access = person.all_project_access
+    person.all_project_access = True
+    db.commit()
+    try:
+        detail = data(client.get(f"{BASE}/tasks/{t['id']}", headers=login("chenjing")))
+        assert not detail["can_feedback"]
+        assert report(client, login, t, "chenjing").status_code == 403
+    finally:
+        person.all_project_access = old_access
+        db.commit()
 
 
 def test_member_removal_transfer_and_revocation(client, login, db, project):
