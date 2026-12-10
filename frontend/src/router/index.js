@@ -43,6 +43,10 @@ const pages = [
   { path: 'tender', name: 'tender', component: () => import('@/views/Tender.vue'), meta: { menu: 'tender', title: '标书助手' } },
   { path: 'technical-orders', name: 'technical-orders', component: () => import('@/views/TechnicalOrders.vue'), meta: { menu: 'technical_orders', title: '技术部工单' } },
   { path: 'service', name: 'service', component: () => import('@/views/Service.vue'), meta: { menu: 'service', title: '客服工单' } },
+  // 客服部工作模块（R7）：三个新页面均跟随「客服工单」权限（menu: service）
+  { path: 'service/consult', name: 'cs-consult', component: () => import('@/views/cs/ConsultOverview.vue'), meta: { menu: 'service', title: '日常咨询记录' } },
+  { path: 'service/xft', name: 'cs-xft', component: () => import('@/views/cs/XftOverview.vue'), meta: { menu: 'service', title: '校付通咨询总汇' } },
+  { path: 'service/performance', name: 'cs-performance', component: () => import('@/views/cs/CsPerformance.vue'), meta: { menu: 'service', title: '客服绩效' } },
   { path: 'hr', name: 'hr', component: () => import('@/views/Hr.vue'), meta: { menu: 'hr', title: '人事中心' } },
   { path: 'kb', name: 'kb', component: () => import('@/views/Kb.vue'), meta: { menu: 'kb', title: '知识库' } },
   { path: 'imports', name: 'imports', component: () => import('@/views/Imports.vue'), meta: { menu: 'imports', title: '资料导入' } },

@@ -5,10 +5,23 @@
       <nav>
         <template v-for="g in groups" :key="g.title">
           <div v-if="g.title" class="gt">{{ g.title }}</div>
-          <router-link v-for="m in g.items" :key="m.path" :to="m.path" class="item"
-                       :class="{ active: isActive(m) }">
-            <span class="bar" />{{ m.label }}
-          </router-link>
+          <template v-for="m in g.items" :key="m.path || m.label">
+            <!-- 无 path 的项按分组标题渲染：纯文字、不可点击，样式同「部门场景」 -->
+            <div v-if="!m.path" class="gt">{{ m.label }}</div>
+            <router-link v-else :to="m.path" class="item" :class="{ active: isActive(m) }">
+              <span class="bar" />{{ m.label }}
+            </router-link>
+            <!-- 假子菜单（R7）：缩进显示、始终展开，无展开收起图标；仅「客服部」配置了 children -->
+            <template v-if="m.children">
+              <template v-for="c in visibleChildren(m)" :key="'c-' + c.label">
+                <a v-if="c.alarm" class="item sub" :class="{ active: isAlarmActive }" href="javascript:void(0)"
+                   @click="openAlarm"><span class="bar" />{{ c.label }}</a>
+                <router-link v-else :to="c.path" class="item sub" :class="{ active: isChildActive(c) }">
+                  <span class="bar" />{{ c.label }}
+                </router-link>
+              </template>
+            </template>
+          </template>
         </template>
       </nav>
       <div class="side-foot jc-muted jc-small">
@@ -119,7 +132,31 @@ const groups = computed(() =>
       key === 'market' ? auth.canAccessKeyProjects : auth.hasMenu(key), profile.value?.is_admin)) }))
     .filter(group => group.items.length),
 )
-const isActive = (m) => (m.path === '/' ? route.path === '/' : route.path === m.path || route.path.startsWith(m.path + '/'))
+const isAlarmActive = computed(() => route.name === 'operation-detail' && route.query.tab === 'arrears')
+const isActive = (m) => {
+  if (m.alarm) return false
+  // 「一键报警欠费催收」标签页时只高亮该子菜单，其它菜单（含运营项目）不高亮（PRD 4.4 规则 4）
+  if (isAlarmActive.value) return false
+  // 有假子菜单的上级：只在精确进入原页面时高亮；子页面只高亮对应子菜单
+  if (m.children && m.path !== '/') return route.path === m.path
+  return m.path === '/' ? route.path === '/' : route.path === m.path || route.path.startsWith(m.path + '/')
+}
+const isChildActive = (c) => !c.alarm && route.path === c.path
+
+// 「一键报警欠费催收」入口：页面框架加载时询问后端能否查看与项目编号（D1）；
+// 能查看才显示入口，调用失败不显示、不影响其它菜单（技术方案 6.1）
+const alarmEntry = ref(null)
+const visibleChildren = (m) => (m.children || []).filter((c) =>
+  c.alarm ? Boolean(alarmEntry.value?.accessible && alarmEntry.value?.project_id) : auth.hasMenu(c.key))
+function openAlarm() {
+  const pid = alarmEntry.value?.project_id
+  if (pid) router.push(`/operations/${pid}?tab=arrears`)
+}
+async function loadAlarmEntry() {
+  if (!auth.hasMenu('service')) { alarmEntry.value = null; return }
+  try { alarmEntry.value = await api.get('/cs-workbench/alarm-entry', null, { silent: true }) }
+  catch { alarmEntry.value = null }
+}
 
 async function pollUnread() {
   try {
@@ -151,6 +188,7 @@ async function onCmd(c) {
 let timer
 onMounted(async () => {
   pollUnread()
+  loadAlarmEntry()
   timer = setInterval(pollUnread, 60000)
   try { mode.value = (await fetch('/health').then((r) => r.json())).mode } catch { /* ignore */ }
 })
@@ -174,6 +212,12 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
 .item .bar { position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 1px; background: transparent; }
 .item.active { background: var(--jc-brand-50); color: var(--jc-brand); font-weight: 500; }
 .item.active .bar { background: var(--jc-brand); }
+/* 假子菜单：缩进、略矮、字号略小、颜色略浅（R7） */
+.item.sub { padding-left: 26px; height: 30px; font-size: 13px; color: var(--jc-ink-3); }
+.item.sub .bar { left: 12px; top: 7px; bottom: 7px; }
+.item.sub:hover { background: var(--jc-surface-2); color: var(--jc-ink-2); }
+.item.sub.active { background: var(--jc-brand-50); color: var(--jc-brand); font-weight: 500; }
+.item.sub.active .bar { background: var(--jc-brand); }
 .side-foot { padding: 12px 18px; border-top: 1px solid var(--jc-line-2); line-height: 1.7; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }

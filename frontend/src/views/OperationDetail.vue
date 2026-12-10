@@ -106,6 +106,11 @@ const maintenanceSections = computed(() => [
   { key: 'customers', label: '客户资料维护' },
 ])
 watch(() => route.query.digest, value => { if (value && canSection('reports')) tab.value = 'digest' })
+// 支持按网址参数选中标签（R8）：侧边栏「一键报警欠费催收」通过 /operations/:id?tab=arrears 直达欠款维护；
+// tab 指定了当前账号看不到的标签时，由下方 visibleTabs 回退逻辑自动改为第一个可见标签
+watch(() => route.query.tab, value => {
+  if (value && !route.query.digest) tab.value = String(value)
+})
 watch(visibleTabs, tabs => {
   if (!tabs.includes(tab.value) && project.value) tab.value = tabs[0] || ''
 })
@@ -130,7 +135,7 @@ watch(() => route.params.id, id => {
   project.value = null
   incomePeriod.value = 'month'
   incomePanels.value = []
-  tab.value = route.query.digest ? 'digest' : 'tasks'
+  tab.value = route.query.digest ? 'digest' : (route.query.tab ? String(route.query.tab) : 'tasks')
   load()
 }, { immediate: true })
 useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => Boolean(route.params.id) })

@@ -40,7 +40,16 @@ export const MENU_GROUPS = [
     items: [
       { key: 'tender', path: '/tender', label: '标书助手' },
       { key: 'technical_orders', path: '/technical-orders', label: '技术部工单' },
-      { key: 'service', path: '/service', label: '客服工单' },
+      // 客服部是不可点击的分组标签（同「部门场景」标题），不挂页面链接；
+      // children 由 MainLayout 缩进展示、始终展开，权限配置页只读取本层 key/label。
+      {
+        key: 'service', label: '客服部',
+        children: [
+          { key: 'service', path: '/service/consult', label: '日常咨询总汇' },
+          { key: 'service', path: '/service/xft', label: '校付通咨询总汇' },
+          { key: 'service', path: '/service/performance', label: '客服绩效' },
+        ],
+      },
       { key: 'hr', path: '/hr', label: '人事中心' },
     ],
   },

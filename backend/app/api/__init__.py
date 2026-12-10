@@ -26,6 +26,8 @@ MODULES = [
     "opportunities", "performance", "clean",
     # 人事 / 客服 / 产品 / 知识库
     "hr", "service", "technical_orders", "tender", "kb",
+    # 客服部工作模块（日常咨询 / 校付通 / 客服绩效 / 一键报警欠费催收入口）
+    "cs_workbench",
     # 统一资料导入（全员）
     "imports",
     # MCP 配置

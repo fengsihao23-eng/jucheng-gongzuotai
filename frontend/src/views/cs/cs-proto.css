@@ -1,0 +1,187 @@
+/* ==========================================================================
+   客服模块 · 原型视觉样式
+   视觉参照：UI原型/客服部工作模块-demo.html（亮蓝 #2f6ce5 科技风）。
+
+   作用域：所有规则均以 .cs-proto 开头，只作用于客服工单下 3 个页面
+   （日常咨询总汇 / 校付通咨询总汇 / 客服绩效）的内容区。
+   侧边栏菜单、其他模块页面、欠费维护页面均不受影响。
+   ========================================================================== */
+
+.cs-proto {
+  /* 把该作用域内的品牌色从项目藏青改成原型亮蓝，共用组件自动跟随 */
+  --jc-brand: #2f6ce5;
+  --jc-brand-600: #2a5fc4;
+  --jc-brand-50: #eef3fd;
+  --jc-brand-100: #dce8fd;
+  --el-color-primary: #2f6ce5;
+  --el-color-primary-light-3: #6f9bf0;
+  --el-color-primary-light-5: #9dbcf5;
+  --el-color-primary-light-7: #cbdcf9;
+  --el-color-primary-light-8: #e2ecfc;
+  --el-color-primary-light-9: #eef3fd;
+  --el-color-primary-dark-2: #2a5fc4;
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-row-hover-bg-color: #f8fafd;
+
+  background: #eef1f6;
+  font-size: 13px;
+  padding-bottom: 24px;
+}
+
+/* ---------- 页面标题 → 原型 section-label ---------- */
+.cs-proto .ph { margin-bottom: 14px; }
+.cs-proto .ph h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #222;
+  letter-spacing: 0;
+}
+.cs-proto .ph p { margin: 4px 0 0; font-size: 12px; color: #999; }
+.cs-proto .ph .jc-eyebrow { color: #999; }
+
+/* ---------- 筛选栏 → 原型 filter-bar ---------- */
+.cs-proto .period.jc-row {
+  gap: 10px;
+  padding: 10px 16px;
+  background: #fff;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+/* 原型「📅 统计时间」 */
+.cs-proto .period > div:first-child > .jc-muted:first-child { color: #555; }
+.cs-proto .period > div:first-child > .jc-muted:first-child::before { content: "📅 "; }
+.cs-proto .period > .jc-muted.jc-small { color: #888; }
+/* 原型的「本月 / 查询」都是亮蓝实心按钮 */
+.cs-proto .period .el-button.is-plain,
+.cs-proto .period .el-button.is-text {
+  height: auto;
+  padding: 6px 14px;
+  background-color: #2f6ce5;
+  border-color: #2f6ce5;
+  color: #fff;
+}
+.cs-proto .period .el-button.is-plain:hover,
+.cs-proto .period .el-button.is-text:hover {
+  background-color: #2a5fc4;
+  border-color: #2a5fc4;
+  color: #fff;
+}
+.cs-proto .period .el-select__wrapper { min-height: 32px; border-radius: 6px; }
+
+/* ---------- 指标卡区 → 原型 stat-row / stat-card ---------- */
+.cs-proto .jc-grid.c5,
+.cs-proto .jc-grid.c2 { gap: 14px; }
+
+.cs-proto .jc-card.kpi {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  padding: 16px 18px;
+  position: relative;
+  overflow: hidden;
+}
+/* 原型卡片右上角装饰圆 */
+.cs-proto .jc-card.kpi::after {
+  content: "";
+  position: absolute;
+  right: -18px;
+  top: -18px;
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: #f2f6ff;
+}
+.cs-proto .kpi .lbl,
+.cs-proto .kpi .val,
+.cs-proto .kpi .foot { position: relative; z-index: 1; }
+.cs-proto .kpi .lbl { color: #777; }
+.cs-proto .kpi .val { margin-top: 0; margin-bottom: 6px; }
+.cs-proto .kpi .v {
+  font-size: 24px;
+  font-weight: 700;
+  color: #2f6ce5;
+  letter-spacing: 0.5px;
+}
+.cs-proto .kpi .u { color: #8a94a6; }
+.cs-proto .kpi .foot { margin-top: 0; color: #999; }
+
+/* ---------- 内容卡片 → 原型 card / card-title ---------- */
+.cs-proto .jc-card.panel {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+.cs-proto .panel .hd {
+  padding: 16px 18px 0;
+  border-bottom: none;
+}
+.cs-proto .panel .hd h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #222;
+}
+/* 原型标题左侧的亮蓝竖条 */
+.cs-proto .panel .hd h3::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 14px;
+  background: #2f6ce5;
+  border-radius: 2px;
+  margin-right: 8px;
+  vertical-align: -2px;
+}
+.cs-proto .panel .bd { padding: 0 18px 16px; }
+.cs-proto .panel .hd .jc-muted.jc-small { color: #999; font-size: 12px; }
+
+/* ---------- 图表区 → 原型 chart-row（1.7 : 1） ---------- */
+.cs-proto .jc-grid.chart-zone {
+  grid-template-columns: 1.7fr 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
+
+/* ---------- 表格 → 原型 thead / tbody ---------- */
+.cs-proto .el-table {
+  font-size: 13px;
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-row-hover-bg-color: #f8fafd;
+}
+.cs-proto .el-table th.el-table__cell {
+  background-color: #f7f9fc;
+  color: #666;
+  font-weight: 600;
+  font-size: 13px;
+}
+.cs-proto .el-table td.el-table__cell { color: #444; }
+
+/* ---------- 状态标签 → 原型 tag（胶囊） ---------- */
+.cs-proto .jc-pill {
+  border: none;
+  border-radius: 10px;
+  font-size: 11px;
+  height: auto;
+  padding: 2px 9px;
+  line-height: 1.6;
+}
+.cs-proto .jc-pill.up { background-color: #e6f7ec; color: #22a85b; }
+.cs-proto .jc-pill.warn { background-color: #fff4e5; color: #e08c00; }
+.cs-proto .jc-pill.info { background-color: #e8f0fe; color: #2f6ce5; }
+
+/* ---------- 口径说明 → 原型 page-note ---------- */
+.cs-proto .caliber.jc-small,
+.cs-proto .jc-row.between > .jc-muted.jc-small {
+  color: #999;
+  font-size: 12px;
+  margin-top: 10px;
+  line-height: 1.8;
+}
+
+/* 窄屏时图表区仍折成单列，保持原有响应式行为 */
+@media (max-width: 1100px) {
+  .cs-proto .jc-grid.chart-zone { grid-template-columns: 1fr; }
+}

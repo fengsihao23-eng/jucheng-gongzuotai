@@ -23,32 +23,36 @@
       <el-button v-if="state.source.canManage" size="small" :loading="state.source.busy" @click="ctx.refreshLedger()">重新刷新</el-button>
     </div>
 
-    <h2 class="jc-ar-section-title">欠费概况</h2>
-    <div v-loading="state.overview.loading">
-      <div v-if="cards.length" class="jc-ar-kpi-grid">
-        <div v-for="card in cards" :key="card.key" class="jc-ar-kpi-card" role="button" tabindex="0"
-             :aria-label="`${card.title}，查看明细`" @click="goCard(card)" @keyup.enter="goCard(card)">
-          <div class="jc-ar-kpi-title">{{ card.title }}</div>
-          <div class="jc-ar-kpi-value">{{ amountText(card.amount) }}<span class="jc-ar-kpi-unit">元</span></div>
-          <div class="jc-ar-kpi-foot">{{ card.foot }}</div>
-          <div class="jc-ar-kpi-links">
-            <a class="jc-ar-kpi-link" href="javascript:void(0)" @click.stop.prevent="goCard(card)">查看明细 ›</a>
+    <section class="jc-ar-module">
+      <h2 class="jc-ar-section-title">欠费概况</h2>
+      <div v-loading="state.overview.loading">
+        <div v-if="cards.length" class="jc-ar-kpi-grid">
+          <div v-for="card in cards" :key="card.key" class="jc-ar-kpi-card" role="button" tabindex="0"
+               :aria-label="`${card.title}，查看明细`" @click="goCard(card)" @keyup.enter="goCard(card)">
+            <div class="jc-ar-kpi-title">{{ card.title }}</div>
+            <div class="jc-ar-kpi-value">{{ amountText(card.amount) }}<span class="jc-ar-kpi-unit">元</span></div>
+            <div class="jc-ar-kpi-foot">{{ card.foot }}</div>
+            <div class="jc-ar-kpi-links">
+              <a class="jc-ar-kpi-link" href="javascript:void(0)" @click.stop.prevent="goCard(card)">查看明细 ›</a>
+            </div>
           </div>
         </div>
+        <el-empty v-else-if="!state.overview.loading" description="暂无符合条件的记录" :image-size="80" />
       </div>
-      <el-empty v-else-if="!state.overview.loading" description="暂无符合条件的记录" :image-size="80" />
-    </div>
+    </section>
 
-    <h2 class="jc-ar-section-title">催收进度</h2>
-    <div class="jc-ar-entry-grid">
-      <div v-for="entry in entries" :key="entry.op" class="jc-ar-entry-card" role="button" tabindex="0"
-           :aria-label="entry.title" @click="goEntry(entry.op)" @keyup.enter="goEntry(entry.op)">
-        <span class="jc-ar-entry-tag">{{ entry.tag }}</span>
-        <div class="jc-ar-entry-title">{{ entry.title }}</div>
-        <div class="jc-ar-entry-desc">{{ entry.desc }}</div>
-        <div class="jc-ar-entry-link">进入催收进度 ›</div>
+    <section class="jc-ar-module">
+      <h2 class="jc-ar-section-title">催收进度</h2>
+      <div class="jc-ar-entry-grid">
+        <div v-for="entry in entries" :key="entry.op" class="jc-ar-entry-card" role="button" tabindex="0"
+             :aria-label="entry.title" @click="goEntry(entry.op)" @keyup.enter="goEntry(entry.op)">
+          <span class="jc-ar-entry-tag">{{ entry.tag }}</span>
+          <div class="jc-ar-entry-title">{{ entry.title }}</div>
+          <div class="jc-ar-entry-desc">{{ entry.desc }}</div>
+          <div class="jc-ar-entry-link">进入催收进度 ›</div>
+        </div>
       </div>
-    </div>
+    </section>
 
     <ArrearsSourceDialog v-model="state.source.open" />
   </div>
