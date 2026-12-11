@@ -141,6 +141,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Document, InfoFilled, Refresh, Search, User } from '@element-plus/icons-vue'
+import { useRoute, useRouter } from 'vue-router'
 import api from '@/api/client'
 import TechnicalEngineerOrders from '@/components/TechnicalEngineerOrders.vue'
 import TechnicalOrderDrawer from '@/components/TechnicalOrderDrawer.vue'
@@ -159,13 +160,16 @@ const timeColumns = [
 ]
 const subsetLabels = { pending: '仅待处理', accepted: '仅已接单', carryover: '仅跨月完成' }
 
-const auth = useAuth()
+const auth = useAuth(), route = useRoute(), router = useRouter()
 const canViewAll = computed(() => auth.profile?.is_admin || auth.can('technical_orders:team'))
 const canViewTeam = computed(() => canViewAll.value || auth.can('technical_orders:department'))
 const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
-const month = ref(currentOrderMonth())
-const scope = ref(canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales')
+const defaultScope = () => canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales'
+const scope = ref(canViewTeam.value && route.query.view === 'engineers' ? 'engineers' : defaultScope())
 const engineerMode = computed(() => scope.value === 'engineers')
+const savedMonth = route.query.month
+const month = ref(engineerMode.value && typeof savedMonth === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(savedMonth)
+  ? savedMonth : currentOrderMonth())
 const engineerReport = ref(null)
 const basis = ref('submitted')
 const owner = ref(null)
@@ -287,6 +291,12 @@ function clearFilters() {
 }
 
 function reloadScope() {
+  if (engineerMode.value || route.query.view === 'engineers') {
+    router.replace({ query: {
+      ...route.query, view: engineerMode.value ? 'engineers' : undefined, month: engineerMode.value ? month.value : undefined,
+      engineer: engineerMode.value ? route.query.engineer : undefined, source: engineerMode.value ? route.query.source : undefined,
+    } })
+  }
   updateDetailFilters()
   engineerReport.value = null
   selected.value = report.value = null

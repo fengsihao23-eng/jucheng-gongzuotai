@@ -1,7 +1,7 @@
 """技术部工单统计与审批时间明细。"""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, PositiveInt
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,7 @@ from app.services.technical_orders import report
 
 router = APIRouter(prefix="/technical-orders", tags=["技术部工单"])
 Orders = Depends(require_menu("technical_orders"))
+ENGINEER_MONTH = r"^20[0-9]{2}-(0[1-9]|1[0-2])$"
 
 
 class EngineerIn(BaseModel):
@@ -21,10 +22,23 @@ class EngineerIn(BaseModel):
 
 @router.get("/engineers")
 def engineer_monthly_orders(
-    month: str | None = Query(default=None, pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$"),
+    month: str | None = Query(default=None, pattern=ENGINEER_MONTH),
     p: Principal = Orders, db: Session = Depends(get_db),
 ):
     return ok(technical_engineer_orders.monthly(db, p, month), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/engineers/{user_id}/tasks")
+def engineer_monthly_tasks(
+    user_id: int = Path(gt=0, lt=10**18),
+    source: technical_engineer_orders.TaskSource = Query(),
+    month: str = Query(pattern=ENGINEER_MONTH),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=50),
+    p: Principal = Orders, db: Session = Depends(get_db),
+):
+    data = technical_engineer_orders.monthly_tasks(db, p, user_id, source, month, page, page_size)
+    return ok(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/engineers/options")

@@ -2,8 +2,8 @@ from datetime import date, datetime
 
 from app.core.security import create_jwt
 from app.core.timeutil import TZ
-from app.models import (BizProject, BizProjectMilestone, BusinessRecordDeletion, OpsProject, OpsTask, OpsTaskPolicy,
-                        SysUser, SysUserPermission)
+from app.models import (BizProject, BizProjectFeedback, BizProjectMilestone, BusinessRecordDeletion, KeyProjectTaskUpdate,
+                        OpsProject, OpsTask, OpsTaskPolicy, OpsTaskUpdate, SysUser, SysUserPermission)
 from app.services import dict_service, technical_engineer_orders as engineers
 from tests.conftest import data
 
@@ -121,3 +121,64 @@ def test_roster_is_saved_by_existing_technical_orders_lead(client, db):
         dict_service.put(db, engineers.ROSTER_TYPE, "lead", prior_lead)
         dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, [])
         db.commit()
+
+
+def test_task_drilldown_matches_counts_and_source_permissions(client, db, login):
+    owner = _staff(db, "engineer-detail-owner", "任务负责人")
+    reader = _staff(db, "engineer-detail-reader", "工单查看人", buttons=["technical_orders:department"])
+    dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, [owner.id])
+    ops_project = OpsProject(name="运营原项目", owner_id=owner.id)
+    db.add(ops_project)
+    db.flush()
+    ops_task = _ops_task(db, ops_project, owner, PREVIOUS)
+    _ops_task(db, ops_project, owner, CURRENT, status="done")
+    archived = _ops_task(db, ops_project, owner, CURRENT)
+    db.add(OpsTaskPolicy(task_id=archived.id, archived_at=datetime(2026, 12, 10, tzinfo=TZ), archived_by=owner.id))
+    for kind, content in [("feedback", "旧反馈"), ("feedback", "运营任务最新反馈"), ("changed", "安排变更")]:
+        db.add(OpsTaskUpdate(task_id=ops_task.id, author_id=owner.id, kind=kind, content=content, status="doing", progress=30))
+
+    key_task = _project_task(db, "TEST-ENG-DETAIL-KEY", owner, CURRENT, key=True, done=True)
+    feedback = BizProjectFeedback(project_id=key_task.project_id, feedback_date=CURRENT, content="重点任务的完整过程记录")
+    db.add(feedback)
+    db.flush()
+    db.add(KeyProjectTaskUpdate(milestone_id=key_task.id, feedback_id=feedback.id, values={"content": "重点任务最新反馈"}))
+
+    general_task = _project_task(db, "TEST-ENG-DETAIL-GEN", owner, CURRENT, general=True)
+    general_task.progress_note = "一般任务历史进展"
+    erased = _project_task(db, "TEST-ENG-DETAIL-ERASED", owner, CURRENT, general=True)
+    db.add(BusinessRecordDeletion(resource="biz_project_milestone", record_key=str(erased.id), removed_by=owner.id))
+    _project_task(db, "TEST-ENG-DETAIL-OTHER", owner, date(2027, 1, 7), key=True)
+    db.commit()
+
+    admin = login("admin")
+    url = f"{BASE}/{owner.id}/tasks"
+    month = {"month": "2026-12"}
+    [summary] = data(client.get(BASE, headers=admin, params=month))["people"]
+    operations = data(client.get(url, headers=admin, params={**month, "source": "operations", "page_size": 1}))
+    assert operations["total"] == summary["operations_count"] == 2 and operations["restricted_count"] == 0
+    [item] = operations["items"]
+    assert item["status"] == "进行中" and not item["completed"] and item["carryover"]
+    assert item["latest_feedback"]["content"] == "运营任务最新反馈"
+    assert item["path"] == f"/operations/{ops_project.id}?task={ops_task.id}"
+    second = data(client.get(url, headers=admin, params={**month, "source": "operations", "page": 2, "page_size": 1}))
+    assert second["items"][0]["completed"] and second["items"][0]["latest_feedback"] is None
+
+    for source, task, expected_path, latest in [
+        ("key", key_task, "/market/projects/TEST-ENG-DETAIL-KEY", "重点任务最新反馈"),
+        ("general", general_task, "/general-projects/TEST-ENG-DETAIL-GEN", "一般任务历史进展"),
+    ]:
+        response = client.get(url, headers=admin, params={**month, "source": source})
+        assert response.headers["cache-control"] == "no-store"
+        details = data(response)
+        assert details["total"] == summary[f"{source}_count"] == 1 and details["restricted_count"] == 0
+        [item] = details["items"]
+        assert item["path"] == f"{expected_path}?task={task.id}"
+        assert item["completed"] == (source == "key")
+        assert item["latest_feedback"]["content"] == latest
+
+    for source in ("operations", "key", "general"):
+        restricted = data(client.get(url, headers=_headers(reader), params={**month, "source": source}))
+        assert restricted["total"] == 0 and restricted["items"] == []
+        assert restricted["restricted_count"] == summary[f"{source}_count"]
+    assert client.get(f"{BASE}/{reader.id}/tasks", headers=admin, params={**month, "source": "key"}).status_code == 404
+    assert client.get(url, headers=_headers(owner), params={**month, "source": "key"}).status_code == 403

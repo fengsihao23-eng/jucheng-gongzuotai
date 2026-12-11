@@ -1,19 +1,6 @@
 <template>
   <div class="order-overview" v-loading="loading">
-    <section class="summary-grid" aria-label="月度工单概览">
-      <component v-for="card in summary" :key="card.label" :is="card.filter && report ? 'button' : 'article'"
-                 :type="card.filter && report ? 'button' : undefined" class="summary-card jc-card" :class="card.tone"
-                 :aria-label="card.filter && report ? `查看${card.label} ${card.value} 张` : undefined"
-                 @click="card.filter && report && emit('inspect', card.filter)">
-        <div class="summary-top">
-          <span class="summary-icon"><el-icon><component :is="card.icon" /></el-icon></span>
-          <el-icon v-if="card.filter && report" class="summary-arrow"><ArrowRight /></el-icon>
-        </div>
-        <span class="summary-label">{{ card.label }}</span>
-        <div class="summary-value jc-num">{{ card.value }}<small v-if="card.unit">{{ card.unit }}</small></div>
-        <span class="summary-note">{{ card.note }}</span>
-      </component>
-    </section>
+    <TechnicalOrderSummary :cards="summary" label="月度工单概览" @inspect="emit('inspect', $event)" />
 
     <div class="analysis-grid">
       <section class="jc-card analysis-panel" aria-labelledby="orders-trend-title">
@@ -62,7 +49,8 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ArrowRight, CircleCheck, Clock, Grid, Stopwatch, Tickets } from '@element-plus/icons-vue'
+import { CircleCheck, Clock, Grid, Stopwatch, Tickets } from '@element-plus/icons-vue'
+import TechnicalOrderSummary from '@/components/TechnicalOrderSummary.vue'
 import { orderDayLabel, orderMetrics } from '@/utils/technicalOrders'
 import { formatWorkOrderRate } from '@/views/technicalOrderPerformance'
 
@@ -76,12 +64,12 @@ const summary = computed(() => {
   const inProgress = status?.in_progress ?? 0
   return [
     { label: '本月提交', value: totals?.order_count ?? '—', note: `已接单 ${totals?.accepted_count ?? '—'} 张`, unit: '张',
-      tone: 'orders-submitted', icon: Tickets, filter: { basis: 'submitted' } },
+      tone: 'orders-submitted', icon: Tickets, filter: totals && { basis: 'submitted' } },
     { label: '当月完成', value: totals?.completed_count ?? '—', note: `跨月完成 ${totals?.carryover_completed_count ?? '—'} 张`, unit: '张',
-      tone: 'orders-completed', icon: CircleCheck, filter: { basis: 'completed' } },
+      tone: 'orders-completed', icon: CircleCheck, filter: totals && { basis: 'completed' } },
     { label: '待处理', value: totals ? waiting + inProgress : '—', unit: '张',
       note: `待接单 ${totals ? waiting : '—'} · 处理中 ${totals ? inProgress : '—'}`,
-      tone: 'orders-pending', icon: Clock, filter: { basis: 'submitted', subset: 'pending' } },
+      tone: 'orders-pending', icon: Clock, filter: totals && { basis: 'submitted', subset: 'pending' } },
     { label: '本月按时接单率', value: formatWorkOrderRate(totals?.response_rate),
       note: `${totals?.timely_response_count ?? '—'} / ${totals?.order_count ?? '—'} 张按时接单`,
       tone: 'orders-response', icon: Stopwatch },
@@ -146,22 +134,6 @@ function inspectCategory(name) {
 
 <style scoped>
 .order-overview { display: grid; gap: 16px; }
-.summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.summary-card { display: grid; justify-items: start; align-content: start; text-align: left; color: var(--jc-ink); padding: 15px 17px; min-width: 0; font: inherit; }
-button.summary-card { cursor: pointer; }
-button.summary-card:hover, button.summary-card:focus-visible { border-color: var(--jc-brand); }
-.summary-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
-.summary-icon { width: 33px; height: 33px; border-radius: 8px; display: grid; place-items: center; background: var(--metric-bg); color: var(--metric-ink); font-size: 17px; }
-.summary-arrow { color: var(--jc-ink-3); }
-.summary-label { margin-top: 11px; color: var(--jc-ink-2); font-size: 13px; font-weight: 600; }
-.summary-value { margin-top: 3px; line-height: 1.22; font-size: clamp(25px, 2.6vw, 38px); font-weight: 700; letter-spacing: -.045em; overflow-wrap: anywhere; }
-.summary-value small { margin-left: 5px; font-size: 12px; font-weight: 500; color: var(--jc-ink-3); letter-spacing: normal; }
-.summary-note { margin-top: 6px; font-size: 12px; color: var(--jc-ink-3); }
-.orders-submitted { --metric-bg: #edf1fa; --metric-ink: #294485; }
-.orders-completed { --metric-bg: #e8f1eb; --metric-ink: #2d6855; border-color: #c6ddd0; background: #f9fcfa; }
-.orders-completed .summary-value { color: #205b48; }
-.orders-pending { --metric-bg: #f9efdb; --metric-ink: #8b5c17; }
-.orders-response { --metric-bg: #edeff5; --metric-ink: #4f5f7d; }
 .analysis-grid { display: grid; grid-template-columns: minmax(0, 1.56fr) minmax(0, 1fr); gap: 16px; }
 .analysis-panel { min-width: 0; padding: 16px 18px 8px; }
 .analysis-heading { display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
@@ -184,6 +156,5 @@ button.summary-card:hover, button.summary-card:focus-visible { border-color: var
 .category-track i { display: block; height: 100%; border-radius: inherit; background: #516da3; }
 .distribution-empty { min-height: 186px; }
 @media (max-width: 1050px) { .analysis-grid { grid-template-columns: 1fr; } }
-@media (max-width: 720px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
-@media (max-width: 520px) { .summary-card { padding: 12px; } .analysis-panel { padding-inline: 12px; } }
+@media (max-width: 520px) { .analysis-panel { padding-inline: 12px; } }
 </style>

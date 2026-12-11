@@ -60,11 +60,12 @@ const pages = [
   { path: 'account', name: 'account', component: () => import('@/views/Account.vue'), meta: { title: '个人中心', permissionGroup: '公共' } },
 ]
 
-const detailLists = new Set(['market', 'general-projects', 'history-projects', 'projects', 'contracts', 'collections', 'opportunities', 'tender-projects'])
+const detailLists = new Set(['market', 'general-projects', 'history-projects', 'projects', 'contracts', 'collections', 'opportunities', 'tender-projects', 'technical-orders'])
 const router = createRouter({
   history: createWebHistory(),
   scrollBehavior: (to, from, saved) => {
     if (to.meta.feedbackOverlay || from.meta.feedbackOverlay || (to.name === 'collections' && to.path === from.path)) return saved || false
+    if (to.name === 'technical-orders' && to.path === from.path) return saved || false
     return (detailLists.has(to.name) && saved) || { top: 0 }
   },
   routes: [
