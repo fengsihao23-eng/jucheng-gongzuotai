@@ -1,8 +1,8 @@
 <template>
-  <div class="jc-page technical-orders">
+  <div class="jc-page technical-orders" :class="{ 'engineer-workspace': engineerMode }">
     <header class="orders-header">
       <div>
-        <h1>技术部工单</h1>
+        <h1>{{ engineerMode ? '技术工程师工单' : '技术部工单' }}</h1>
         <div v-if="engineerMode" class="orders-source">
           <span class="source-provider"><i aria-hidden="true" />运营项目 · 重点项目 · 一般项目</span>
           <span>按负责人汇总</span>
@@ -423,6 +423,8 @@ onBeforeUnmount(() => { requestNumber++ })
   .orders-header { align-items: stretch; }
   .orders-toolbar { gap: 6px; }
   .scope-control, .month-control { flex: 1 1 120px; min-width: 0; }
+  .engineer-workspace .orders-toolbar { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto; }
+  .engineer-workspace :is(.scope-control, .month-control) { --el-date-editor-width: 100%; width: 100%; }
   .refresh-orders { padding-inline: 9px; }
   .refresh-orders :deep(.el-icon + span), .refresh-label { display: none; }
   .detail-header, .detail-controls, .detail-secondary, .ticket-row { padding-inline: 12px; }
