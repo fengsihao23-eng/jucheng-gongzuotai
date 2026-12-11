@@ -40,12 +40,12 @@ def cell_value(cell):
     return cell.get("link_text")
 
 
-def _bounds(area):
+def _bounds(area, *, max_rows=formats.MAX_ROWS):
     try:
         if not isinstance(area, str):
             raise ValueError()
         left, top, right, bottom = range_boundaries(area)
-        if not (1 <= left <= right <= formats.MAX_COLUMNS and 1 <= top <= bottom <= formats.MAX_ROWS):
+        if not (1 <= left <= right <= formats.MAX_COLUMNS and 1 <= top <= bottom <= max_rows):
             raise ValueError()
         return left, top, right, bottom
     except (TypeError, ValueError):
@@ -66,7 +66,25 @@ def _version(fetch, docid):
     return str(version)
 
 
-def read_online(fetch, docid, previous=None, *, include_merges=True, select_sheets=None, max_sheets=MAX_SHEETS):
+def _online_rows(fetch, args, title, left, top, right, bottom):
+    width = right - left + 1
+    step = max(1, PAGE_CELLS // width)
+    for start in range(top, bottom + 1, step):
+        end = min(bottom, start + step - 1)
+        page = f"{get_column_letter(left)}{start}:{get_column_letter(right)}{end}"
+        data = _complete(fetch("sheet.cells.get", {**args, "range": page, "include": ["formula"]}))
+        cells = data.get("cells")
+        if (data.get("actual_range") != page or not isinstance(cells, list)
+                or len(cells) != end - start + 1
+                or any(not isinstance(row, list) or len(row) != width for row in cells)):
+            raise bad_request(f"企微未完整返回子表「{title}」{page}，保留上次完整版本")
+        for number, row in enumerate(cells, start):
+            if any(occupied(c) for c in row):
+                yield {"row": number, "cells": [None] * (left - 1) + row}
+
+
+def read_online(fetch, docid, previous=None, *, include_merges=True, select_sheets=None, select_columns=None,
+                max_sheets=MAX_SHEETS, max_rows=formats.MAX_ROWS, max_cells=MAX_CELLS):
     """Return (revision, sheets or None). Never publish a mix of revisions."""
     version = _version(fetch, docid)
     if version == previous:
@@ -86,12 +104,21 @@ def read_online(fetch, docid, previous=None, *, include_merges=True, select_shee
         if not isinstance(sid, str) or not SOURCE_ID.fullmatch(sid) or sid in ids or not isinstance(title, str):
             raise bad_request("企微返回的子表标识异常")
         ids.add(sid)
-        left, top, right, bottom = _bounds(area)
-        width = right - left + 1
-        total_cells += width * (bottom - top + 1)
-        if total_cells > MAX_CELLS:
-            raise bad_request("整份表格超出单次同步上限，保留上次完整版本")
+        left, top, right, bottom = _bounds(area, max_rows=max_rows)
         args = {"docid": docid, "sheet": sid}
+        rows = []
+        data_left, data_top, data_right = left, top, right
+        if select_columns is not None:
+            header_end = min(bottom, top + 19)
+            rows = list(_online_rows(fetch, args, title, left, top, right, header_end))
+            data_left, data_right = select_columns(rows) or (left, right)
+            if not left <= data_left <= data_right <= right:
+                raise bad_request("业务列超出子表源范围，保留上次完整版本")
+            data_top = header_end + 1
+            total_cells += (right - left + 1) * (data_top - top)
+        total_cells += (data_right - data_left + 1) * (bottom - data_top + 1)
+        if total_cells > max_cells:
+            raise bad_request("整份表格超出单次同步上限，保留上次完整版本")
         # The collection viewer reads cached cells directly and never interprets merged ranges.
         merges = _complete(fetch("sheet.merge.get", {**args, "range": area})).get("merges") if include_merges else []
         if not isinstance(merges, list):
@@ -99,23 +126,10 @@ def read_online(fetch, docid, previous=None, *, include_merges=True, select_shee
         # Merges are part of the source: validate their geometry before
         # interpreting a blank as inherited data.
         for merge in merges:
-            mleft, mtop, mright, mbottom = _bounds(merge)
+            mleft, mtop, mright, mbottom = _bounds(merge, max_rows=max_rows)
             if mleft < left or mright > right or mtop < top or mbottom > bottom:
                 raise bad_request("企微返回的合并区超出了子表范围")
-        rows = []
-        step = max(1, PAGE_CELLS // width)
-        for start in range(top, bottom + 1, step):
-            end = min(bottom, start + step - 1)
-            page = f"{get_column_letter(left)}{start}:{get_column_letter(right)}{end}"
-            data = _complete(fetch("sheet.cells.get", {**args, "range": page, "include": ["formula"]}))
-            cells = data.get("cells")
-            if (data.get("actual_range") != page or not isinstance(cells, list)
-                    or len(cells) != end - start + 1
-                    or any(not isinstance(row, list) or len(row) != width for row in cells)):
-                raise bad_request(f"企微未完整返回子表「{title}」{page}，保留上次完整版本")
-            for number, row in enumerate(cells, start):
-                if any(occupied(c) for c in row):
-                    rows.append({"row": number, "cells": [None] * (left - 1) + row})
+        rows.extend(_online_rows(fetch, args, title, data_left, data_top, data_right, bottom))
         snapshots.append({"id": sid, "name": title, "range": area, "merges": merges, "rows": rows})
     if _version(fetch, docid) != version:
         raise bad_request("表格在读取期间被编辑，本次未更新，稍后自动重试")
@@ -184,7 +198,7 @@ def _xlsx_tabs(with_formulas, with_values):
     return result
 
 
-def fetch_workbook(config, previous):
+def fetch_workbook(config, previous, **online_options):
     reader_id = config["reader_id"]
     binding = cli._owned(reader_id, config["binding_id"])
     request_id = uuid.uuid4().hex
@@ -209,9 +223,7 @@ def fetch_workbook(config, previous):
 
     try:
         if config["format"] == "workbook":
-            if arrears:
-                return read_online(fetch, config["docid"], previous, include_merges=False)
-            return read_online(fetch, config["docid"], previous)
+            return read_online(fetch, config["docid"], previous, include_merges=not arrears, **online_options)
         result = _complete(fetch("disk.files.download", {"file_id": config["file_id"]}))
         if not result.get("file_path"):
             raise bad_request("企微未返回 XLSX 原文件")

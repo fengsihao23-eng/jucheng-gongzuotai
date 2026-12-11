@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op, snapshot
@@ -35,6 +35,8 @@ from app.services.arrears_tasks import normalize_source_url
 from app.services.contract_workbook_source import cell_value, fetch_workbook
 
 SOURCE_KEY = "cs_consult_workbook"
+MAX_CONSULT_ROWS = 100_000
+MAX_CONSULT_CELLS = 1_000_000
 
 # 列标题别名表（按顺序尝试，不依赖列的先后顺序）。填写时间、问题描述为必须有列。
 FIELD_ALIASES: tuple[tuple[str, tuple[str, ...], bool], ...] = (
@@ -155,6 +157,26 @@ def _match_columns(cells: list[Any]) -> dict[str, int]:
     return found
 
 
+def _header_columns(rows: list[dict]) -> tuple[int | None, dict[str, int]]:
+    for entry in rows[:10]:
+        matched = _match_columns(entry.get("cells") or [])
+        if all(field in matched for field in REQUIRED_FIELDS):
+            return entry.get("row"), matched
+    return None, {}
+
+
+def _consult_columns(rows: list[dict]) -> tuple[int, int] | None:
+    _, columns = _header_columns(rows)
+    return (min(columns.values()) + 1, max(columns.values()) + 1) if columns else None
+
+
+def _year_sheets(sheets: list[dict], year: int) -> list[dict]:
+    name = pick_sheet([sheet.get("name") or "" for sheet in sheets], year)
+    if not name:
+        raise BizError(40401, f"在线表格中找不到名为「{year}年」或「{year}」的工作表")
+    return [sheet for sheet in sheets if sheet.get("name") == name]
+
+
 def parse_sheet(sheet: dict, year: int) -> tuple[list[dict], dict[str, int]]:
     """解析当年工作表的快照内容，返回 ``(记录列表, 统计信息)``。
 
@@ -162,12 +184,7 @@ def parse_sheet(sheet: dict, year: int) -> tuple[list[dict], dict[str, int]]:
     ``unparsed_time`` 填写时间无法识别条数。缺少必须有列时抛 ``bad_request``。
     """
     rows = sheet.get("rows") or []
-    header_row, columns = None, None
-    for entry in rows[:10]:
-        matched = _match_columns(entry.get("cells") or [])
-        if all(field in matched for field in REQUIRED_FIELDS):
-            header_row, columns = entry.get("row"), matched
-            break
+    header_row, columns = _header_columns(rows)
     if header_row is None:
         raise bad_request("在线表格缺少列：" + "、".join(FIELD_LABELS[f] for f in REQUIRED_FIELDS))
     records: list[dict] = []
@@ -253,19 +270,21 @@ def _refresh(db: Session, checked_at: datetime, force: bool, actor_id: int | Non
     # 并获得 42901 限流自动重试。
     cfg = {"reader_id": binding["reader_id"], "binding_id": binding["binding_id"],
            "format": "workbook", "docid": config["docid"], "arrears_only": True}
-    revision, sheets = fetch_workbook(cfg, None if force else row.revision)
     year = today().year
+    previous = row.revision if not force and row.data_year == year else None
+    revision, sheets = fetch_workbook(
+        cfg, previous, select_sheets=lambda tabs: _year_sheets(tabs, year), select_columns=_consult_columns,
+        max_sheets=1, max_rows=MAX_CONSULT_ROWS, max_cells=MAX_CONSULT_CELLS,
+    )
     changed = sheets is not None
     if changed:
-        sheet_name = pick_sheet([s.get("name") or "" for s in sheets], year)
-        if not sheet_name:
-            raise BizError(40401, f"在线表格中找不到名为「{year}年」或「{year}」的工作表")
-        snapshot_sheet = next(s for s in sheets if (s.get("name") or "") == sheet_name)
+        snapshot_sheet, = sheets
+        sheet_name = snapshot_sheet["name"]
         records, stats = parse_sheet(snapshot_sheet, year)
         # 整体替换当年数据：先删当年的旧记录再写入新记录，往年数据不动；失败时一起回滚
         db.execute(delete(CsConsultRecord).where(CsConsultRecord.year == year))
-        for item in records:
-            db.add(CsConsultRecord(**item))
+        if records:
+            db.execute(insert(CsConsultRecord), records)
         row.revision = revision
         row.sheet_name = sheet_name
         row.data_year = year

@@ -60,10 +60,10 @@ def fake_sync(monkeypatch, db):
 
     state = {"revision": "r1", "sheets": None}
 
-    def fake_fetch(config, previous):
+    def fake_fetch(config, previous, *, select_sheets, **options):
         if previous == state["revision"]:
             return state["revision"], None
-        return state["revision"], state["sheets"]
+        return state["revision"], select_sheets(state["sheets"])
 
     monkeypatch.setattr(svc, "fetch_workbook", fake_fetch)
     monkeypatch.setattr(wecom_authorization, "global_binding",
@@ -191,6 +191,62 @@ def test_t04_full_sync(client, login, db, fake_sync):
     assert result3["changed"] is True and result3["rows"] == 2
     assert _count(db) == base + 2
     assert _source_row(db).revision == "r2"
+
+
+def test_large_workbook_reads_consult_columns_through_the_last_row(db, monkeypatch, tmp_path):
+    from openpyxl.utils.cell import range_boundaries
+
+    from app.services import contract_workbook_source as workbook, cs_consult_source as svc, wecom_authorization
+
+    svc.configure(db, {"url": TEST_SOURCE_URL})
+    monkeypatch.setattr(wecom_authorization, "global_binding", lambda db: {"reader_id": 1, "binding_id": "bound"})
+    monkeypatch.setattr(workbook.cli, "_owned", lambda reader_id, binding_id: {"binding_id": binding_id})
+    monkeypatch.setattr(workbook.cli, "home", lambda reader_id: tmp_path)
+    last_row = 55_454
+    revision = 76
+    requests = []
+    cells_by_row = {
+        1: HEADERS,
+        20_001: ["甲", "", "智慧校园", "", "2026-10-08", "超过原上限的记录", "客服甲", "已解决"],
+        last_row: ["乙", "", "智慧校园", "", "2026-10-09", "最后一行", "客服乙", "已解决"],
+    }
+
+    def fetch(reader_id, method, args, binding_id, request_id):
+        if method == "sheet.version.get":
+            return {"version": revision}
+        if method == "sheet.workbook.get":
+            return {"sheets": [{"sheet_id": "past", "name": "2025年"},
+                               {"sheet_id": "current", "name": "2026年", "range": f"A1:AA{last_row}"}]}
+        assert method == "sheet.cells.get" and args["sheet"] == "current"
+        left, top, right, bottom = range_boundaries(args["range"])
+        requests.append((left, top, right, bottom))
+        assert (right - left + 1) * (bottom - top + 1) <= workbook.PAGE_CELLS
+        if top == 1:
+            assert (left, right, bottom) == (1, 27, 20)
+        else:
+            assert (left, right) == (2, 9)
+        if revision == 77 and bottom == last_row:
+            return {"actual_range": args["range"], "cells": [], "truncated": True}
+        cells = []
+        for index in range(top, bottom + 1):
+            values = [None, *cells_by_row.get(index, [None] * 8), *([None] * 18)]
+            cells.append(values[left - 1:right])
+        return {"actual_range": args["range"], "cells": cells}
+
+    monkeypatch.setattr(workbook.cli, "import_read", fetch)
+    result = svc.refresh(db)
+    assert result["rows"] == 2
+    assert requests[-1][-1] == last_row
+    assert all(prior[3] + 1 == following[1] for prior, following in zip(requests, requests[1:]))
+    records = select(CsConsultRecord.source_row, CsConsultRecord.description).where(CsConsultRecord.year == 2026)
+    expected = [(20_001, "超过原上限的记录"), (last_row, "最后一行")]
+    assert list(db.execute(records.order_by(CsConsultRecord.source_row))) == expected
+
+    revision = 77
+    with pytest.raises(BizError, match="截断"):
+        svc.refresh(db)
+    assert _source_row(db).revision == "76"
+    assert list(db.execute(records.order_by(CsConsultRecord.source_row))) == expected
 
 
 # ---------- T05 只动当年数据 ----------
@@ -374,6 +430,7 @@ def test_t12_performance_and_settle(client, login, db, fake_sync):
         _add_record(db2, customer_name="o2", owner_name="甲", filled_at=_dt(2026, 10, 13))
         src = _ensure_source(db2)
         src.revision = "r12"  # 让下一次同步走「表格没有变化」路径，只触发固化
+        src.data_year = 2026
         db2.commit()
     fake_sync["revision"] = "r12"
     cs_refresh(db)
