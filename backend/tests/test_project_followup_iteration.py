@@ -65,12 +65,11 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
     body["expected_latest_id"] = done["archive_feedback_id"]
     assert client.put(archive, headers=admin, params=location, json={**body, "category": "other"}).status_code == 400
 
-    member = db.scalar(select(SysUser).where(SysUser.wecom_userid == "xiekai"))
+    member = db.scalar(select(SysUser).where(SysUser.wecom_userid == "zengli"))
     viewer = build_principal(member)
     viewer.menus.add("opportunities" if view == "opportunities" else "tender_projects")
     viewer.buttons.clear()
-    wb.config = {**wb.config, "view_user_ids": [member.id]}
-    db.commit()
+    member.all_business_access = True
     target = record_followup_targets.resolve(db, viewer, f"workbook-{view}", {**location, "id": str(archive_row)})
     from app.core.response import BizError
     with pytest.raises(BizError) as denied:
