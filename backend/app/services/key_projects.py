@@ -10,7 +10,7 @@ from app.core.audit import log_op, snapshot
 from app.core.deps import build_principal
 from app.core.permissions import PROJECT_PRIVILEGED_ACCOUNTS
 from app.core.response import bad_request, conflict, encode, forbidden, not_found
-from app.core.timeutil import TZ, day_bounds, month_range, now, today
+from app.core.timeutil import TZ, month_range, now, today
 from app.models import (BizContract, BizPayment, BizProject, BizProjectFeedback, BizProjectFollowSetting, BizProjectMilestone,
                         FinSalesInvoice, KeyProjectMember, KeyProjectTaskNode as Node, KeyProjectTaskPlan as Plan,
                         KeyProjectTaskUpdate as Update, SysNotify, SysUser)
@@ -56,6 +56,10 @@ def membership_scope(p, *, is_key=True):
     if p is None or not p.workbench_enabled:
         return false()
     membership = ps.team_filter(p.id)
+    if p.starter_access:
+        key = BizProject.is_key.is_(True) & has_project_menu(p)
+        general = BizProject.is_key.is_(False) & (p.has_menu("projects") | p.has_menu("general_projects"))
+        membership = membership & (key | general)
     return membership if is_key is None else membership & BizProject.is_key.is_(is_key)
 
 
@@ -72,6 +76,9 @@ def has_team(db, p, *, is_key=True, ledger=False):
 
 
 def is_member(db, p, row):
+    if p.starter_access and not (has_project_menu(p) if row.is_key else p.has_menu("projects") or (
+            row.in_general_workspace and p.has_menu("general_projects"))):
+        return False
     return ps.is_team_member(db, p, row)
 
 
@@ -625,21 +632,6 @@ def brief(db, row, standard, *, day=None, money=None):
     return result
 
 
-def reminder_reasons(data):
-    day = today()
-    if data["status"] == 3:
-        return []
-    reasons = []
-    if data["plan_date"] and data["plan_date"] <= day + timedelta(days=3):
-        reasons.append(f"任务完成节点 {data['plan_date']}")
-    for node in data["nodes"]:
-        if not node["completed_on"] and node["due_on"] <= day + timedelta(days=3):
-            reasons.append(f"阶段「{node['name']}」应于 {node['due_on']} 完成")
-    if data["needs_feedback"] and not data["feedback_deadline_pending"]:
-        reasons.append(f"应于 {data['feedback_due_on']} 填写进展")
-    return reasons
-
-
 def _notice_task(db, notice):
     try:
         mid = int(str(notice.ref_id).split(":")[0])
@@ -664,8 +656,7 @@ def eligible_notice(db, notice):
     if not target:
         return False
     row, item, p = target
-    data = task_data(db, p, row, item)
-    return notice.user_id in {item.owner_id, row.owner_id} and bool(reminder_reasons(data))
+    return item.owner_id == p.id and can_feedback_task(db, p, row, item)
 
 
 def eligible_task_assignment(db, notice):
@@ -713,27 +704,22 @@ def scan_feedback_deadlines(db, at):
 
 
 def scan_reminders(db):
-    start, end = day_bounds(today())
-    sent = 0
+    day = today()
+    notices = []
     for item, row in db.execute(select(BizProjectMilestone, BizProject).join(BizProject, BizProjectMilestone.project_id == BizProject.id)
             .outerjoin(Plan, Plan.milestone_id == BizProjectMilestone.id)
             .where(or_(BizProject.is_key.is_(True), Plan.milestone_id.is_not(None)), BizProject.is_deleted.is_(False),
-                BizProject.status != 5, BizProjectMilestone.status != 3)):
+                BizProject.status != 5, BizProjectMilestone.status != 3, BizProjectMilestone.owner_id.is_not(None))):
         kind = NOTICE if row.is_key else GENERAL_NOTICE
         ref_type = REF if row.is_key else GENERAL_REF
         label = "重点项目" if row.is_key else "一般项目"
-        for uid in {u for u in (item.owner_id, row.owner_id) if u}:
-            probe = SysNotify(user_id=uid, ref_type=ref_type, ref_id=str(item.id))
-            if not eligible_notice(db, probe) or db.scalar(select(SysNotify.id).where(SysNotify.user_id == uid,
-                SysNotify.msg_type == kind, SysNotify.ref_id == str(item.id), SysNotify.created_at >= start, SysNotify.created_at < end).limit(1)):
-                continue
-            u = db.get(SysUser, uid)
-            p = build_principal(u)
-            reasons = reminder_reasons(task_data(db, p, row, item))
-            notices = notify_service.send(db, [u], kind, f"{label}节点待处理", f"{row.name} / {item.node_name}：" + "；".join(reasons),
-                link=task_link(row, item.id), ref_type=ref_type, ref_id=str(item.id), defer=True,
-                wecom_content=f"{label}有节点待处理，请打开工作台查看并填写进展。")
-            for notice in notices:
-                notice.created_at = now()
-            sent += 1
-    return {"rows": sent, "message": f"已为任务负责人及项目负责人生成 {sent} 组节点提醒"}
+        reference = f"{item.id}:{day}"
+        probe = SysNotify(user_id=item.owner_id, ref_type=ref_type, ref_id=reference)
+        if not eligible_notice(db, probe) or db.scalar(select(SysNotify.id).where(SysNotify.user_id == item.owner_id,
+            SysNotify.msg_type == kind, SysNotify.ref_id == reference).limit(1)):
+            continue
+        notices.extend(notify_service.send(db, [db.get(SysUser, item.owner_id)], kind, f"{label}任务反馈提醒",
+            f"{row.name} · {item.node_name}仍未完成，请打开任务填写反馈。",
+            link=task_link(row, item.id), ref_type=ref_type, ref_id=reference, defer=True,
+            wecom_content=f"你负责的{label}任务仍未完成，请打开工作台填写反馈。"))
+    return notices

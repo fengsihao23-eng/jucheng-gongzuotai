@@ -15,7 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op, snapshot
-from app.core.deps import owner_scope
+from app.services.business_record_access import owner_scope
 from app.core.response import bad_request, conflict
 from app.core.timeutil import TZ, day_bounds, month_range, today, week_range
 from app.models import BizOpportunity, LogOperation, SysUser

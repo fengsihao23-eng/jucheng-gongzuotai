@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from app.core.response import not_found
-from app.services import business_workbook as source, contract_workbook_layout as layout
+from app.services import business_record_access as access, business_workbook as source, contract_workbook_layout as layout
 
 KIND = "workbook-sporadic"
 
@@ -34,7 +34,7 @@ def sheet_entries(sheet):
         identity = source.workbook_identity(root)
         entries.append({"id": f"{sheet.id}:{n}", "amount": source.decimal_text(amount),
                         "name": name, "customer": sheet.display(n, fields["customer"], inherit=True),
-                        "owner_name": sheet.display(n, fields["owner"], inherit=True),
+                        "owner_name": sheet.project(row).get("owner"),
                         "sheet_id": sheet.id, "sheet_name": sheet.name, "cell": f"{column}{n}",
                         "feedback_row": root["row"] if identity else None, "identity": identity})
     warning = f"「{sheet.name}」有 {unreadable} 个非数值或公式异常的单元格，合计仅含可读取的数值。" if unreadable else None
@@ -68,7 +68,7 @@ def listing(db, p, *, sheet_id, keyword, page, size):
         if warning:
             warnings.append(warning)
         complete = complete and column is not None
-        entries.extend(row for row in rows if not term or any(
+        entries.extend(row for row in access.workbook_rows(db, p, rows, owner_field="owner_name") if not term or any(
             term in layout.norm(row[key]) for key in ("name", "customer", "owner_name")))
 
     total = len(entries)

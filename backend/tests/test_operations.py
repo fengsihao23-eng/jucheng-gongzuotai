@@ -363,31 +363,30 @@ def test_mcp_reuses_feedback_validation_and_visibility(client, login, db, projec
         t_ops_status(db, build_principal(db.get(SysUser, uid(db, "caofang"))), project_id=project["id"])
 
 
-def test_overdue_reminder_also_reaches_project_owner(client, login, db, project, monkeypatch):
+def test_overdue_recurring_feedback_reminder_reaches_only_task_owner(client, login, db, project):
     from app.jobs import operations
 
-    monkeypatch.setattr(operations, "now", lambda: datetime(2026, 10, 20, 9, tzinfo=TZ))
     t = task(client, login, db, project, due_date="2026-10-19")
     operations.operations_task_reminder(db, {})
-    q = select(SysNotify).where(SysNotify.ref_type == "ops_task_reminder", SysNotify.ref_id == f"{t['id']}:2026-10-20:09")
+    q = select(SysNotify).where(SysNotify.ref_type == "ops_task_reminder", SysNotify.ref_id == f"{t['id']}:2026-10-20:10")
     rows = db.scalars(q).all()
-    assert {r.user_id for r in rows} == {uid(db, "xiekai"), project["owner_id"]}
+    assert {r.user_id for r in rows} == {uid(db, "xiekai")}
     assert {r.channel for r in rows} == {"inapp", "wecom_app"}
     assert all(r.send_status == 1 for r in rows)
 
 
-def test_unfinished_tasks_and_nodes_remind_in_both_slots(client, login, db, project, monkeypatch):
+def test_unfinished_tasks_remind_at_ten_on_tuesday_and_friday(client, login, db, project, monkeypatch):
     from apscheduler.triggers.cron import CronTrigger
     from app.jobs import operations, registry
 
     start = datetime(2026, 10, 20, tzinfo=TZ)
     job = registry.JOBS["operations_task_reminder"]
     cron = CronTrigger(timezone=TZ, **job.cron)
-    morning = cron.get_next_fire_time(None, start)
-    afternoon = cron.get_next_fire_time(morning, morning)
-    assert morning == start.replace(hour=9) and afternoon == start.replace(hour=15)
-    clock = [morning]
-    monkeypatch.setattr(operations, "now", lambda: clock[0])
+    tuesday = cron.get_next_fire_time(None, start)
+    friday = cron.get_next_fire_time(tuesday, tuesday)
+    assert tuesday == start.replace(hour=10) and friday == tuesday + timedelta(days=3)
+    clock = [tuesday.date()]
+    monkeypatch.setattr(operations, "today", lambda: clock[0])
     t = task(client, login, db, project, cadence="node", nodes=[
         {"name": "确认需求", "due_date": "2026-10-23"}, {"name": "提交方案", "due_date": "2026-10-25"}])
     q = select(SysNotify).where(SysNotify.ref_type == "ops_task_reminder", SysNotify.ref_id.startswith(f"{t['id']}:"))
@@ -397,22 +396,20 @@ def test_unfinished_tasks_and_nodes_remind_in_both_slots(client, login, db, proj
     assert registry.run_job(job.name, force=True).status == "success"
     rows = db.scalars(q).all()
     assert len(rows) == 2
-    assert all(r.user_id == t["owner_id"] and r.send_status == 1 and r.ref_id.endswith(":09") for r in rows)
+    assert all(r.user_id == t["owner_id"] and r.send_status == 1 and r.ref_id.endswith(":10") for r in rows)
     morning_notice = next(r for r in rows if r.channel == "inapp")
-    assert "确认需求" in morning_notice.content and "提交方案" in morning_notice.content
+    assert "填写反馈" in morning_notice.content
 
     data(report(client, login, t, completed_node_ids=[t["nodes"][0]["id"]]))
-    clock[0] = afternoon
+    clock[0] = friday.date()
     assert registry.run_job(job.name).status == "success"
     assert registry.run_job(job.name).status == "skipped"
-    second = [r for r in db.scalars(q) if r.ref_id.endswith(":15")]
+    second = [r for r in db.scalars(q) if r.ref_id.endswith(f":{friday.date()}:10")]
     assert {r.channel for r in second} == {"inapp", "wecom_app"} and len(second) == 2
     assert all(r.user_id == t["owner_id"] and r.send_status == 1 for r in second)
-    afternoon_notice = next(r for r in second if r.channel == "inapp")
-    assert "确认需求" not in afternoon_notice.content and "提交方案" in afternoon_notice.content
 
     data(report(client, login, t, status="done", progress=100, completed_node_ids=[t["nodes"][1]["id"]]))
-    clock[0] = morning + timedelta(days=1)
+    clock[0] = tuesday.date() + timedelta(days=7)
     assert registry.run_job(job.name).status == "success"
     assert len(db.scalars(q).all()) == 4
 

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.permissions import (MENUS, PROJECT_MENUS, PUBLIC_MENUS, RECORD_DELETE_BUTTON, ROLE_DEFS,
+from app.core.permissions import (MENUS, PROJECT_MENUS, PUBLIC_MENUS, RECORD_DELETE_BUTTON, ROLE_DEFS, STARTER_ROLE,
                                   SYSTEM_MANAGEMENT_ROLE, TECHNICAL_DEPARTMENT)
 from app.core.response import BizError, forbidden
 from app.core.security import decode_jwt, password_version
@@ -32,6 +32,14 @@ class Principal:
     @property
     def can_view_all_projects(self) -> bool:
         return self.workbench_enabled and self.user.all_project_access is True
+
+    @property
+    def can_view_all_business(self) -> bool:
+        return self.workbench_enabled and self.user.all_business_access is True
+
+    @property
+    def starter_access(self) -> bool:
+        return STARTER_ROLE in self.role_codes
 
     @property
     def id(self) -> int:
@@ -70,7 +78,8 @@ class Principal:
 
 def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
     codes = [r.role_code for r in user.roles] or ["EMP"]
-    menus, buttons, scope, portal = set(PUBLIC_MENUS), set(), "self", "employee"
+    starter = STARTER_ROLE in codes
+    menus, buttons, scope, portal = (set() if starter else set(PUBLIC_MENUS)), set(), "self", "employee"
     best_portal_rank = -1
     for code in codes:
         perm = ROLE_DEFS.get(code)
@@ -88,11 +97,12 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
             best_portal_rank, portal = rank, perm.get("portal", portal)
     sections = None
     individual = user.permission_override if not inherit_only and "ADMIN-01" not in codes else None
-    if user.department and user.department.name == TECHNICAL_DEPARTMENT:
+    if not starter and user.department and user.department.name == TECHNICAL_DEPARTMENT:
         menus.add("technical_orders")
     if individual is not None:
         menus = set(individual.menus) & set(MENUS)
-        menus.add("portal")
+        if not starter:
+            menus.add("portal")
         buttons = set(individual.buttons) - {"*"}
         scope = individual.data_scope
         sections = individual.sections

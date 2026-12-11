@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, select
 
 from app.models import BizContract, BizPayment, BizPaymentPlan, SysNotify, SysUser, WorkbookCollectionRequest, WorkbookCollectionProgress
 from app.services import collection_followups as tasks, notify_service, workbook_board
-from tests.conftest import data
+from tests.conftest import collection_menu, data
 from tests.test_business_workbook import sales_row, source_only  # noqa: F401
 from tests.test_contract_workbook import older, sales
 
@@ -37,7 +37,8 @@ def collection_source(db, source_only, monkeypatch):
     past['rows'].append({'row': 8, 'cells': [None] * 11 + [70]})
     wb.sheets = [current, past, older((3, '其他子表不纳入', 99999, '2026-11-16', 20, 99979), profile='longterm')]
     db.commit()
-    yield wb, person.id
+    with collection_menu(db, person):
+        yield wb, person.id
     db.execute(delete(WorkbookCollectionProgress).where(WorkbookCollectionProgress.request_id.in_(
         select(WorkbookCollectionRequest.id).where(WorkbookCollectionRequest.workbook_id == wb.id))))
     db.execute(delete(SysNotify).where(SysNotify.ref_type == tasks.REF_TYPE))
@@ -105,7 +106,7 @@ def test_targeted_followup_reply_and_notifications_leave_money_alone(db, client,
     ledger_counts = [db.scalar(select(func.count()).select_from(m)) for m in (BizContract, BizPayment, BizPaymentPlan)]
     who = data(client.get(endpoint, params={'revision': '1'}, headers=manager))
     assert who['suggested_recipient_id'] == recipient_id
-    assert client.get(BASE, headers=recipient).status_code == 403
+    assert [row['name'] for row in data(client.get(BASE, headers=recipient))['items']] == ['本周项目']
     command = {'revision': '1', 'recipient_id': recipient_id, 'content': '请回复预计回款日'}
     assert client.post(endpoint, json={**command, 'revision': '0'}, headers=manager).status_code == 409
     item = data(client.post(endpoint, json=command, headers=manager))
@@ -114,7 +115,7 @@ def test_targeted_followup_reply_and_notifications_leave_money_alone(db, client,
     assert client.post(endpoint, json=command, headers=manager).status_code == 409
     assert client.get(f'{TASK}/{ident}', headers=other).status_code == 404
     personal = data(client.get(f'{TASK}/{ident}', headers=recipient))
-    assert personal['can_reply'] and personal['contract_link'] is None
+    assert personal['can_reply'] and personal['contract_link']['path'].endswith('/3/report')
     assert client.post(f'{TASK}/{ident}/reply', json={'content': '冒名回复'}, headers=manager).status_code == 403
 
     notifications = data(client.get('/api/v1/notifications', headers=recipient))['items']
@@ -211,7 +212,8 @@ def test_monthly_plans_use_source_totals_and_merged_anchor_once(db, client, logi
         tracked = data(client.get(path, headers=headers))['items']
         row = next(r for r in tracked if r['sheet_id'] == 'sales-sheet' and r['row'] == 3)
         assert row['latest_feedback'] == {'content': progress['content'], 'created_at': progress['created_at']}
-    assert client.get(BASE + '/periods/2026-11', headers=login('xiekai')).status_code == 403
+    scoped = data(client.get(BASE + '/periods/2026-11', headers=login('xiekai')))
+    assert scoped['count'] == 1 and scoped['amount'] == '80.00' and scoped['controls'] == []
     assert client.get(BASE + '/periods/2026-13', headers=headers).status_code == 400
     assert not bucket(wb, '2027-11')['available']  # An old column cannot be relabeled for a new year.
     changed = deepcopy(wb.sheets)
@@ -234,7 +236,7 @@ def test_progress_history_contract_context_and_notifications(db, client, login, 
         json={'revision': '1', 'recipient_id': recipient_id, 'content': '请联系客户并记录付款流程'}, headers=manager))
     endpoint = f"{TASK}/{request['id']}"
     context = data(client.get(endpoint, headers=recipient))
-    assert context['contract']['name'] == '本周项目' and context['contract_link'] is None
+    assert context['contract']['name'] == '本周项目' and context['contract_link']['path'].endswith('/3/report')
     first = data(client.post(endpoint + '/reply', json={'content': '已联系客户', 'stage': 'contact'}, headers=recipient))
     assert [r['stage'] for r in first['reports']] == ['contact']
     another = data(client.post(BASE + '/items/sales-sheet/3/followups', headers=manager,

@@ -59,6 +59,7 @@ export const useAuth = defineStore('auth', {
     },
     canOpenRoute({ meta, name }) {
       if (this.profile?.workbench_enabled === false && name !== 'forbidden') return false
+      if (name === 'xiaoju' && this.profile?.starter_access && !this.hasMenu('portal')) return false
       if (meta.adminOnly && !this.profile?.is_admin) return false
       if (meta.keyProjects && !this.canAccessKeyProjects && !(name === 'key-project-detail' && this.hasMenu('projects'))) return false
       if (meta.anyMenu && !meta.anyMenu.some(key => this.hasMenu(key))) return false

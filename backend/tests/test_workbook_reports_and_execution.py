@@ -17,7 +17,7 @@ from app.models import (
     WorkbookCollectionRequest,
 )
 from app.services import collection_followups as tasks
-from tests.conftest import data
+from tests.conftest import collection_menu, data
 from tests.test_business_workbook import sales_row, source_only  # noqa: F401
 from tests.test_contract_workbook import older, sales
 
@@ -63,7 +63,8 @@ def rich_workbook(db, source_only, monkeypatch):
     wb.sheets = [cur_sheet, past_sheet]
     wb.revision = "rev-101"
     db.commit()
-    yield wb, person
+    with collection_menu(db, person):
+        yield wb, person
     db.execute(delete(WorkbookCollectionReport).where(WorkbookCollectionReport.workbook_id == wb.id))
     db.execute(delete(WorkbookCollectionProgress).where(WorkbookCollectionProgress.request_id.in_(
         select(WorkbookCollectionRequest.id).where(WorkbookCollectionRequest.workbook_id == wb.id)

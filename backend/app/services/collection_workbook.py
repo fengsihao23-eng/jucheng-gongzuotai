@@ -5,6 +5,7 @@ import re
 
 from app.core.response import bad_request, not_found
 from app.core.timeutil import month_range, today, week_range
+from app.services import business_record_access as access
 from app.services import business_workbook as source, collection_followups as followups, performance_details, workbook_metrics as metrics, collection_amounts
 
 STATES = {'open': '待回款', 'cleared': '未收为零', 'unspecified': '未收未填写', 'review': '待核对'}
@@ -81,7 +82,8 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
     if start and end and start > end:
         raise bad_request('起始日期不能晚于结束日期')
 
-    all_rows = source.module_rows(wb, "collections")
+    full_access = access.unrestricted(p)
+    all_rows = access.workbook_rows(db, p, source.module_rows(wb, "collections"))
     years = sorted({r['date_value'][:4] for r in all_rows if r['date_value']}, reverse=True)
     options = {'years': years, 'regions': sorted({r['region'] for r in all_rows if r.get('region')}),
                'owners': sorted({r['owner'] for r in all_rows if r.get('owner')}),
@@ -92,17 +94,21 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
     selected = all_rows if sheet_id in ('', 'all') else [r for r in all_rows if r['sheet_id'] == sheet_id]
     base = _filter(selected, **business_filters)
     quick = quick_stats(base, {k: v for k, v in {**business_filters, 'sheet': sheet_id}.items() if v})
-    briefs = [{**s.brief(), "summary": collection_amounts.summary(s, [r for r in all_rows if r["sheet_id"] == s.id]),
-               "controls": [c for c in s.controls() if c["field"] != "amount"]} for s in sheets]
+    briefs = []
+    for sheet in sheets:
+        rows = [r for r in all_rows if r["sheet_id"] == sheet.id]
+        brief = sheet.brief(None if full_access else rows)
+        briefs.append({**brief, "summary": collection_amounts.summary(sheet, rows),
+                       "controls": [c for c in brief["controls"] if c["field"] != "amount"]})
     common = {'active': True, 'source': source.source_info(wb, p), 'sheets': briefs,
               'years': years, 'filter_options': options, 'quick_stats': quick, 'current_year': today().year,
               'can_request_followup': followups.can_request(p)}
     if unpaid_only:
         from app.services.collection_plans import cards
         common['overall_summary'] = collection_amounts.summary(sheets[0], base)
-        common['collection_cards'] = cards(wb)
+        common['collection_cards'] = cards(wb, db=db, p=p)
         allowed = {(r['sheet_id'], r['row']) for r in base}
-        monthly = metrics.collection_page(wb, current_period, 1, 1, allowed_rows=allowed, end=str(today()))
+        monthly = metrics.collection_page(wb, current_period, 1, 1, allowed_rows=allowed, end=str(today()), full_access=full_access)
         common['current_receipts'] = {'period': current_period, 'amount': monthly['summary']['received']['value'],
                                       'count': monthly['total'], 'warning': monthly['sheet']['warning']}
     if unpaid_only and basis != 'monthly':
@@ -112,7 +118,7 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
 
     if basis == 'monthly':
         allowed = {(r['sheet_id'], r['row']) for r in base}
-        result = metrics.collection_page(wb, period, page, size, allowed_rows=allowed, end=end)
+        result = metrics.collection_page(wb, period, page, size, allowed_rows=allowed, end=end, full_access=full_access)
         # Monthly receipt amounts are a separate measure from contract totals.
         result['items'] = performance_details.decorate(db, p, wb, result['items'], view='collections')
         _add_followups(db, wb, p, result['items'])

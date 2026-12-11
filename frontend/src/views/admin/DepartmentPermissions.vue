@@ -108,16 +108,23 @@
               <p class="jc-muted jc-small">{{ mode === 'personal' ? '开启后可跨团队查看已勾选的项目模块。' : '沿用角色时，开启后可跨团队查看所有项目模块。' }}</p>
             </div>
 
+            <div class="project-access-setting">
+              <el-checkbox v-model="allBusinessAccess" :disabled="saving || stale" aria-label="允许查看所有">
+                允许查看所有
+              </el-checkbox>
+              <p class="jc-muted jc-small">适用于已开通的回款情况、招标与在建和商机信息。关闭时仅查看本人负责的记录。</p>
+            </div>
+
             <el-form v-if="mode === 'personal'" :model="permissionDraft" label-position="top" :disabled="saving || stale" class="personal-settings">
               <el-form-item label="数据范围">
                 <el-radio-group v-model="permissionDraft.data_scope" aria-label="个人数据范围">
                   <el-radio value="self">本人</el-radio><el-radio value="dept">本部门</el-radio><el-radio value="all">全公司</el-radio>
                 </el-radio-group>
-                <span class="jc-muted jc-small scope-note">合同和商机按此范围查询。项目范围由项目团队及上方开关决定。</span>
+                <span class="jc-muted jc-small scope-note">合同按此范围查询。项目团队和负责人数据权限由上方开关设置。</span>
               </el-form-item>
               <el-form-item label="模块、功能小项与操作权限">
                 <PermissionGroups :model-value="permissionDraft" :groups="permissionGroups"
-                                  :system-management="draft.includes('SYS-MGMT')" :workbench-enabled="workbenchEnabled"
+                                  :system-management="draft.includes('SYS-MGMT')" :workbench-enabled="workbenchEnabled" :starter="starter"
                                   @update:model-value="value => Object.assign(permissionDraft, value)" />
               </el-form-item>
               <el-button link type="primary" @click="copyRoleDefaults">重新带入角色默认权限</el-button>
@@ -133,6 +140,7 @@
             <h4>已保存并生效的权限</h4>
             <p v-if="changed" class="jc-small jc-muted">上方选择尚未保存；这里显示账号当前实际生效的权限。</p>
             <p class="jc-small jc-muted">{{ effective.all_project_access ? '可跨团队查看已授权模块中的项目' : '项目按团队授权查看' }}</p>
+            <p class="jc-small jc-muted">回款情况、招标与在建、商机信息：{{ effective.all_business_access ? '可查看全部记录' : '仅查看本人负责的记录' }}</p>
             <div class="role-tags"><span v-for="label in effectiveMenuLabels" :key="label" class="jc-pill">{{ label }}</span></div>
             <p class="jc-small jc-muted">可执行操作：{{ effective.buttons.map(key => privileges[key] || key).join('、') || '基础查看操作' }}</p>
             <p v-for="(selected, menu) in effective.sections || {}" :key="menu" class="jc-small jc-muted">{{ menus[menu] }}功能：{{ sectionLabels(menu, selected).join('、') || '未授权任何小项' }}</p>
@@ -224,9 +232,10 @@ const open = ref(false), roster = ref(null), person = ref(null), rosterTab = ref
 const people = ref({ items: [], total: 0, page: 1 }), keyword = ref(''), roleFilter = ref('')
 const membersLoading = ref(false), membersError = ref('')
 const effective = ref(null), permissionLoading = ref(false), permissionError = ref('')
-const draft = ref([]), mode = ref('role'), workbenchEnabled = ref(true), allProjectAccess = ref(false)
+const draft = ref([]), mode = ref('role'), workbenchEnabled = ref(true), allProjectAccess = ref(false), allBusinessAccess = ref(false)
 const permissionDraft = reactive({ menus: [], buttons: [], data_scope: 'self', sections: null })
-watch(workbenchEnabled, value => { if (value && !permissionDraft.menus.includes('portal')) permissionDraft.menus.push('portal') })
+const starter = computed(() => draft.value.includes('WB-STARTER'))
+watch(workbenchEnabled, value => { if (value && !starter.value && !permissionDraft.menus.includes('portal')) permissionDraft.menus.push('portal') })
 const saving = ref(false), saveError = ref(''), saveNotice = ref(''), stale = ref(false)
 const needsIdentity = ref(false), passwordAvailable = ref(false), identityOpen = ref(false)
 const verifying = ref(false), password = ref(''), identityError = ref('')
@@ -246,7 +255,7 @@ const administrator = computed(() => draft.value.includes('ADMIN-01'))
 watch(administrator, value => { if (value) mode.value = 'role' })
 const actionOptions = computed(() => Object.fromEntries(Object.entries(props.privileges).filter(([key]) => key !== '*')))
 const roleDefaults = computed(() => {
-  const menus = new Set(props.publicMenus.length ? props.publicMenus : ['portal', 'kb', 'imports', 'mcp', 'operations'])
+  const menus = new Set(starter.value ? [] : props.publicMenus.length ? props.publicMenus : ['portal', 'kb', 'imports', 'mcp', 'operations'])
   const buttons = new Set()
   const order = { self: 0, dept: 1, all: 2 }
   let data_scope = 'self'
@@ -264,9 +273,10 @@ const roleMenuLabels = computed(() => visibleMenuLabels(roleDefaults.value.menus
 const effectiveMenuLabels = computed(() => visibleMenuLabels(effective.value?.menu_keys || [], effective.value?.roles.includes('ADMIN-01')))
 const changed = computed(() => Boolean(added.value.length || removed.value.length) || Boolean(effective.value && workbenchEnabled.value !== effective.value.workbench_enabled) ||
   Boolean(effective.value && allProjectAccess.value !== effective.value.all_project_access) ||
+  Boolean(effective.value && allBusinessAccess.value !== effective.value.all_business_access) ||
   Boolean(effective.value && JSON.stringify(mode.value === 'personal' ? normalized(permissionDraft) : null) !==
     JSON.stringify(normalized(effective.value.individual_permissions))))
-watch([draft, mode, permissionDraft, workbenchEnabled, allProjectAccess], () => { saveNotice.value = '' }, { deep: true, flush: 'sync' })
+watch([draft, mode, permissionDraft, workbenchEnabled, allProjectAccess, allBusinessAccess], () => { saveNotice.value = '' }, { deep: true, flush: 'sync' })
 function copyRoleDefaults() {
   const value = roleDefaults.value
   Object.assign(permissionDraft, { menus: [...value.menus], buttons: value.buttons.filter(key => key !== '*'), data_scope: value.data_scope, sections: null })
@@ -333,9 +343,10 @@ function filterRole(code) { roleFilter.value = code; loadMembers(1) }
 function backToRoster() { permissionRequest++; person.value = null; effective.value = null }
 function acceptPermissions(result) {
   effective.value = result
+  draft.value = [...result.assigned_roles]
   workbenchEnabled.value = result.workbench_enabled
   allProjectAccess.value = Boolean(result.all_project_access)
-  draft.value = [...result.assigned_roles]
+  allBusinessAccess.value = Boolean(result.all_business_access)
   mode.value = result.individual_permissions ? 'personal' : 'role'
   const config = result.individual_permissions || result.inherited_permissions
   Object.assign(permissionDraft, { menus: [...config.menus], buttons: config.buttons.filter(key => key !== '*'), data_scope: config.data_scope,
@@ -381,6 +392,7 @@ async function save() {
       { role_codes: draft.value, permissions: mode.value === 'personal' ? normalized(permissionDraft) : null,
         workbench_enabled: workbenchEnabled.value,
         all_project_access: allProjectAccess.value,
+        all_business_access: allBusinessAccess.value,
         expected_revision: effective.value.permission_revision }, { silent: true })
     acceptPermissions(result)
     needsIdentity.value = false
@@ -423,6 +435,7 @@ function loginAgain() {
       roles: [...draft.value], mode: mode.value, config: normalized(permissionDraft),
       workbenchEnabled: workbenchEnabled.value,
       allProjectAccess: allProjectAccess.value,
+      allBusinessAccess: allBusinessAccess.value,
       revision: effective.value.permission_revision,
     }))
     window.location.assign('/login?redirect=' + encodeURIComponent('/admin?tab=users'))
@@ -451,6 +464,7 @@ onMounted(async () => {
   Object.assign(permissionDraft, pending.config)
   workbenchEnabled.value = pending.workbenchEnabled ?? current.workbench_enabled
   allProjectAccess.value = pending.allProjectAccess ?? Boolean(current.all_project_access)
+  allBusinessAccess.value = pending.allBusinessAccess ?? Boolean(current.all_business_access)
   stale.value = current.permission_revision !== pending.revision
   if (stale.value) saveError.value = '登录期间权限已更新，请先重新查看核对'
   else saveNotice.value = '已恢复刚才的选择，请点击保存'

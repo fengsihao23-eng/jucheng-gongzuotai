@@ -5,6 +5,8 @@ portal：门户卡片方案键，见 sys_dict(portal_cards)。
 """
 
 SYSTEM_MANAGEMENT_ROLE = "SYS-MGMT"
+STARTER_ROLE = "WB-STARTER"
+STARTER_MENUS = ("imports", "mcp")
 RECORD_DELETE_BUTTON = "record:delete"
 OPERATIONS_FEEDBACK = "operations:feedback"
 INDEPENDENT_MODULES = frozenset(("collections", "approvals"))
@@ -97,6 +99,8 @@ ROLE_DEFS: dict[str, dict] = {
     "KF-01": {"name": "客服专员", "dept": "KF", "portal": "service", "data_scope": "dept",
               "menus": ["service"], "buttons": ["ticket:write"]},
     "EMP": {"name": "普通员工", "dept": "*", "portal": "employee", "data_scope": "self", "menus": [], "buttons": []},
+    STARTER_ROLE: {"name": "工作台基础使用", "dept": "*", "portal": "employee", "data_scope": "self",
+                   "menus": list(STARTER_MENUS), "buttons": []},
     "ADMIN-01": {"name": "平台管理员", "dept": "ADMIN", "portal": "admin", "data_scope": "all",
                  "menus": list(MENUS), "buttons": ["*"]},
     # 知识库管理员（附属于本人原有角色）：分类增删改、文档审核/下架/删除、可见全部文档。
@@ -117,9 +121,9 @@ def default_independent_modules(menus):
     return grants
 
 
-for role in ROLE_DEFS.values():
+for code, role in ROLE_DEFS.items():
     role["menus"].extend(sorted(default_independent_modules(role["menus"]) - set(role["menus"])))
-    if "*" not in role["buttons"]:
+    if code != STARTER_ROLE and "*" not in role["buttons"]:
         role["buttons"].append(OPERATIONS_FEEDBACK)
 
 

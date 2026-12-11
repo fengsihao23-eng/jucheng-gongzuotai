@@ -44,6 +44,7 @@ const props = defineProps({
   groups: { type: Array, default: () => [] },
   systemManagement: Boolean,
   workbenchEnabled: Boolean,
+  starter: Boolean,
 })
 const emit = defineEmits(['update:modelValue'])
 const catalog = computed(() => new Map(props.groups.map(group => [group.key, group])))
@@ -95,7 +96,7 @@ function menuChecked(group) {
   if (group.account) return props.workbenchEnabled
   return (group.anyMenu || [group.key]).some(key => props.modelValue.menus.includes(key))
 }
-const menuLocked = group => group.key === 'portal' || group.key === 'admin' || !!group.anyMenu || !catalog.value.has(group.key)
+const menuLocked = group => (group.key === 'portal' && !props.starter) || group.key === 'admin' || !!group.anyMenu || !catalog.value.has(group.key)
 const childCount = group => Object.keys(group.sections).length + Object.keys(group.buttons).length
 const hasSection = (group, key) => menuChecked(group) &&
   (props.modelValue.sections?.[group.key] || Object.keys(group.sections)).includes(key)

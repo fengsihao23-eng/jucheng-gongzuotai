@@ -40,7 +40,8 @@ def existing_workbook(db, p, module):
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == config.get("source_key")))
     if not wb or not business_workbook.can_access_view(p, wb.config, module.workbook_view):
         return None
-    return {**business_workbook.source_info(wb, p), "original_url": reader.original_url(wb.config.get("url"))}
+    info = business_workbook.source_info(wb, p)
+    return {**info, "original_url": reader.original_url(info["url"]) if info["url"] else None}
 
 
 def inspect_source(p, module, target, sheet_id, header_row, use_ai):

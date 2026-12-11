@@ -50,7 +50,8 @@ def test_explicit_company_module_grant_matches_source_view_but_not_other_modules
     path=f"/api/v1/admin/users/{u.id}"
     before=data(client.get(path+"/effective-permissions",headers=admin))
     base="/api/v1/business-workbook"
-    body={"role_codes":before["assigned_roles"],"permissions":{"menus":["tender_projects"],"buttons":[],"data_scope":"all"}}
+    body={"role_codes":before["assigned_roles"],"permissions":{"menus":["tender_projects"],"buttons":[],"data_scope":"all"},
+          "all_business_access":True}
     try:
         saved=data(client.put(path+"/permissions",headers=admin,json={**body,"expected_revision":before["permission_revision"]}))
         result=data(client.get(base+"/tender",headers=worker))
@@ -62,13 +63,14 @@ def test_explicit_company_module_grant_matches_source_view_but_not_other_modules
         assert client.get(base+"/opportunities",headers=worker).status_code==403
         assert client.post(base+"/sync?view=tender",headers=worker).status_code==403
         restricted=data(client.put(path+"/permissions",headers=admin,json={**body,
-            "permissions":{**body["permissions"],"data_scope":"self"},"expected_revision":saved["permission_revision"]}))
-        assert restricted["access_notes"]
-        assert client.get(base+"/tender",headers=worker).status_code==403
+            "all_business_access":False,"expected_revision":saved["permission_revision"]}))
+        assert not restricted["all_business_access"]
+        assert data(client.get(base+"/tender",headers=worker))["items"] == []
     finally:
         current=data(client.get(path+"/effective-permissions",headers=admin))
         client.put(path+"/permissions",headers=admin,json={"role_codes":before["assigned_roles"],
-                   "permissions":before["individual_permissions"],"expected_revision":current["permission_revision"]})
+                   "permissions":before["individual_permissions"],"all_business_access":before["all_business_access"],
+                   "expected_revision":current["permission_revision"]})
 
 
 def test_project_menu_grants_are_independent_with_full_project_scope(client, login, db):

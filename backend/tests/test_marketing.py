@@ -17,7 +17,7 @@ D = Decimal
 
 # ---------------- 商机信息表 ----------------
 def test_funnel_matches_list(client, login):
-    h = login(YX)
+    h = login("admin")
     f = data(client.get("/api/v1/opportunities/funnel", headers=h))
     assert [s["stage"] for s in f["stages"]] == ["lead", "contact", "quote", "negotiation", "won", "lost"]
     for s in f["stages"]:
@@ -32,7 +32,7 @@ def test_funnel_matches_list(client, login):
 
 
 def test_list_filters(client, login):
-    h = login(YX)
+    h = login("admin")
     r = data(client.get("/api/v1/opportunities", params={"business_line": "KP", "page_size": 200}, headers=h))
     assert r["total"] > 0 and all(i["business_line"] == "KP" for i in r["items"])
     r = data(client.get("/api/v1/opportunities", params={"customer": "教育局", "source": 1}, headers=h))
@@ -40,7 +40,7 @@ def test_list_filters(client, login):
 
 
 def test_wecom_opportunity_approval_auto_registers(client, login):
-    h = login(YX)
+    h = login("admin")
     before = data(client.get("/api/v1/opportunities/funnel", headers=h))
     body = {"template": "opportunity", "applicant": "zhengyu",
             "fields": {"商机名称": "测试-罗湖区智慧校园", "客户名称": "深圳市罗湖区教育局", "预计金额": "3200000",
@@ -92,7 +92,7 @@ def test_manual_create_advance_history_and_contract_draft(client, login, db):
 
 def test_seed_stage_history(client, login, db):
     from app.models import BizOpportunity
-    h = login(YX)
+    h = login("admin")
     won = db.scalar(select(BizOpportunity).where(BizOpportunity.name == "松山湖实验学校二期"))
     hist = data(client.get(f"/api/v1/opportunities/{won.id}/history", headers=h))
     assert [x["stage"] for x in hist if x["action"] == "stage"][-1] == "won"

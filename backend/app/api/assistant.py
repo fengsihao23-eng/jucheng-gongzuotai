@@ -12,7 +12,12 @@ from app.core.deps import Principal, client_ip, get_principal
 from app.core.response import BizError, forbidden, ok
 from app.services import assistant_service as service
 
-router = APIRouter(prefix="/assistant", tags=["小聚"])
+def assistant_access(p: Principal = Depends(get_principal)):
+    if p.starter_access and not p.has_menu("portal"):
+        raise forbidden()
+
+
+router = APIRouter(prefix="/assistant", tags=["小聚"], dependencies=[Depends(assistant_access)])
 
 
 @router.get("/catalog")

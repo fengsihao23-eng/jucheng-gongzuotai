@@ -3,7 +3,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import log_op, snapshot
-from app.core.deps import build_principal, owner_scope
+from app.core.deps import build_principal
+from app.services.business_record_access import owner_scope
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.models import SporadicCollectionProject as Project, SysUser
 from app.services.collection_service import can_request

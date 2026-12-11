@@ -27,9 +27,9 @@ def contract_metrics(wb, start, end):
             "rows": rows}
 
 
-def opportunity_metrics(wb, start, end):
+def opportunity_metrics(wb, start, end, *, rows=None):
     sheet = source.opportunity_sheet(wb)
-    rows = between(sheet.items, start, end) if sheet else []
+    rows = between(sheet.items if rows is None else rows, start, end) if sheet else []
     sid = sheet.id if sheet else ""
     return {"amount": None, "count": len(rows),
             "drill": {"path": "/opportunities", "query": {"sheet": sid, "start": str(start), "end": str(end)}}}
@@ -113,21 +113,23 @@ def collection_periods(wb):
     return periods
 
 
-def collection_metrics(wb, period, end=None):
+def collection_metrics(wb, period, end=None, *, allowed_rows=None):
     data = collection_periods(wb).get(period)
     if not data or not data["available"]:
         return {"amount": None, "count": None, "rows": [], "available": False,
                 "note": "；".join(data["issues"]) if data else "原表未提供本月完整的回款进度合计"}
-    rows = [r for r in data["rows"] if not end or not r["date_value"] or r["date_value"] <= str(end)]
+    rows = [r for r in data["rows"] if (not end or not r["date_value"] or r["date_value"] <= str(end))
+            and (allowed_rows is None or (r["sheet_id"], r["row"]) in allowed_rows)]
     return {**data, "rows": rows, "amount": amount(rows), "count": len(rows),
+            "controls": data["controls"] if allowed_rows is None else [],
             "note": "回款情况中的月度回款进度；只统计明确完成并与表内合计一致的金额"}
 
 
-def collection_page(wb, period, page, size, *, allowed_rows, end=''):
+def collection_page(wb, period, page, size, *, allowed_rows, end='', full_access=False):
     if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period):
         raise bad_request("请选择有效回款月份")
-    result = collection_metrics(wb, period, end)
-    rows = [r for r in result['rows'] if (r['sheet_id'], r['row']) in allowed_rows]
+    result = collection_metrics(wb, period, end, allowed_rows=None if full_access else allowed_rows)
+    rows = [r for r in result['rows'] if (r['sheet_id'], r['row']) in allowed_rows] if full_access else result['rows']
     value = source.decimal_text(amount(rows)) if result["available"] else None
     summary = {"count": len(rows), "groups": len(rows), "review_count": 0,
                "amount": {"available": False}, "outstanding": {"available": False},

@@ -152,7 +152,7 @@ def test_personal_permissions_validate_admin_and_stale_role_defaults(client, log
 
 
 
-def test_personal_department_scope_filters_contracts_and_opportunities(client, login, isolated_db):
+def test_contract_department_scope_does_not_expand_opportunity_scope(client, login, isolated_db):
     from datetime import date
     from app.models import BizContract, BizOpportunity
     db = isolated_db
@@ -174,7 +174,7 @@ def test_personal_department_scope_filters_contracts_and_opportunities(client, l
     contracts = data(client.get("/api/v1/contracts", headers=session, params={"keyword": "PRIV-DEPT"}))
     assert {r["contract_no"] for r in contracts["items"]} == {"PRIV-DEPT-1", "PRIV-DEPT-2"}
     opportunities = data(client.get("/api/v1/opportunities", headers=session, params={"keyword": "PRIV-DEPT"}))
-    assert {r["opp_no"] for r in opportunities["items"]} == {"PRIV-DEPT-1", "PRIV-DEPT-2"}
+    assert {r["opp_no"] for r in opportunities["items"]} == {"PRIV-DEPT-1"}
     contract = db.scalar(select(BizContract).where(BizContract.contract_no == "PRIV-DEPT-3"))
     opportunity = db.scalar(select(BizOpportunity).where(BizOpportunity.opp_no == "PRIV-DEPT-3"))
     assert client.get(f"/api/v1/contracts/{contract.id}", headers=session).status_code == 403

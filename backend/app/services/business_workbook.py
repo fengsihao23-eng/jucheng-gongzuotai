@@ -21,7 +21,7 @@ from sqlalchemy import select
 from app.core.response import BizError, bad_request, forbidden, not_found
 from app.core.timeutil import utcnow
 from app.models import BusinessRecordDeletion, ContractWorkbook
-from app.services import contract_workbook_layout as layout, dict_service
+from app.services import business_record_access as access, contract_workbook_layout as layout, dict_service
 from app.services.contract_workbook_source import cell_value, occupied
 
 CONFIG = "business_workbook"
@@ -178,6 +178,8 @@ class Sheet:
                     result["issues"].append(f"{self.label(col)}未填写数值，未计入金额合计")
             else:
                 result[field] = self.display(n, col, inherit=True)
+        if "owner" in self.fields and not result.get("owner") and row.get("parent"):
+            result["owner"] = self.display(row["parent"], self.fields["owner"], inherit=True)
         source_date = self.value(n, self.fields.get("date", 0), inherit=True)
         result["date_value"] = layout.day(source_date)
         if self.profile == "opportunity" and source_date:
@@ -245,9 +247,10 @@ class Sheet:
                 "inherited_from": f"{get_column_letter(anchor[1])}{anchor[0]}" if anchor else None,
                 "links": links}
 
-    def brief(self):
+    def brief(self, items=None):
         return {"id": self.id, "name": self.name, "profile": self.profile, "warning": self.warning,
-                "summary": self.summary(), "controls": self.controls(), "source_rows": len(self.rows)}
+                "summary": self.summary(items), "controls": self.controls() if items is None else [],
+                "source_rows": len(self.rows) if items is None else len(items)}
 
 
 def sheets_for(sheets, config):
@@ -295,7 +298,7 @@ def can_access_view(p, config, view):
 
     if view not in VIEWS or p is None or not any(p.has_menu(m) for m in MENUS[view]):
         return False
-    if can_view(p, config):
+    if view in access.VIEWS or can_view(p, config):
         return True
     explicit = p.user.permission_override
     # A deliberate full-company module grant is authoritative for that module,
@@ -316,13 +319,16 @@ def source_info(wb, p):
     from app.services.contract_workbook_sync import POLL_MINUTES
 
     age = (utcnow() - wb.checked_at).total_seconds() if wb.checked_at else None
-    can_sync = bool(p and p.id == wb.config["reader_id"] and p.can("contracts:write"))
+    limited = p is not None and not access.unrestricted(p)
+    can_sync = bool(not limited and p and p.id == wb.config["reader_id"] and p.can("contracts:write"))
     result = {"key": wb.source_key, "title": wb.config["title"], "url": wb.config.get("url"),
             "revision": wb.revision, "checked_at": wb.checked_at, "synced_at": wb.synced_at,
             "last_error": wb.last_error, "enabled": wb.config.get("enabled", False),
             "stale": bool(wb.last_error or age is None or age > (POLL_MINUTES + 10) * 60 or not wb.config.get("enabled")),
             "poll_minutes": POLL_MINUTES, "can_sync": can_sync,
             "authorization_required": bool(wb.authorization_required)}
+    if limited:
+        result["url"] = None
     if can_sync and wb.authorization_url:
         result.update(authorization_url=wb.authorization_url, authorization_label=wb.authorization_label)
     return result
@@ -393,6 +399,12 @@ def module_rows(wb, view):
     return rows
 
 
+def collection_row_scope(db, wb, p):
+    if access.unrestricted(p):
+        return None
+    return {(r["sheet_id"], r["row"]) for r in access.workbook_rows(db, p, module_rows(wb, "collections"))}
+
+
 def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False,
          start="", end="", basis="", period="", status="", region="", customer="", owner="",
          business_line="", sign_month="", source_type="", collection_state="", period_kind="", contact="",
@@ -423,8 +435,11 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
         from app.services.opportunity_workbook import page as opportunity_page
         return opportunity_page(db, wb, p, sheet_id=sheet_id, keyword=keyword, year=year, page=page, size=size, raw=raw,
                                 start=start, end=end, status=status, owner=owner, contact=contact, archive_category=archive_category)
-    sheets = [s for s in projected_sheets(wb) if view == "board" or s.profile in VIEWS[view]]
-    result = {"active": True, "source": source_info(wb, p), "sheets": [s.brief() for s in sheets]}
+    sheets = module_sheets(wb, view)
+    restricted = not access.unrestricted(p)
+    scoped = {s.id: access.workbook_rows(db, p, s.items) for s in sheets} if restricted else {}
+    result = {"active": True, "source": source_info(wb, p),
+              "sheets": [s.brief(scoped.get(s.id)) for s in sheets]}
     if view == "board":
         return result
     selected = next((s for s in sheets if s.id == sheet_id), None) if sheet_id and sheet_id != "all" else (
@@ -435,7 +450,8 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
         return {**result, "items": [], "total": 0, "sheet": None, "years": [], "page": 1}
     if year and year != "undated" and not re.fullmatch(r"(?:19|20|21)\d{2}", year):
         raise bad_request("年份筛选无效")
-    items = module_rows(wb, view) if sheet_id == "all" else selected.items
+    items = ([r for s in sheets for r in scoped.get(s.id, s.items)] if sheet_id == "all"
+             else scoped.get(selected.id, selected.items))
     years = sorted({r["date_value"][:4] for r in items if r["date_value"]}, reverse=True)
     if keyword.strip():
         items = [r for r in items if layout.norm(keyword) in r["_search"]]
@@ -461,15 +477,18 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
     if raw:
         # Raw view contains every occupied row, including totals, marine rebate
         # sections, supplementary documents, and presently unmapped fields.
+        visible = {r["row"] for r in scoped[selected.id]} if restricted else selected.rows.keys()
         items = [{"row": n, "id": f"{selected.id}:{n}", "values": {
-            str(c): selected.display(n, c, inherit=True) for c in selected.columns}}
-            for n in selected.rows if n not in selected.removed_rows and (not keyword.strip() or any(
-                layout.norm(keyword) in layout.norm(selected.display(n, c, inherit=True)) for c in selected.columns))]
+            str(c): selected.display(n, c, inherit=True) for c in selected.columns
+            if selected.anchors.get((n, c), (n, c))[0] in visible}}
+            for n in sorted(visible) if n not in selected.removed_rows and (not keyword.strip() or any(
+                layout.norm(keyword) in layout.norm(selected.display(n, c, inherit=True)) for c in selected.columns
+                if selected.anchors.get((n, c), (n, c))[0] in visible))]
         if year:
             raise bad_request("逐格查看保留原表全部内容，请先清除年份筛选")
     total = len(items)
     page = min(page, max(1, (total + size - 1) // size))
-    brief = selected.brief() if sheet_id != "all" else {"id": "all", "name": "全部来源子表", "profile": selected.profile,
+    brief = selected.brief(scoped.get(selected.id)) if sheet_id != "all" else {"id": "all", "name": "全部来源子表", "profile": selected.profile,
              "controls": [], "warning": None, "summary": summary}
     return {**result, "sheet": brief, "years": years, "summary": summary,
             "items": [{k: v for k, v in row.items() if k != "_search"} for row in items[(page - 1) * size:page * size]],
@@ -495,8 +514,15 @@ def detail(db, p, view, sheet_id, row_number, revision):
     if not sheet or row_number not in sheet.rows or row_number in sheet.removed_rows:
         raise not_found("源表行")
     children = [n for n, row in sheet.rows.items() if row.get("parent") == row_number]
+    visible = sheet.rows.keys()
+    if (view in access.VIEWS or view == "board") and not access.unrestricted(p):
+        visible = {r["row"] for r in access.workbook_rows(db, p, sheet.items)}
+        if row_number not in visible:
+            raise not_found("源表行")
+        children = [n for n in children if n in visible]
     result = {"sheet_name": sheet.name, "row": row_number, "revision": revision,
-              "rows": [{"row": n, "cells": [sheet.cell(n, c) for c in sheet.columns]} for n in [row_number, *children]]}
+              "rows": [{"row": n, "cells": [sheet.cell(n, c) for c in sheet.columns
+                        if sheet.anchors.get((n, c), (n, c))[0] in visible]} for n in [row_number, *children]]}
     if view == "opportunities":
         result["item"] = {key: value for key, value in sheet.project(sheet.rows[row_number]).items() if not key.startswith("_")}
     return result

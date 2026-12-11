@@ -7,9 +7,9 @@ from app.core.audit import log_op
 from app.core.deps import build_principal
 from app.core.response import bad_request, conflict, forbidden
 from app.core.timeutil import TZ, day_bounds, now, today
-from app.models import (ContractWorkbook, SysNotify, SysUser, WorkbookCollectionProgress as Progress,
+from app.models import (SysNotify, SysUser, WorkbookCollectionProgress as Progress,
                         WorkbookCollectionReminder as Rule, WorkbookCollectionRequest as Followup)
-from app.services import business_workbook as source, collection_followups as followups
+from app.services import business_record_access as access, business_workbook as source, collection_followups as followups
 from app.services.collection_service import can_request
 
 NOTICE = "workbook_collection_overdue"
@@ -30,13 +30,13 @@ def find(db, wb, sheet, keys):
     return db.scalar(select(Rule).where(Rule.workbook_id == wb.id, Rule.sheet_id == sheet, Rule.row_key.in_(keys))) if keys else None
 
 
-def info(db, wb, p, sheet, keys):
+def info(db, wb, p, sheet, keys, item):
     rule = find(db, wb, sheet, keys)
-    managers = [u for u in db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False)))
-                if followups._approved_user(u) and can_request(build_principal(u)) and source.can_access_view(build_principal(u), wb.config, "collections")]
-    result = {"can_manage": can_request(p), "managers": [{"id": u.id, "name": u.name} for u in managers] if can_request(p) else [],
-              "recipients": [{"id": u.id, "name": u.name} for u in db.scalars(select(SysUser).where(
-                  SysUser.status == 1, SysUser.is_deleted.is_(False)).order_by(SysUser.name)) if followups._approved_user(u)] if can_request(p) else [],
+    users = ([u for u in db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False))
+                                  .order_by(SysUser.name, SysUser.id)) if followups.can_follow_item(db, u, item)]
+             if can_request(p) else [])
+    result = {"can_manage": can_request(p), "managers": [{"id": u.id, "name": u.name} for u in users if can_request(build_principal(u))],
+              "recipients": [{"id": u.id, "name": u.name} for u in users],
               "rule": None}
     if rule:
         req = db.get(Followup, rule.request_id)
@@ -56,16 +56,16 @@ def save(db, p, sheet, row_number, body):
     if not can_request(p):
         raise forbidden("仅回款管理者可设置自动提醒")
     wb = followups._current(db, p, body.revision, lock=True)
-    item, keys = followups._sheet_item(wb, sheet, row_number)
+    item, keys = followups._sheet_item(db, p, wb, sheet, row_number)
     if not keys:
         raise conflict("合同无法唯一识别，不能设置提醒")
     rule = find(db, wb, sheet, keys)
     if body.expected_revision != (rule.revision if rule else 0):
         raise conflict("提醒设置已更新，请刷新后重试")
     recipient = db.get(SysUser, body.recipient_id)
-    if not followups._approved_user(recipient):
+    if not followups.can_follow_item(db, recipient, item):
         raise bad_request("请选择有效的公司负责人")
-    valid_managers = {r["id"] for r in info(db, wb, p, sheet, keys)["managers"]}
+    valid_managers = {r["id"] for r in info(db, wb, p, sheet, keys, item)["managers"]}
     if set(body.manager_ids) - valid_managers:
         raise bad_request("管理员提醒对象须具有当前回款管理权限")
     pending = db.scalar(followups._row_query(wb, sheet, keys).where(
@@ -87,7 +87,7 @@ def save(db, p, sheet, row_number, body):
     db.flush()
     log_op(db, p.id, "collections.reminder.settings", REF, rule.id,
            after={"enabled": rule.enabled, "cadence": rule.cadence, "recipient_id": recipient.id, "due_on": str(rule.due_on)})
-    return info(db, wb, p, sheet, keys)
+    return info(db, wb, p, sheet, keys, item)
 
 
 def payment_node(db, wb, sheet_id, keys, rule=None):
@@ -152,13 +152,12 @@ def _needs_payment_report(db, node):
         or_(Progress.problems != "", Progress.stage == "reported_paid")).limit(1))
 
 
-def _payment_recipient(db, wb, node, uid):
+def _payment_recipient(db, node, uid):
     user = db.get(SysUser, uid)
-    if not followups._approved_user(user) or not user.workbench_enabled:
+    if not followups.can_follow_item(db, user, node["item"]):
         return False
     principal = build_principal(user)
-    return uid == node["request"].recipient_id or (
-        uid in node["managers"] and can_request(principal) and source.can_access_view(principal, wb.config, "collections"))
+    return uid == node["request"].recipient_id or (uid in node["managers"] and can_request(principal))
 
 
 def _active_item(db, rule):
@@ -185,21 +184,29 @@ def eligible(db, notice):
         wb = source.configured_source(db)
         req = db.get(Followup, int(notice.ref_id)) if str(notice.ref_id).isdigit() else None
         node = _payment_nodes(db, wb, {(req.sheet_id, req.row_key)}).get(req.id) if req and wb and req.workbook_id == wb.id else None
-        return bool(node and _payment_recipient(db, wb, node, notice.user_id) and _needs_payment_report(db, node))
+        return bool(node and _payment_recipient(db, node, notice.user_id) and _needs_payment_report(db, node))
     try:
         rule = db.get(Rule, int(notice.ref_id))
     except (TypeError, ValueError):
         return False
-    if not rule or not _active_item(db, rule) or today() <= _deadline(db, rule):
+    item = _active_item(db, rule) if rule else None
+    if not item or today() <= _deadline(db, rule):
         return False
     req, u = db.get(Followup, rule.request_id), db.get(SysUser, notice.user_id)
-    if not followups._approved_user(u):
+    if not followups.can_follow_item(db, u, item):
         return False
     if notice.user_id == req.recipient_id:
         return True
-    wb = db.get(ContractWorkbook, rule.workbook_id)
-    p = build_principal(u)
-    return notice.user_id in rule.manager_ids and can_request(p) and source.can_access_view(p, wb.config, "collections")
+    return notice.user_id in rule.manager_ids and can_request(build_principal(u))
+
+
+def visible_notice_refs(db, p, refs):
+    ids = [int(ref) for ref in refs if ref and ref.isdigit()]
+    if not p.has_menu("collections") or not ids:
+        return []
+    rules = list(db.scalars(select(Rule).where(Rule.id.in_(ids))))
+    requests = followups.visible_notice_refs(db, p, [str(rule.request_id) for rule in rules])
+    return [str(rule.id) for rule in rules if str(rule.request_id) in requests]
 
 
 def scan(db):
@@ -217,7 +224,7 @@ def scan(db):
         for uid in {req.recipient_id, *node["managers"]}:
             already = db.scalar(select(SysNotify.id).where(SysNotify.user_id == uid, SysNotify.msg_type == PAYMENT_NOTICE,
                 SysNotify.ref_id == str(ident), SysNotify.created_at >= start, SysNotify.created_at < end).limit(1))
-            if already or not _payment_recipient(db, wb, node, uid):
+            if already or not _payment_recipient(db, node, uid):
                 continue
             notices = notify_service.send(db, [db.get(SysUser, uid)], PAYMENT_NOTICE, "回款到期仍有未收款项",
                 f"{node['item']['name']} · 回款日 {node['due_on']}，未收 {node['item']['outstanding']} 元。请汇报跟进情况、未收原因和下一步。",
@@ -260,6 +267,8 @@ def overdue_items(db, p):
     items = []
     for node in nodes.values():
         item, req = node["item"], node["request"]
+        if not access.workbook_rows(db, p, [item]):
+            continue
         owner = db.get(SysUser, req.recipient_id)
         items.append({"sheet_id": item["sheet_id"], "row": item["row"], "name": item["name"], "kind": "payment",
                       "recipient_name": owner.name if owner else "历史成员", "due_on": node["due_on"],
@@ -270,7 +279,7 @@ def overdue_items(db, p):
             continue
         item = _active_item(db, rule)
         due = _deadline(db, rule)
-        if item and today() > due:
+        if item and today() > due and access.workbook_rows(db, p, [item]):
             req = db.get(Followup, rule.request_id)
             owner = db.get(SysUser, req.recipient_id)
             items.append({"sheet_id": item["sheet_id"], "row": item["row"], "name": item["name"],

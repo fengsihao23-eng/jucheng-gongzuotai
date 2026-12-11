@@ -57,7 +57,7 @@ def test_individual_grant_enables_deletion_without_creating_write_permissions(cl
     grant.data_scope = "self"
     db.commit()
     assert client.request("DELETE", payment_path, headers=headers, json=deletion_body()).status_code == 404
-    grant.data_scope = "all"
+    actor.all_business_access = True
     db.commit()
     assert data(client.request("DELETE", path, headers=headers, json=deletion_body()))["deleted"]
     assert data(client.request("DELETE", payment_path, headers=headers, json=deletion_body()))["deleted"]

@@ -12,6 +12,7 @@ from app.core.timeutil import TZ, month_of, month_range, today, week_range
 from app.integration import llm
 from app.models import SysUser, WorkbookCollectionReport
 from app.services import (
+    business_record_access as access,
     business_workbook as source,
     collection_amounts,
     collection_followups as followups,
@@ -455,9 +456,10 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
 
     ref_date = today()
     cur_period = month_of(ref_date)
-    all_rows = source.module_rows(wb, "collections")
+    all_rows = access.workbook_rows(db, p, source.module_rows(wb, "collections"))
     overall = collection_amounts.summary(sheets[0], all_rows)
-    actual_month = metrics.collection_metrics(wb, cur_period, ref_date)
+    allowed = None if access.unrestricted(p) else {(r["sheet_id"], r["row"]) for r in all_rows}
+    actual_month = metrics.collection_metrics(wb, cur_period, ref_date, allowed_rows=allowed)
     actual_by_row = {}
     for receipt in actual_month["rows"]:
         key = (receipt["sheet_id"], receipt["row"])
@@ -467,7 +469,7 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
     plan_buckets = {}
     plan_item_map: dict[str, dict[str, dict]] = {}
     for key, period, title in plan_periods:
-        b = collection_plans.bucket(wb, period)
+        b = collection_plans.bucket(wb, period, db=db, p=p)
         plan_buckets[key] = {
             "period": period,
             "title": title,
@@ -732,12 +734,7 @@ def list_saved_collection_reports(db, p):
     wb = source.active_source(db, p, "collections")
     if wb is None:
         raise not_found("回款来源")
-    rows = list(db.scalars(
-        select(WorkbookCollectionReport)
-        .where(WorkbookCollectionReport.workbook_id == wb.id)
-        .order_by(WorkbookCollectionReport.id.desc())
-        .limit(100)
-    ))
+    rows = list(db.scalars(_visible_collection_reports(wb, p).order_by(WorkbookCollectionReport.id.desc()).limit(100)))
     users = dict(db.execute(select(SysUser.id, SysUser.name).where(
         SysUser.id.in_({r.author_id for r in rows})
     )).all()) if rows else {}
@@ -748,11 +745,20 @@ def get_saved_collection_report(db, p, report_id: int):
     wb = source.active_source(db, p, "collections")
     if wb is None:
         raise not_found("回款来源")
-    row = db.get(WorkbookCollectionReport, report_id)
-    if not row or row.workbook_id != wb.id:
+    row = db.scalar(_visible_collection_reports(wb, p).where(WorkbookCollectionReport.id == report_id))
+    if not row:
         raise not_found("已留档回款报告")
     author = db.get(SysUser, row.author_id)
     return {**_report_brief(row, author.name if author else None), "text": row.text, "facts": row.facts or {}}
+
+
+def _visible_collection_reports(wb, p):
+    report = WorkbookCollectionReport
+    query = select(report).where(report.workbook_id == wb.id)
+    if not p.can_view_all_business:
+        query = query.where(report.author_id == p.id, report.revision == wb.revision,
+                            report.facts["access_scope"].as_string() == "owner")
+    return query
 
 
 def save_collection_report(db, p, *, title: str = "", scope: str = "all", owner: str = "",
@@ -780,7 +786,7 @@ def save_collection_report(db, p, *, title: str = "", scope: str = "all", owner:
         focus_prompt=(focus_prompt or "").strip() or None,
         version=int(max_ver) + 1,
         text=final_text,
-        facts=generated["facts"],
+        facts={**generated["facts"], "access_scope": "all" if p.can_view_all_business else "owner"},
     )
     db.add(row)
     db.flush()

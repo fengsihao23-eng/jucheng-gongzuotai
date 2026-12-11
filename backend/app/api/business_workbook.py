@@ -124,7 +124,7 @@ def collection_project_report(sheet: str, row_number: int, revision: str,
     from app.services.collection_plans import for_project
     result = project_detail(db, p, sheet, row_number, revision, view='collections')
     wb = svc.active_source(db, p, 'collections')
-    return ok({**result, 'plans': for_project(wb, sheet, row_number)}, headers=HEADERS)
+    return ok({**result, 'plans': for_project(wb, sheet, row_number, db=db, p=p)}, headers=HEADERS)
 
 
 @router.get('/opportunities/export', response_class=Response)
@@ -135,7 +135,7 @@ def export_opportunities(request: Request, revision: str = Query(..., max_length
     from app.services.opportunity_workbook import export
 
     wb = svc.active_source(db, p, 'opportunities')
-    payload, count = export(db, wb, sheet_id=sheet, revision=revision, keyword=keyword, status=status,
+    payload, count = export(db, wb, p, sheet_id=sheet, revision=revision, keyword=keyword, status=status,
                             owner=owner, contact=contact, start=start, end=end, year=year, archive_category=archive_category)
     log_op(db, p.id, 'opportunities.export_workbook', 'contract_workbook', wb.id,
            after={'revision': revision, 'rows': count}, ip=client_ip(request))

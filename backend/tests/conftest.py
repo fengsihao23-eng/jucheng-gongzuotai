@@ -5,6 +5,7 @@
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 
 TEST_DB = os.environ.get("TEST_DB", "jucheng_test")
 os.environ.setdefault("FAKE_TODAY", "2026-10-20")
@@ -66,6 +67,33 @@ def deletion_body(**fields):
     from app.core.config import settings
 
     return {"password": settings.operations_delete_password, **fields}
+
+
+@contextmanager
+def collection_menu(db, user):
+    """Temporarily grant the named workbook owner access to their collection rows."""
+    from app.core.deps import build_principal
+    from app.models import SysUserPermission
+
+    original = db.get(SysUserPermission, user.id)
+    if original:
+        old_menus = list(original.menus)
+        original.menus = sorted(set(old_menus) | {"collections"})
+    else:
+        p = build_principal(user)
+        db.add(SysUserPermission(user_id=user.id, menus=sorted(p.menus | {"collections"}),
+                                 buttons=sorted(p.buttons), data_scope=p.data_scope))
+    db.commit()
+    db.expire(user, ["permission_override"])
+    try:
+        yield
+    finally:
+        if original:
+            original.menus = old_menus
+        else:
+            db.delete(db.get(SysUserPermission, user.id))
+        db.commit()
+        db.expire(user, ["permission_override"])
 
 
 def add_project_test_members(db, codes, *accounts):

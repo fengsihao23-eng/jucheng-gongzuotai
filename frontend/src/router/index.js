@@ -94,6 +94,10 @@ router.beforeEach(async (to) => {
   catch {
     if (!getToken() || !auth.profile) return { name: 'login', query: { redirect: to.fullPath } }
   }
+  if (to.name === 'portal' && auth.profile?.starter_access && !auth.hasMenu('portal')) {
+    const first = pages.find(page => page.meta.menu && auth.canOpenRoute(page))
+    if (first) return { name: first.name }
+  }
   if (!auth.canOpenRoute(to)) return { name: 'forbidden' }
   return true
 })

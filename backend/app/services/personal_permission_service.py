@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 
 from app.core.audit import log_op
 from app.core.deps import build_principal
-from app.core.permissions import BUTTONS, MENUS, ROLE_DEFS
+from app.core.permissions import BUTTONS, MENUS, ROLE_DEFS, STARTER_ROLE
 from app.core.permission_catalog import MENU_SECTIONS
 from app.core.response import bad_request, conflict
 from app.models import SysRole, SysUserPermission, SysUserRole
@@ -30,6 +30,7 @@ class PersonalGrantIn(BaseModel):
     expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     workbench_enabled: bool | None = None
     all_project_access: bool | None = None
+    all_business_access: bool | None = None
 
 
 def options(db):
@@ -57,18 +58,19 @@ def view(user):
     inherited = configured(build_principal(user, inherit_only=True))
     saved = individual(user)
     raw = {"user_id": user.id, "active": user.status, "workbench_enabled": user.workbench_enabled,
-           "all_project_access": user.all_project_access,
+           "all_project_access": user.all_project_access, "all_business_access": user.all_business_access,
            "roles": sorted(r.role_code for r in user.roles),
            "inherited": inherited, "individual": saved}
     revision = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"individual_permissions": saved, "inherited_permissions": inherited, "all_project_access": user.all_project_access,
-            "permission_revision": revision}
+            "all_business_access": user.all_business_access, "permission_revision": revision}
 
 
 def update(db, actor, user, body, keep_admin, ip):
-    db.refresh(user, attribute_names=["status", "workbench_enabled", "all_project_access", "roles", "permission_override"])
+    db.refresh(user, attribute_names=["status", "workbench_enabled", "all_project_access", "all_business_access", "roles", "permission_override"])
     before = {"role_codes": sorted(r.role_code for r in user.roles), "permissions": individual(user),
-              "workbench_enabled": user.workbench_enabled, "all_project_access": user.all_project_access}
+              "workbench_enabled": user.workbench_enabled, "all_project_access": user.all_project_access,
+              "all_business_access": user.all_business_access}
     if view(user)["permission_revision"] != body.expected_revision:
         raise conflict("此人的权限或角色规则已更新，请重新查看后再保存")
     codes = sorted(set(body.role_codes))
@@ -92,18 +94,24 @@ def update(db, actor, user, body, keep_admin, ip):
                 if selected and menu not in body.permissions.menus:
                     raise bad_request("请先勾选功能小项所属的菜单")
             sections = {menu: sorted(set(selected)) for menu, selected in sections.items()}
-        saved = {"menus": sorted(set(body.permissions.menus) | {"portal"}),
+        menus = set(body.permissions.menus)
+        if STARTER_ROLE not in codes:
+            menus.add("portal")
+        saved = {"menus": sorted(menus),
                  "buttons": sorted(set(body.permissions.buttons)), "data_scope": body.permissions.data_scope,
                  **({"sections": sections} if sections is not None else {})}
 
     enabled = user.workbench_enabled if body.workbench_enabled is None else body.workbench_enabled
     keep_admin(db, user, codes, enabled=enabled)
     project_access = user.all_project_access if body.all_project_access is None else body.all_project_access
-    after = {"role_codes": codes, "permissions": saved, "workbench_enabled": enabled, "all_project_access": project_access}
+    business_access = user.all_business_access if body.all_business_access is None else body.all_business_access
+    after = {"role_codes": codes, "permissions": saved, "workbench_enabled": enabled, "all_project_access": project_access,
+             "all_business_access": business_access}
     if before == after:
         return
     user.workbench_enabled = enabled
     user.all_project_access = project_access
+    user.all_business_access = business_access
     if not enabled:
         user.access_token = user.access_token_hint = None
     if before["role_codes"] != codes:

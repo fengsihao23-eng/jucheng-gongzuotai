@@ -13,6 +13,7 @@ from app.services import (business_workbook, collection_followups, collection_se
                           import_service, kb_service, key_projects, operations_scope, operations_service,
                           project_service, report_service, sporadic_collections, sporadic_workbook)
 from app.services.finance_ledger_fields import can_import as can_import_ledger
+from app.services import business_record_access as access
 from app.services.workbook_project_feedback import tracking_key
 
 
@@ -183,12 +184,15 @@ def workbook_record(db, p, kind, ref):
     if not identity:
         raise conflict("原表中有同名记录，请核对后再跟进")
     item = sheet.project(row)
+    if view in access.VIEWS and not access.workbook_rows(db, p, [item]):
+        raise not_found("业务记录")
     ident = str(row["row"])
     owner = item.get("owner")
-    member_ids = tuple(db.scalars(select(m.SysUser.id).where(or_(m.SysUser.name == owner, m.SysUser.wecom_userid == owner)))) if owner else ()
+    member_ids = access.owner_ids(db, owner)
     if sporadic:
         entries, _, _ = sporadic_workbook.sheet_entries(sheet)
-        matching = [entry for entry in entries if entry["feedback_row"] == row["row"]]
+        matching = [entry for entry in access.workbook_rows(db, p, entries, owner_field="owner_name")
+                    if entry["feedback_row"] == row["row"]]
         if not matching:
             raise not_found("小额零星回款项目")
         cells = "、".join(entry["cell"] for entry in matching)

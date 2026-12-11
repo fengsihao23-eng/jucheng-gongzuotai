@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from app.core.timeutil import TZ
-from app.models import (BizContract, BizPayment, BizProject, BizProjectFeedback, BizProjectFollowSetting,
+from app.core.timeutil import TZ, today
+from app.models import (BizContract, BizPayment, BizProject, BizProjectFeedback, BizProjectFollowSetting, BizProjectMilestone,
                         KeyProjectMember, KeyProjectTaskNode, KeyProjectTaskPlan, LogOperation, SysNotify, SysUser, SysUserPermission)
 from app.services import key_projects as keys
 from tests.conftest import data
@@ -436,22 +436,27 @@ def test_project_invoice_and_receipt_month_totals_do_not_count_other_projects(cl
     assert db.scalar(select(func.count()).select_from(BizPayment)) == before
 
 
-def test_daily_weekly_feedback_reminders_deduplicate_and_stop_after_feedback(client, login, db, key_project):
+def test_scheduled_feedback_reminders_deduplicate_and_stop_when_complete(client, login, db, key_project):
     path, project, _ = key_project
     task = data(client.post(path + "/tasks", headers=login("admin"), json=task_body(db, due_on="2026-12-10", cadence="weekly", nodes=[])))
     plan = db.get(KeyProjectTaskPlan, task["id"])
     plan.created_at = datetime(2026, 11, 10, 9, tzinfo=TZ)
     db.commit()
-    assert keys.scan_reminders(db)["rows"] >= 2
+    keys.scan_reminders(db)
     db.commit()
-    notices = list(db.scalars(select(SysNotify).where(SysNotify.msg_type == keys.NOTICE, SysNotify.ref_id == str(task["id"]))))
-    assert len(notices) == 4 and all(keys.eligible_notice(db, n) for n in notices)
+    query = select(SysNotify).where(SysNotify.msg_type == keys.NOTICE, SysNotify.ref_id == f"{task['id']}:{today()}")
+    notices = list(db.scalars(query))
+    assert len(notices) == 2 and {n.user_id for n in notices} == {task["owner_id"]}
+    assert all(keys.eligible_notice(db, n) and "填写反馈" in n.content for n in notices)
     keys.scan_reminders(db);db.commit()
-    assert db.scalar(select(func.count()).select_from(SysNotify).where(SysNotify.msg_type == keys.NOTICE, SysNotify.ref_id == str(task["id"]))) == 4
+    assert len(list(db.scalars(query))) == 2
     current = data(client.get(path + f"/tasks/{task['id']}", headers=login("xuhao")))
     assert current["needs_feedback"] and current["feedback_due_on"] == "2026-11-17"
     updated = data(client.post(path + f"/tasks/{task['id']}/feedback", headers=login("xuhao"), json={"content": "本周已更新实际进展", "expected_revision": current["revision"]}))
     assert updated["feedback_due_on"] == "2026-11-26" and not updated["needs_feedback"]
+    assert all(keys.eligible_notice(db, n) for n in notices)
+    db.get(BizProjectMilestone, task["id"]).status = 3
+    db.commit()
     assert all(not keys.eligible_notice(db, n) for n in notices)
 
 
@@ -459,7 +464,8 @@ def test_paused_project_and_revoked_visibility_stop_queued_reminders(client, log
     path, project, _ = key_project
     task = data(client.post(path + "/tasks", headers=login("admin"), json=task_body(db, owner_id=ident(db, "dingrui"))))
     keys.scan_reminders(db);db.commit()
-    notice = db.scalar(select(SysNotify).where(SysNotify.user_id == ident(db, "dingrui"), SysNotify.msg_type == keys.NOTICE, SysNotify.ref_id == str(task["id"]), SysNotify.channel == "wecom_app"))
+    notice = db.scalar(select(SysNotify).where(SysNotify.user_id == ident(db, "dingrui"), SysNotify.msg_type == keys.NOTICE,
+        SysNotify.ref_id == f"{task['id']}:{today()}", SysNotify.channel == "wecom_app"))
     assert notice and keys.eligible_notice(db, notice)
     db.add(BizProjectFollowSetting(project_id=project["id"], paused=True));db.commit()
     assert not keys.eligible_notice(db, notice)

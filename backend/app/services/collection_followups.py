@@ -8,7 +8,8 @@ from sqlalchemy.orm import defer
 from app.core.audit import log_op
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.core.response import BizError, bad_request, conflict, forbidden, not_found
+from app.core.deps import build_principal
+from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import now, today, utcnow
 from app.integration import llm
 from app.models import (
@@ -18,7 +19,7 @@ from app.models import (
     WorkbookCollectionProgress as Progress,
     WorkbookCollectionRequest as Followup,
 )
-from app.services import business_workbook as source, dict_service, feedback_attachments
+from app.services import business_record_access as access, business_workbook as source, dict_service, feedback_attachments
 from app.services.collection_service import can_request
 
 NOTICE_REQUEST = 'workbook_collection_request'
@@ -51,10 +52,10 @@ def _keys(record):
     return [f'{kind}:{evidence[kind]}' for kind in IDENTITY_ORDER if kind in evidence]
 
 
-def _sheet_item(wb, sheet_id, row_number):
+def _sheet_item(db, p, wb, sheet_id, row_number):
     sheet = next((s for s in source.collection_sheets(wb) if s.id == sheet_id), None)
     item = next((r for r in sheet.items if r['row'] == row_number), None) if sheet else None
-    if item is None:
+    if item is None or not access.workbook_rows(db, p, [item]):
         raise not_found('回款合同')
     return item, _keys(sheet.rows[row_number].get('record'))
 
@@ -66,6 +67,13 @@ def _approved_user(user):
         return True
     marker = (user.preferences or {}).get('company_directory')
     return bool(settings.wecom_corp_id and isinstance(marker, dict) and marker.get('corp_id') == settings.wecom_corp_id)
+
+
+def can_follow_item(db, user, item):
+    if not _approved_user(user):
+        return False
+    p = build_principal(user)
+    return p.has_menu("collections") and bool(access.workbook_rows(db, p, [item]))
 
 
 def _participants(query, p, wb=None):
@@ -153,7 +161,7 @@ def summaries(db, wb, p, items):
 
 def history(db, p, sheet_id, row_number, revision):
     wb = _current(db, p, revision)
-    item, keys = _sheet_item(wb, sheet_id, row_number)
+    item, keys = _sheet_item(db, p, wb, sheet_id, row_number)
     entries = []
     pending = False
     if keys:
@@ -169,7 +177,7 @@ def history(db, p, sheet_id, row_number, revision):
                     'recipient_name': users.get(r.recipient_id), 'content': r.content, 'reply': r.reply,
                     'created_at': r.created_at, 'replied_at': r.replied_at, 'expected_on': r.expected_on} for r in records]
         pending = any(e['state'] == 'pending' for e in entries)
-    choices = _recipient_choices(db, p, keys, pending)
+    choices = _recipient_choices(db, p, item, keys, pending)
     name = source.layout.norm(item.get('owner'))
     matched = [u.id for u in choices if name and source.layout.norm(u.name) == name]
     return {'entries': entries, 'name': item['name'], 'owner': item.get('owner'), 'pending': pending,
@@ -178,12 +186,12 @@ def history(db, p, sheet_id, row_number, revision):
             'choices': [{'id': u.id, 'name': u.name, 'department': u.dept_code} for u in choices]}
 
 
-def _recipient_choices(db, p, keys, pending):
+def _recipient_choices(db, p, item, keys, pending):
     if not (can_request(p) and keys and not pending):
         return []
     return [u for u in db.scalars(select(SysUser).where(
         SysUser.status == 1, SysUser.is_deleted.is_(False), SysUser.id != p.id
-    ).order_by(SysUser.name, SysUser.id)) if _approved_user(u)]
+    ).order_by(SysUser.name, SysUser.id)) if can_follow_item(db, u, item)]
 
 
 def _row_query(wb, sheet_id, keys):
@@ -210,7 +218,8 @@ def _current(db, p, revision, *, lock=False, allow_empty_revision=False):
 def _notify(db, row, recipient, msg_type):
     from app.services import notify_service
 
-    if not recipient or recipient.id == row.recipient_id and msg_type != NOTICE_REQUEST:
+    if (not _approved_user(recipient) or not _can_read_request(db, build_principal(recipient), row)
+            or recipient.id == row.recipient_id and msg_type != NOTICE_REQUEST):
         return []
     title = '回款跟进待回复' if msg_type == NOTICE_REQUEST else '回款跟进已有回复'
     title = '回款跟进有新进展' if msg_type == NOTICE_PROGRESS else title
@@ -224,15 +233,15 @@ def request(db, p, sheet_id, row_number, body):
     if not can_request(p):
         raise forbidden('无发起回款跟进权限')
     wb = _current(db, p, body.revision, lock=True)
-    item, keys = _sheet_item(wb, sheet_id, row_number)
+    item, keys = _sheet_item(db, p, wb, sheet_id, row_number)
     if not keys:
         raise conflict('该合同无法唯一识别，暂不能发起跟进')
     if db.scalar(_row_query(wb, sheet_id, keys).with_only_columns(Followup.id).where(
             Followup.replied_at.is_(None), Followup.cancelled_at.is_(None)).limit(1)):
         raise conflict('这份合同已有待回复事项，请查看原跟进')
     recipient = db.get(SysUser, body.recipient_id)
-    if body.recipient_id == p.id or not _approved_user(recipient):
-        raise bad_request('请选择另一位在职公司账号作为回复人')
+    if body.recipient_id == p.id or not can_follow_item(db, recipient, item):
+        raise bad_request('请选择可查看该合同的在职账号作为回复人')
     row = Followup(workbook_id=wb.id, sheet_id=sheet_id, row_key=keys[0], contract_name=item['name'],
                    author_id=p.id, recipient_id=recipient.id, content=body.content)
     db.add(row)
@@ -244,29 +253,28 @@ def request(db, p, sheet_id, row_number, body):
 
 def _get(db, p, ident, *, lock=False):
     row = db.get(Followup, ident, with_for_update=lock)
-    if not row:
+    if not row or not _can_read_request(db, p, row):
         raise not_found('回款跟进')
-    if p.id not in (row.author_id, row.recipient_id):
-        wb = db.get(ContractWorkbook, row.workbook_id, options=[defer(ContractWorkbook.sheets)]) if can_request(p) else None
-        if wb is None or not _can_view_source(p, wb):
-            raise not_found('回款跟进')
     return row
 
 
+def _can_read_request(db, p, row):
+    if not p.has_menu("collections"):
+        return False
+    if p.can_view_all_business:
+        return True
+    wb = source.configured_source(db)
+    if wb is None or wb.id != row.workbook_id:
+        return False
+    sheet = next((s for s in source.collection_sheets(wb) if s.id == row.sheet_id), None)
+    if sheet is None:
+        return False
+    matches = [r for r in sheet.items if row.row_key in _keys(sheet.rows[r['row']].get('record'))]
+    return len(matches) == 1 and bool(access.workbook_rows(db, p, matches))
+
+
 def read_progress(db, p, progress):
-    try:
-        _get(db, p, progress.request_id)
-        return
-    except BizError as exc:
-        if exc.code != 40401:
-            raise
-    request = db.get(Followup, progress.request_id)
-    workbook = _current(db, p, "", allow_empty_revision=True)
-    if request and workbook.id == request.workbook_id:
-        for sheet in source.collection_sheets(workbook):
-            if sheet.id == request.sheet_id and any(request.row_key in _keys(sheet.rows[item['row']].get('record')) for item in sheet.items):
-                return
-    raise not_found('回款跟进')
+    _get(db, p, progress.request_id)
 
 
 def thread(db, p, ident):
@@ -285,7 +293,6 @@ def thread(db, p, ident):
                 item = matched[0]
                 from app.services.collection_amounts import apply
                 item = apply(wb, [item])[0]
-                # An assignment authorizes this contract context for the recipient, not the workbook.
                 contract = {k: item.get(k) for k in ('name', 'customer', 'owner', 'party', 'amount', 'amount_note', 'outstanding', 'date', 'note')}
                 from app.services.performance_details import _attachments
                 contract['attachments'] = _attachments(sheet, [item['row']])
@@ -386,8 +393,8 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
 
     wb = _current(db, p, revision, allow_empty_revision=True)
     base = project_detail(db, p, sheet_id, row_number, wb.revision, view='collections')
-    item, keys = _sheet_item(wb, sheet_id, row_number)
-    plans = for_project(wb, sheet_id, row_number)
+    item, keys = _sheet_item(db, p, wb, sheet_id, row_number)
+    plans = for_project(wb, sheet_id, row_number, db=db, p=p)
     c_state = calc_state(base['contract'])
 
     records = list(db.scalars(_row_query(wb, sheet_id, keys).order_by(Followup.id.asc()))) if keys else []
@@ -473,12 +480,12 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
         status_label = '待登记跟进'
         status_tone = 'neutral'
 
-    choices = _recipient_choices(db, p, keys, bool(pending_req))
+    choices = _recipient_choices(db, p, item, keys, bool(pending_req))
     owner_norm = source.layout.norm(item.get('owner'))
     matched = [u.id for u in choices if owner_norm and source.layout.norm(u.name) == owner_norm]
 
     from app.services import collection_reminders
-    reminder = collection_reminders.info(db, wb, p, sheet_id, keys)
+    reminder = collection_reminders.info(db, wb, p, sheet_id, keys, item)
     reminder['payment_due'] = reminder['payment_due'] and c_state == 'open'
     return {
         'reminder': reminder,
@@ -533,7 +540,7 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
 def submit_execution(db, p, sheet_id, row_number, body, *, uploads=None):
     """Record execution progress and existing problems directly on a collection item."""
     wb = _current(db, p, body.revision, lock=True)
-    item, keys = _sheet_item(wb, sheet_id, row_number)
+    item, keys = _sheet_item(db, p, wb, sheet_id, row_number)
     if not keys:
         raise conflict('该合同无法唯一识别，暂不能登记执行情况')
     stage = body.stage
@@ -615,7 +622,7 @@ def submit_execution(db, p, sheet_id, row_number, body, *, uploads=None):
 
 def draft_execution_text(db, p, sheet_id, row_number, text: str):
     wb = _current(db, p, '', allow_empty_revision=True)
-    item, _ = _sheet_item(wb, sheet_id, row_number)
+    item, _ = _sheet_item(db, p, wb, sheet_id, row_number)
     cleaned = re.sub(r'\s+', ' ', (text or '').strip())
     if not cleaned:
         raise bad_request('请先输入跟进内容草稿')
@@ -704,8 +711,18 @@ def eligible_notice(db, notice):
         row = db.get(Followup, int(notice.ref_id)) if notice.ref_type == REF_TYPE else None
     except (ValueError, TypeError):
         return False
-    return bool(row and ((notice.msg_type == NOTICE_REQUEST and row.recipient_id == notice.user_id and _state(row) == 'pending')
+    user = db.get(SysUser, notice.user_id)
+    return bool(row and _approved_user(user) and _can_read_request(db, build_principal(user), row)
+                and ((notice.msg_type == NOTICE_REQUEST and row.recipient_id == notice.user_id and _state(row) == 'pending')
                          or (notice.msg_type in {NOTICE_REPLY, NOTICE_PROGRESS} and row.author_id == notice.user_id and _state(row) == 'replied')))
+
+
+def visible_notice_refs(db, p, refs):
+    if not p.has_menu("collections"):
+        return []
+    ids = [int(ref) for ref in refs if ref and ref.isdigit()]
+    return [str(row.id) for row in db.scalars(select(Followup).where(Followup.id.in_(ids)))
+            if _can_read_request(db, p, row)] if ids else []
 
 
 def deliver(ids):

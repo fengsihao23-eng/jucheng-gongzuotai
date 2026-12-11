@@ -47,7 +47,8 @@ def collection_board(year: int | None = Query(None, ge=2000, le=2099), basis: Li
         cur_period = month_of(T)
         data = collection_workbook.page(db, wb, p, keyword=keyword, page=page, size=size, unpaid_only=(state == "open"))
         overall = data.get("overall_summary") or data.get("summary") or {}
-        m_pay = workbook_metrics.collection_metrics(wb, cur_period, T)
+        allowed = business_workbook.collection_row_scope(db, wb, p)
+        m_pay = workbook_metrics.collection_metrics(wb, cur_period, T, allowed_rows=allowed)
         cards = data.get("collection_cards") or []
         return ok({
             "source_mode": "workbook",

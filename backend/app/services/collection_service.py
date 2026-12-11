@@ -10,19 +10,14 @@ from app.core.deps import build_principal
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import TZ, month_range, now, today, week_range
 from app.models import BizCollectionEntry, BizCollectionFollowup, BizContract, BizPayment, SysUser
-from app.services import feedback_attachments, notify_service
+from app.services import business_record_access as access, feedback_attachments, notify_service
 
 ZERO = Decimal("0")
 
 
 def scoped(p):
-    q = select(BizContract).where(BizContract.is_deleted.is_(False), BizContract.status.in_((1, 2)))
-    if p.data_scope == "self":
-        q = q.where(BizContract.owner_id == p.id)
-    elif p.data_scope == "dept":
-        q = q.where(BizContract.owner_id.in_(select(SysUser.id).where(
-            SysUser.department_id == p.user.department_id))) if p.user.department_id else q.where(BizContract.owner_id == p.id)
-    return q
+    return select(BizContract).where(BizContract.is_deleted.is_(False), BizContract.status.in_((1, 2)),
+                                     access.owner_scope(BizContract.owner_id, p))
 
 
 def _split(contract, paid):

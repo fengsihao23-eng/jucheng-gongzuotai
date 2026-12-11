@@ -395,7 +395,12 @@ def test_market_export_matches_list_and_respects_scope(market_source, client, lo
     path = f"{BASE}/opportunities/export"
     assert client.get(path, params={**params, "revision": "obsolete"}, headers=headers).status_code == 409
     assert client.get(path, params={**params, "sheet": "wrong-market"}, headers=headers).status_code == 404
-    assert client.get(path, params=params, headers=login("zhangzhenhua")).status_code == 403
+    limited = client.get(path, params=params, headers=login("zhangzhenhua"))
+    assert limited.is_success
+    with BytesIO(limited.content) as content:
+        exported = load_workbook(content, read_only=True)
+        assert list(exported.worksheets[0].values) == [header]
+        exported.close()
 
 
 def test_portal_and_mcp_obey_same_source_permissions(db, source_only):

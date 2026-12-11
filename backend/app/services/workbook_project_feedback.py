@@ -9,7 +9,7 @@ from app.core.audit import log_op
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found
 from app.core.timeutil import now, today
 from app.models import ContractWorkbook, SysUser, WorkbookProjectFeedback as Feedback
-from app.services import business_workbook as source, feedback_attachments
+from app.services import business_record_access as access, business_workbook as source, feedback_attachments
 
 ArchiveCategory = Literal["competitor", "canceled", "converted"]
 ArchiveFilter = ArchiveCategory | Literal["unarchived", ""]
@@ -90,7 +90,7 @@ def archive_overview(db, p, view, *, category, page, size):
     sheets = [source.opportunity_sheet(wb)] if view == "opportunities" else source.module_sheets(wb, view)
     # Only the parent represents a project. Several tender lots can share one archive.
     available = [sheet for sheet in sheets if sheet and not sheet.warning]
-    projects = [row for sheet in available for row in sheet.items if row["row"] == row["group_row"]]
+    projects = access.workbook_rows(db, p, (row for sheet in available for row in sheet.items if row["row"] == row["group_row"]))
     archived = [row for row in tracked_rows(db, wb, available, projects) if row["archive_category"]]
     counts = Counter(row["archive_category"] for row in archived)
     filtered = [row for row in archived if not category or row["archive_category"] == category]
@@ -115,8 +115,8 @@ def read_progress(db, p, entry):
         if not wb or wb.id != entry.workbook_id:
             continue
         sheet = workbook_sheet(wb, view, entry.sheet_id)
-        if sheet and any(row["row"] not in sheet.removed_rows and not row.get("parent") and
-                         tracking_key(view, row) == entry.row_key for row in sheet.rows.values()):
+        if sheet and any(item["row"] == item["group_row"] and tracking_key(view, sheet.rows[item["row"]]) == entry.row_key
+                         for item in access.workbook_rows(db, p, sheet.items)):
             return
     raise not_found("项目反馈")
 
@@ -137,7 +137,8 @@ def history(db, p, view, sheet_id, row_number, revision, *, body=None, uploads=N
     row = sheet.rows.get(row_number) if sheet else None
     if row and row.get("parent"):
         row = sheet.rows.get(row["parent"])
-    if not row or not row.get("record") or row["row"] in sheet.removed_rows:
+    if (not row or not row.get("record") or row["row"] in sheet.removed_rows
+            or not access.workbook_rows(db, p, [sheet.project(row)])):
         raise not_found("项目")
     record = row["record"]
     key = tracking_key(view, row)

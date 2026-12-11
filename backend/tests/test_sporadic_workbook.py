@@ -76,7 +76,7 @@ def test_scheduled_sync_reads_only_sporadic_cells_and_preserves_financial_totals
     assert read(keyword="第三张")["total"] == 0
     assert read(f"{BASE}/collections", keyword="32160")["total"] == 0
     assert client.get(SPORADIC, params={"sheet": "longterm"}, headers=admin).status_code == 404
-    assert client.get(SPORADIC, headers=login("zhangzhenhua")).status_code == 403
+    assert data(client.get(SPORADIC, headers=login("zhangzhenhua")))["total"] == 0
 
     old_details = read(f"{BASE}/collections/items/older/3/report", revision="sporadic-2")
     assert old_details["notes"] == ["历史合同办结备注"] and old_details["attachments"][0]["filename"] == "历史合同附件"
@@ -140,7 +140,7 @@ def test_sporadic_feedback_stays_separate_and_survives_source_row_move(db, sourc
     params = {"sheet": "sales-sheet", "revision": "1"}
     initial = data(client.get(followup, params=params, headers=admin))
     assert {fact["label"]: fact["value"] for fact in initial["record"]["facts"]}["小额零星回款（元）"] == "10800.00"
-    assert client.get(followup, params=params, headers=login("zhangzhenhua")).status_code == 403
+    assert client.get(followup, params=params, headers=login("zhangzhenhua")).status_code == 404
     saved = data(client.post(followup, params=params, headers=admin, json={
         "action": "progress", "status": "doing", "content": "已核对零星回款事项", "client_id": str(uuid4()),
         "expected_progress": initial["progress_revision"],

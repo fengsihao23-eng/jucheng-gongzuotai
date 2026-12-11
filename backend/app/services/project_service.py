@@ -215,11 +215,15 @@ def profit_of(db: Session, code: str, T: date | None = None, p=None) -> dict:
 def list_projects(db: Session, p, *, status: int | None = None, business_line: str | None = None,
                   is_key: bool | None = None, owner_id: int | None = None, keyword: str | None = None,
                   mine: bool = False, scope: str = "all", ledger_team_only: bool = False) -> list[dict]:
-    q = visible_query(p)
+    if scope == "pipeline":
+        from app.services.business_record_access import owner_scope
+
+        q = select(BizProject).where(BizProject.is_deleted.is_(False), BizProject.status.in_((1, 2)),
+                                     owner_scope(BizProject.owner_id, p))
+    else:
+        q = visible_query(p)
     if ledger_team_only:
         q = q.where(non_key_workspace_filter(in_general=False), team_filter(p.id))
-    elif scope == "pipeline":
-        q = q.where(BizProject.status.in_((1, 2)))
     elif scope == "history":
         q = q.where(BizProject.status == 5)
     elif scope == "general":

@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import Principal, get_principal
+from app.core.deps import Principal, require_menu
 from app.core.response import ok
 from app.core.timeutil import TZ, now, today, week_range
 from app.models import (BizContract, BizExpenseReport, BizProject, BizProjectMilestone, FinBankFlow, FinCashJournal,
@@ -72,7 +72,7 @@ class Ctx:
             wb = business_workbook.configured_source(self.db)
             allowed = wb is None or contract_workbook_sync.can_view(self.p, wb.config) or any(
                 business_workbook.can_access_view(self.p, wb.config, view)
-                for view in ("board", "contracts", "collections", "opportunities", "tender"))
+                for view in ("board", "contracts"))
             if not allowed:
                 self._board = {"key_projects": board_service._key_projects(self.db, self.T, self.p),
                                "submission": board_service._submission_block(self.db, self.T),
@@ -664,7 +664,7 @@ def _menu_ok(p: Principal, menu: str | None) -> bool:
 
 
 @router.get("/cards")
-def cards(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def cards(p: Principal = Depends(require_menu("portal")), db: Session = Depends(get_db)):
     c = Ctx(db, p)
     prefs = p.user.preferences or {}
     order = prefs.get("card_order") or []
@@ -696,13 +696,13 @@ def cards(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
 
 
 @router.get("/work")
-def personal_work(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def personal_work(p: Principal = Depends(require_menu("portal")), db: Session = Depends(get_db)):
     from app.services.operations_workspace import workbench
     return ok(workbench(db, p))
 
 
 @router.get("/schemes")
-def schemes(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def schemes(p: Principal = Depends(require_menu("portal")), db: Session = Depends(get_db)):
     """卡片目录（管理员调整 portal_cards 字典时参考）。"""
     return ok({"cards": {k: {"type": v["type"], "title": v["title"], "span": v["span"], "menu": v["menu"]}
                          for k, v in CARDS.items()},

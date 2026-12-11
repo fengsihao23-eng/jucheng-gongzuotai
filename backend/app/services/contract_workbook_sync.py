@@ -572,7 +572,16 @@ def review_link(db, p, key, *, sheet_id, row_number, number, revision, ip=None):
 def visible_sources(db, p):
     workbooks = db.scalars(select(ContractWorkbook).options(defer(ContractWorkbook.sheets))
                           .where(contract_sources()).order_by(ContractWorkbook.source_key))
-    return [describe(wb, p) for wb in workbooks if can_view(p, wb.config)]
+    fixed = _restricted_business_source(db, p)
+    return [describe(wb, p) for wb in workbooks if wb.source_key != fixed and can_view(p, wb.config)]
+
+
+def _restricted_business_source(db, p):
+    if p.can_view_all_business:
+        return None
+    from app.services import business_workbook, dict_service
+
+    return (dict_service.get(db, business_workbook.CONFIG, "primary") or {}).get("source_key")
 
 
 def has_source(db, p):
@@ -595,7 +604,7 @@ def describe(wb, p):
 
 
 def for_view(db, p, key):
-    if is_arrears_source(key):
+    if is_arrears_source(key) or key == _restricted_business_source(db, p):
         raise not_found("合同工作簿来源")
     wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == key)
                    .options(defer(ContractWorkbook.sheets)))

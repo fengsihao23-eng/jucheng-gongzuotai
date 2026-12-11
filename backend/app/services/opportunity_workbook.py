@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 
 from app.core.response import bad_request, conflict, not_found
 from app.core.timeutil import month_range, today, week_range
-from app.services import business_workbook as source, workbook_metrics as metrics
+from app.services import business_record_access as access, business_workbook as source, workbook_metrics as metrics
 from app.services.workbook_project_feedback import tracked_rows
 
 COLUMNS = (
@@ -65,7 +65,7 @@ def page(db, wb, p, *, sheet_id="", page=1, size=30, raw=False, archive_category
     if raw:
         raise bad_request("商机信息仅展示工单明细")
     sheet = _sheet(wb, sheet_id)
-    rows = sheet.items if sheet else []
+    rows = access.workbook_rows(db, p, sheet.items) if sheet else []
     displayed = _filtered(rows, **filters)
     if sheet:
         displayed = tracked_rows(db, wb, [sheet], displayed, archive_category)
@@ -74,13 +74,13 @@ def page(db, wb, p, *, sheet_id="", page=1, size=30, raw=False, archive_category
 
     end = today()
     status = status_counts(rows)
-    brief = sheet.brief() if sheet else None
+    brief = sheet.brief(None if access.unrestricted(p) else rows) if sheet else None
     return {"active": True, "source": source.source_info(wb, p), "sheet": brief, "sheets": [brief] if brief else [],
             "warning": None if sheet else f"未找到可用的「{source.OPPORTUNITY_SHEET}」，请联系管理员检查表格。",
             "summary": sheet.summary(displayed) if sheet else None,
             "years": sorted({r["date_value"][:4] for r in rows if r["date_value"]}, reverse=True),
-            "stats": {"total": len(rows), "week": metrics.opportunity_metrics(wb, week_range(ref=end)[0], end),
-                      "month": metrics.opportunity_metrics(wb, month_range(ref=end)[0], end)},
+            "stats": {"total": len(rows), "week": metrics.opportunity_metrics(wb, week_range(ref=end)[0], end, rows=rows),
+                      "month": metrics.opportunity_metrics(wb, month_range(ref=end)[0], end, rows=rows)},
             "statuses": status,
             "options": {"status": [o["value"] for o in status], **{
                 option: sorted({value for r in rows if (value := source.layout.text(r.get(option)))})
@@ -90,7 +90,7 @@ def page(db, wb, p, *, sheet_id="", page=1, size=30, raw=False, archive_category
             "total": total, "page": page, "size": size}
 
 
-def export(db, wb, *, sheet_id="", revision="", archive_category="", **filters):
+def export(db, wb, p, *, sheet_id="", revision="", archive_category="", **filters):
     if not wb:
         raise not_found("市场商机子表")
     if revision != wb.revision:
@@ -98,7 +98,7 @@ def export(db, wb, *, sheet_id="", revision="", archive_category="", **filters):
     sheet = _sheet(wb, sheet_id)
     if not sheet:
         raise not_found("市场商机子表")
-    rows = _filtered(sheet.items, **filters)
+    rows = _filtered(access.workbook_rows(db, p, sheet.items), **filters)
     if archive_category:
         rows = tracked_rows(db, wb, [sheet], rows, archive_category)
     book = Workbook()

@@ -23,7 +23,12 @@ BASE = "/api/v1/business-workbook"
 @pytest.fixture
 def tracked_book(db, market_source):
     wb, _, _ = market_source
-    wb.sheets = [*wb.sheets, tender()]
+    owner = db.scalar(select(SysUser.name).where(SysUser.wecom_userid == "xiekai"))
+    tabs = [*deepcopy(wb.sheets), tender()]
+    market = next(tab for tab in tabs if tab["id"] == "market")
+    next(row for row in market["rows"] if row["row"] == 3)["cells"][3] = owner
+    tabs[-1]["rows"][1]["cells"][1] = owner
+    wb.sheets = tabs
     db.commit()
     yield wb
     db.execute(delete(WorkbookProjectFeedback).where(WorkbookProjectFeedback.workbook_id == wb.id))
@@ -43,7 +48,7 @@ def test_archive_requires_current_completion_and_follows_source_identity(client,
     record = f"/api/v1/record-followups/workbook-{view}/{archive_row}"
     archive = record + "/archive"
     summary_path = f"{BASE}/{view}/archives"
-    assert client.get(summary_path, headers=login("xiekai")).status_code == 403
+    assert client.get(summary_path, headers=login("zengli")).status_code == 403
     doing = data(client.post(feedback, headers=admin, json={"revision": wb.revision, "content": "正在协调"}))
     first_id = doing["items"][0]["id"]
     listed = data(client.get(f"{BASE}/{view}", headers=admin, params={"sheet": sheet}))["items"]
@@ -121,7 +126,7 @@ def test_tracking_follows_moved_project_and_rejects_stale_or_read_only_writes(cl
     assert added["content"] == body["content"]
     assert client.post(url, headers=admin, json=body).status_code == 409
     member = db.scalar(select(SysUser).where(SysUser.wecom_userid == "xiekai"))
-    assert client.get(url, headers=login("xiekai"), params={"revision": wb.revision}).status_code == 403
+    assert client.get(url, headers=login("zengli"), params={"revision": wb.revision}).status_code == 403
     if view == "tender":
         child = url.replace("/2/feedback", "/3/feedback")
         assert data(client.get(child, headers=admin, params={"revision": wb.revision}))["items"] == [added]
@@ -190,7 +195,8 @@ def test_estimate_without_rule_and_agent_pagination(client, login, db, rich_work
     pages = [data(client.get(api, params={"size": 2, "page": i}, headers=login("admin"))) for i in (1, 2, 3)]
     assert [p["next_page"] for p in pages] == [2, 3, None]
     assert len({r["id"] for page in pages for r in page["items"]}) == pages[0]["total"] == 5
-    assert client.get(api, headers=login("xiekai")).status_code == 403
+    scoped = data(client.get(api, headers=login("xiekai")))
+    assert scoped["total"] == 2 and {row["owner"] for row in scoped["items"]} == {rich_workbook[1].name}
     actor = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "admin"))
     tool = BusinessExecutor(actor, "brief-qa", read_only=True, intent="逐笔回款汇报")
     result = tool.execute("business_workbook.collection_progress_brief", {"query": {"project_name": "智慧校园一期项目"}})

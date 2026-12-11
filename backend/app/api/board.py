@@ -42,7 +42,7 @@ def overview(period: str = "", refresh: int = 0, p: Principal = Board, db: Sessi
 def monthly(year: int | None = None, p: Principal = Board, db: Session = Depends(get_db)):
     """按自然月的新签与回款历史，供看板历史区展示。"""
     business_workbook.active_source(db, p, "board")
-    return ok(board_service.monthly(db, year or today().year), headers={"Cache-Control": "no-store"})
+    return ok(board_service.monthly(db, year or today().year, principal=p), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/compare")
@@ -55,7 +55,7 @@ def compare(metric: str = "payment_rate", a: str | None = None, b: str | None = 
     try:
         if not b:
             b = week_no(week_range(a)[0] - timedelta(days=7)) if "-W" in a else prev_month(a)
-        return ok(board_service.compare(db, metric, a, b))
+        return ok(board_service.compare(db, metric, a, b, principal=p))
     except ValueError as exc:
         from app.core.response import bad_request
         raise bad_request(f"期间格式错误（月 YYYY-MM / 周 YYYY-Www）：{exc}")
@@ -82,5 +82,5 @@ def set_targets(request: Request, period: str = Body(...), values: dict[str, Dec
 def morning(d: date | None = None, p: Principal = Board, db: Session = Depends(get_db)):
     """晨报预览（与 08:00 推送内容一致）。"""
     business_workbook.active_source(db, p, "board")
-    r = board_service.build_morning_report(db, d or today(), uploader_id=p.id)
+    r = board_service.build_morning_report(db, d or today(), uploader_id=p.id, principal=p)
     return ok({"text_markdown": r["text_markdown"], "summary": r["summary"], "image": file_brief(r["image_file"])})

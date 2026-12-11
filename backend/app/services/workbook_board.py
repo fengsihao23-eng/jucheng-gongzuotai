@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from app.core.response import bad_request
 from app.core.timeutil import month_of, month_range, prev_month, week_range
-from app.services import business_workbook as source, workbook_metrics as metrics, dict_service
+from app.services import business_record_access as access, business_workbook as source, workbook_metrics as metrics, dict_service
 
 
 def rate(a, b):
@@ -44,15 +44,16 @@ def targets(db, period):
     return sum(target_of(db, period).values(), Decimal(0))
 
 
-def payment(db, wb, end):
+def payment(db, wb, end, *, principal=None):
     from app.services import collection_plans
 
     period = month_of(end)
     next_ref = date(end.year + (end.month == 12), end.month % 12 + 1, 1)
     next_period = f"{next_ref:%Y-%m}"
-    data, target = metrics.collection_metrics(wb, period, end), targets(db, period)
-    plan_cur = collection_plans.safe_plan(wb, period)
-    plan_next = collection_plans.safe_plan(wb, next_period)
+    allowed = source.collection_row_scope(db, wb, principal)
+    data, target = metrics.collection_metrics(wb, period, end, allowed_rows=allowed), targets(db, period)
+    plan_cur = collection_plans.safe_plan(wb, period, db=db, p=principal)
+    plan_next = collection_plans.safe_plan(wb, next_period, db=db, p=principal)
     ms, me = month_range(period)
     dates = [ms + timedelta(days=n) for n in range(me.day)]
     dated = data["available"] and all(r["date_value"] for r in data["rows"])
@@ -73,14 +74,15 @@ def payment(db, wb, end):
             "drill": drill}
 
 
-def opportunities(wb, end):
+def opportunities(wb, end, *, db=None, principal=None):
     from app.services.opportunity_workbook import status_counts
 
     sheet = source.opportunity_sheet(wb)
     sid = sheet.id if sheet else ""
-    statuses = status_counts(sheet.items) if sheet else []
-    return {"month": metrics.opportunity_metrics(wb, month_range(ref=end)[0], end),
-            "week": metrics.opportunity_metrics(wb, week_range(ref=end)[0], end),
+    rows = access.workbook_rows(db, principal, sheet.items) if sheet else []
+    statuses = status_counts(rows)
+    return {"month": metrics.opportunity_metrics(wb, month_range(ref=end)[0], end, rows=rows),
+            "week": metrics.opportunity_metrics(wb, week_range(ref=end)[0], end, rows=rows),
             "funnel": [{"stage": s["value"], "name": s["value"], "count": s["count"], "amount": None,
                         "drill": {"path": "/opportunities", "query": {"sheet": sid, "status": s["value"]}}}
                        for s in statuses],
@@ -88,10 +90,10 @@ def opportunities(wb, end):
             "note": "商机信息按原表发起时间统计新增，按原表工单状态分组；原表未提供商机金额"}
 
 
-def tender(wb, end):
+def tender(wb, end, *, db=None, principal=None):
     sheets = source.module_sheets(wb, "tender")
-    tenders = [r for s in sheets if s.profile == "tender" for r in s.items]
-    pending = [r for s in sheets if s.profile == "pending" for r in s.items]
+    tenders = access.workbook_rows(db, principal, (r for s in sheets if s.profile == "tender" for r in s.items))
+    pending = access.workbook_rows(db, principal, (r for s in sheets if s.profile == "pending" for r in s.items))
     sid = next((s.id for s in sheets if s.profile == "tender"), "")
     pid = next((s.id for s in sheets if s.profile == "pending"), "")
     deadlines = [{"project_code": r["id"], "name": r["name"], "bid_deadline": r["date_value"],
@@ -111,19 +113,21 @@ def tender(wb, end):
 
 def overview(db, wb, end, *, principal=None):
     from app.services import board_service as board
-    return {"date": end, "_cached_at": wb.synced_at, "source": source.source_info(wb, None),
-            "payment": payment(db, wb, end), "sign": signing(wb, end), "opportunity": opportunities(wb, end),
-            "tender": tender(wb, end), "key_projects": board._key_projects(db, end, principal),
+    return {"date": end, "_cached_at": wb.synced_at, "source": source.source_info(wb, principal),
+            "payment": payment(db, wb, end, principal=principal), "sign": signing(wb, end),
+            "opportunity": opportunities(wb, end, db=db, principal=principal),
+            "tender": tender(wb, end, db=db, principal=principal), "key_projects": board._key_projects(db, end, principal),
             "submission": board._submission_block(db, end), "profit": board._profit_block(db, end, principal)}
 
 
-def monthly(wb, year):
+def monthly(wb, year, *, db=None, principal=None):
     if not 1990 <= year <= 2100:
         raise bad_request("年份不在支持范围内")
     rows = []
+    allowed = source.collection_row_scope(db, wb, principal)
     for month in range(1, 13):
         period = f"{year}-{month:02d}"
-        sign, pay = metrics.contract_metrics(wb, *month_range(period)), metrics.collection_metrics(wb, period)
+        sign, pay = metrics.contract_metrics(wb, *month_range(period)), metrics.collection_metrics(wb, period, allowed_rows=allowed)
         rows.append({"month": period, "sign_amount": sign["amount"], "sign_count": sign["count"],
                      "pay_amount": pay["amount"], "pay_count": pay["count"]})
     return {"year": year, "months": rows, "source_revision": wb.revision,
@@ -136,7 +140,7 @@ def monthly(wb, year):
                        "pay_months": sum(r["pay_amount"] is not None for r in rows)}}
 
 
-def metric(db, wb, name, period, end):
+def metric(db, wb, name, period, end, *, principal=None):
     from app.services.board_service import _period_bounds
     start, finish, partial = _period_bounds(period, end)
     result = {"period": period, "start": start, "end": finish, "partial": partial}
@@ -144,20 +148,22 @@ def metric(db, wb, name, period, end):
         item = metrics.contract_metrics(wb, start, finish)
         return {**result, "value": item["amount"], "amount": item["amount"], "count": item["count"]}
     if name == "opportunity":
-        item = metrics.opportunity_metrics(wb, start, finish)
+        item = metrics.opportunity_metrics(wb, start, finish, rows=access.workbook_rows(
+            db, principal, source.module_rows(wb, "opportunities")))
         return {**result, "value": item["count"], **item}
     if name in {"payment", "payment_rate"}:
         if "-W" in period:
             item = {"amount": None, "target": None, "rate": None}
         elif len(period) == 7 and "-Q" not in period:
-            item = payment(db, wb, finish)
+            item = payment(db, wb, finish, principal=principal)
         else:
             months = []
             cur = date(start.year, start.month, 1)
             while cur <= finish:
                 months.append(f"{cur:%Y-%m}")
                 cur = date(cur.year + (cur.month == 12), cur.month % 12 + 1, 1)
-            pays = [metrics.collection_metrics(wb, m, finish if m == month_of(finish) else None) for m in months]
+            allowed = source.collection_row_scope(db, wb, principal)
+            pays = [metrics.collection_metrics(wb, m, finish if m == month_of(finish) else None, allowed_rows=allowed) for m in months]
             tgts = [targets(db, m) for m in months]
             amt = sum((p["amount"] for p in pays if p["amount"] is not None), Decimal(0)) if any(p["amount"] is not None for p in pays) else None
             tgt = sum((t for t in tgts if t is not None), Decimal(0)) if any(t is not None for t in tgts) else None

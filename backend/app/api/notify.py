@@ -18,7 +18,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
     from app.services.operations_notifications import project_assignment_access
     from app.services.operations_policy import member_clause, task_access
     from app.services import operations_scope as scope, operations_reports as reports
-    from app.services import key_projects, market_service, record_followups
+    from app.services import collection_followups, collection_reminders, key_projects, market_service, record_followups
     from app.models import BizProject, BizProjectMilestone, RptReport
 
     task_notice = ("ops_task", "ops_task_reminder")
@@ -39,7 +39,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
         .execution_options(include_removed_records=True)) if not market_service.can_read_project_report(db, p, row, team_only=True)]
     scoped_refs = ("ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
         key_projects.REF, key_projects.GENERAL_REF, key_projects.TEAM_REF, "biz_project", "milestone",
-        "project_weekly", "morning_report", record_followups.NOTICE)
+        "project_weekly", "morning_report", record_followups.NOTICE, collection_followups.REF_TYPE, collection_reminders.REF)
     visible_project = exists(select(OpsProject.id).where(
         cast(OpsProject.id, String) == SysNotify.ref_id, project_assignment_access(p)))
     visible_task = exists(select(OpsTask.id).where(
@@ -58,6 +58,12 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
     visible_collection = exists(select(BizCollectionEntry.id).join(BizCollectionFollowup).where(
         cast(BizCollectionEntry.id, String) == SysNotify.ref_id,
         BizCollectionFollowup.contract_id.in_(scoped(p).with_only_columns(BizContract.id))))
+    collection_refs = list(db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
+        SysNotify.channel == "inapp", SysNotify.ref_type == collection_followups.REF_TYPE).distinct()))
+    collection_visible = collection_followups.visible_notice_refs(db, p, collection_refs)
+    collection_rules = list(db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
+        SysNotify.channel == "inapp", SysNotify.ref_type == collection_reminders.REF).distinct()))
+    rule_refs = collection_reminders.visible_notice_refs(db, p, collection_rules)
     q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp",
         or_(SysNotify.ref_type.is_(None) & (SysNotify.msg_type != "project_weekly"), ~SysNotify.ref_type.in_(scoped_refs),
             visible_project_task,
@@ -68,7 +74,9 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
             SysNotify.ref_type.in_(task_notice) & visible_task,
             SysNotify.ref_type.in_(discussion_types) & visible_discussion,
             (SysNotify.ref_type == "ops_digest") & SysNotify.ref_id.in_(report_ids),
-            (SysNotify.ref_type == "collection_entry") & visible_collection & p.has_menu("collections")))
+            (SysNotify.ref_type == "collection_entry") & visible_collection & p.has_menu("collections"),
+            (SysNotify.ref_type == collection_followups.REF_TYPE) & SysNotify.ref_id.in_(collection_visible),
+            (SysNotify.ref_type == collection_reminders.REF) & SysNotify.ref_id.in_(rule_refs)))
     if hidden_reports:
         q = q.where(or_(SysNotify.ref_type.is_distinct_from("rpt_report"), SysNotify.ref_id.not_in(hidden_reports)))
     unread_n = db.scalar(select(func.count()).select_from(q.where(SysNotify.read_status.is_(False)).subquery()))

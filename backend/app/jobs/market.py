@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 from app.core.deps import build_principal
 from app.core.timeutil import last_week, prev_month, today, week_no
 from app.jobs.registry import job
+from app.jobs.operations import FEEDBACK_CRON, FEEDBACK_SCHEDULE, _deliver
 from app.models import BizMilestoneLog, BizProject, BizProjectFollowSetting, BizProjectMilestone, KeyProjectTaskPlan, SysUser
 from app.services import key_projects, market_service, notify_service
 from app.services import project_service as ps
@@ -19,12 +20,10 @@ from app.services import project_service as ps
 DUE_LEAD_DAYS = 3
 
 
-@job("key_project_feedback_reminders", "项目任务节点与反馈提醒", {"hour": 9, "minute": 10}, "每天 09:10（北京时间）")
+@job("key_project_feedback_reminders", "重点和一般项目任务反馈提醒", FEEDBACK_CRON, FEEDBACK_SCHEDULE,
+     idempotency=lambda _: f"key_project_feedback_reminders:{today()}")
 def key_project_feedback_reminders(db, params):
-    from app.services.key_projects import scan_reminders
-    result = scan_reminders(db)
-    db.commit()
-    return result
+    return _deliver(db, key_projects.scan_reminders(db))
 
 
 def _day(params: dict) -> date:

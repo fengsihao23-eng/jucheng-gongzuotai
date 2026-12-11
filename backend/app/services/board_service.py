@@ -359,11 +359,11 @@ def _period_bounds(period: str, T: date) -> tuple[date, date, bool]:
     return s, min(e, T), partial
 
 
-def metric_value(db: Session, metric: str, period: str, T: date | None = None) -> dict:
+def metric_value(db: Session, metric: str, period: str, T: date | None = None, *, principal=None) -> dict:
     from app.services import business_workbook, workbook_board
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_board.metric(db, wb, metric, period, T or today())
+        return workbook_board.metric(db, wb, metric, period, T or today(), principal=principal)
     T = T or today()
     s, e, partial = _period_bounds(period, T)
     out = {"period": period, "start": s, "end": e, "partial": partial}
@@ -394,9 +394,9 @@ def _fmt(metric: str, v) -> str:
     return f"{Decimal(v) / 10000:,.1f} 万元"
 
 
-def compare(db: Session, metric: str, a: str, b: str) -> dict:
+def compare(db: Session, metric: str, a: str, b: str, *, principal=None) -> dict:
     T = today()
-    va, vb = metric_value(db, metric, a, T), metric_value(db, metric, b, T)
+    va, vb = metric_value(db, metric, a, T, principal=principal), metric_value(db, metric, b, T, principal=principal)
     x, y = va["value"], vb["value"]
     diff = None if x is None or y is None else Decimal(str(x)) - Decimal(str(y))
     change = _rate(diff, y) if diff is not None and y else None
@@ -478,8 +478,8 @@ def _pct(v) -> str:
     return "—" if v is None else f"{Decimal(v) * 100:.1f}%"
 
 
-def morning_summary(db: Session, d: date) -> dict:
-    ov = overview(db, d, refresh=True)
+def morning_summary(db: Session, d: date, *, principal=None) -> dict:
+    ov = overview(db, d, refresh=True, principal=principal)
     pay, sign, opp, tender, sub, kp = (ov["payment"], ov["sign"], ov["opportunity"], ov["tender"], ov["submission"],
                                        ov["key_projects"])
     return {
@@ -612,25 +612,27 @@ def morning_image(s: dict) -> bytes:
     return buf.getvalue()
 
 
-def build_morning_report(db: Session, d: date | None = None, uploader_id: int | None = None) -> dict:
+def build_morning_report(db: Session, d: date | None = None, uploader_id: int | None = None, *, principal=None) -> dict:
     """返回 {text_markdown, summary, image_file(SysFile)}；图片按 report/morning/{yyyy-MM}/ 版本化存储。"""
     from app.core.storage import save_bytes
     d = d or today()
-    s = morning_summary(db, d)
+    s = morning_summary(db, d, principal=principal)
     text = morning_text(s)
     png = morning_image(s)
-    f = save_bytes(db, data=png, filename=f"morning-{d}.png", category="board_summary",
-                   key=f"report/morning/{d:%Y-%m}/morning-{d}.png", uploader_id=uploader_id, content_type="image/png")
+    filename = f"morning-{d}.png"
+    audience = f"/users/{principal.id}" if principal is not None and not principal.can_view_all_business else ""
+    f = save_bytes(db, data=png, filename=filename, category="board_summary",
+                   key=f"report/morning/{d:%Y-%m}{audience}/{filename}", uploader_id=uploader_id, content_type="image/png")
     db.commit()
     return {"text_markdown": text, "summary": s, "image_file": f}
 
 
-def monthly(db: Session, year: int) -> dict:
+def monthly(db: Session, year: int, *, principal=None) -> dict:
     """按自然月归集新签与回款（经营看板历史区、大屏共用同一口径）。"""
     from app.services import business_workbook, workbook_board
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_board.monthly(wb, year)
+        return workbook_board.monthly(wb, year, db=db, principal=principal)
     start, end = date(year, 1, 1), date(year, 12, 31)
     sign_month = func.extract("month", BizContract.sign_date)
     sign = {int(m): (int(n), Decimal(a or 0)) for m, n, a in db.execute(

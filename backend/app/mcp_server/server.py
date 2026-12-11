@@ -353,7 +353,7 @@ def t_executive_daily(db, p, date: str | None = None):
     from app.services.business_workbook import active_source
     active_source(db, p, "board")
     d = _d(date, today())
-    r = board_service.build_morning_report(db, d)
+    r = board_service.build_morning_report(db, d, uploader_id=p.id, principal=p)
     return {"summary": r.get("text_markdown"), "data": r.get("summary"), "board_url": settings.public_base_url + "/board",
             "files": _files(r["image_file"]) if r.get("image_file") else []}
 
@@ -365,7 +365,7 @@ def t_compare(db, p, metric: str = "payment_rate", a: str | None = None, b: str 
     active_source(db, p, "board")
     a = a or month_of(today())
     b = b or prev_month(a)
-    r = board_service.compare(db, metric, a, b)
+    r = board_service.compare(db, metric, a, b, principal=p)
     return {"summary": r.get("conclusion"), "data": r}
 
 

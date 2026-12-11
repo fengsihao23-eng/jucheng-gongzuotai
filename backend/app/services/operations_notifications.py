@@ -14,11 +14,6 @@ def project_assignment_access(p):
     return (OpsProject.owner_id == p.id) & (OpsProject.status != "deleted") & p.has_menu("operations")
 
 
-def needs_escalation(task, day):
-    return task.status == "blocked" or task.due_date < day or any(
-        not node.completed_at and node.due_date < day for node in task.nodes)
-
-
 def eligible(db, p, notice):
     from app.services import operations_service as ops
     if not p.has_menu("operations"):
@@ -48,11 +43,8 @@ def eligible(db, p, notice):
         return (task.owner_id == p.id and task.status != "done" and ops.can_feedback(db, p, project, task)
                 and deadlines.overdue(task, task.last_feedback_at) and notice.ref_id == deadlines.reference(task.id, task))
     if notice.msg_type == "operations_reminder":
-        if task.status == "done" or task.approval_status != "approved":
-            return False
-        if p.id == task.owner_id:
-            return ops.can_feedback(db, p, project, task)
-        return p.id == project.owner_id and needs_escalation(task, ops.today())
+        return (p.id == task.owner_id and task.status != "done" and task.approval_status == "approved"
+                and ops.can_feedback(db, p, project, task))
     if discussion:
         if discussion.kind == "request":
             return (discussion.recipient_id == p.id and not discussion.resolved_at and task.status != "done"

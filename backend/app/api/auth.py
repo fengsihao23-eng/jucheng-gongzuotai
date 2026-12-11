@@ -98,6 +98,7 @@ def profile(p: Principal, db: Session | None = None) -> dict:
             "menus": menus, "buttons": sorted(p.buttons), "data_scope": p.data_scope,
             "portal": p.portal, "is_admin": p.is_admin, "is_system_manager": p.is_system_manager, "preferences": u.preferences or {},
             "workbench_enabled": p.workbench_enabled, "all_project_access": p.can_view_all_projects,
+            "all_business_access": p.can_view_all_business, "starter_access": p.starter_access,
             "sections": p.sections, "key_project_team": key_project_team,
             "general_project_team": general_project_team, "ledger_project_team": ledger_project_team,
             "mcp_token_hint": u.access_token_hint, "permission_revision": permission_revision}

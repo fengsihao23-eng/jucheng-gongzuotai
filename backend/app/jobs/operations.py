@@ -1,4 +1,4 @@
-"""每天 09:00、15:00 提醒运营项目未完成的任务和阶段节点。"""
+"""运营任务反馈、待回复要求和定期报告。"""
 from sqlalchemy import select
 
 from app.core.deps import build_principal
@@ -6,54 +6,60 @@ from app.core.timeutil import now, today
 from app.jobs.registry import data_sync_job, job
 from app.models import OpsProject, OpsTask, OpsTaskDiscussion, SysNotify, SysUser
 from app.services import notify_service, operations_service as ops
-from app.services.operations_notifications import needs_escalation
 from app.services.operations_policy import archived
 from app.services import operations_policy as policy
 from app.services import operations_scope as scope
 
 
-def _reminder_slot():
-    local = now()
-    return local.date(), "09" if local.hour < 15 else "15"
+FEEDBACK_CRON = {"day_of_week": "tue,fri", "hour": 10, "minute": 0}
+FEEDBACK_SCHEDULE = "每周二、周五 10:00（北京时间）"
 
 
-def _reminder_key(_params):
-    day, slot = _reminder_slot()
-    return f"operations_task_reminder:{day}:{slot}"
+def _deliver(db, notices):
+    pending_ids = [n.id for n in notices if n.channel == "wecom_app"]
+    db.commit()
+    if pending_ids:
+        db.expire_all()
+        notify_service.deliver_pending(db, pending_ids)
+        db.commit()
+    sent = len(notices) - len(pending_ids)
+    return {"rows": sent, "message": f"已生成 {sent} 条站内提醒、{len(pending_ids)} 条企业微信通知"}
 
 
-@job("operations_task_reminder", "运营任务与节点提醒", {"hour": "9,15", "minute": 0}, "每日 09:00、15:00",
-     idempotency=_reminder_key)
+@job("operations_task_reminder", "运营项目任务反馈提醒", FEEDBACK_CRON, FEEDBACK_SCHEDULE,
+     idempotency=lambda _: f"operations_task_reminder:{today()}:10")
 def operations_task_reminder(db, params):
-    day, slot = _reminder_slot()
+    notices = []
+    day = today()
+    tasks = db.execute(select(OpsTask, OpsProject).join(OpsProject, OpsProject.id == OpsTask.project_id).where(
+        OpsProject.status == "active", OpsTask.status != "done", OpsTask.approval_status == "approved", ~archived()))
+    for task, project in tasks:
+        owner = task.owner
+        if not owner or owner.status != 1 or owner.is_deleted:
+            continue
+        p = build_principal(owner)
+        if not ops.can_feedback(db, p, project, task) or not db.scalar(select(OpsTask.id).where(
+                OpsTask.id == task.id, policy.task_access(p, team_only=True))):
+            continue
+        reference = f"{task.id}:{day}:10"
+        if db.scalar(select(SysNotify.id).where(SysNotify.ref_type == "ops_task_reminder", SysNotify.ref_id == reference,
+                                               SysNotify.user_id == owner.id).limit(1)):
+            continue
+        notices.extend(notify_service.send(db, [owner], "operations_reminder", "运营项目任务反馈提醒",
+            f"{project.name} · {task.title}仍未完成，请打开任务填写反馈。",
+            link=f"/operations/{project.id}?task={task.id}", ref_type="ops_task_reminder", ref_id=reference,
+            wecom=scope.controls(db, project.id)["wecom_reminders"], defer=True,
+            wecom_content="你负责的运营项目任务仍未完成，请打开工作台填写反馈。"))
+    return _deliver(db, notices)
+
+
+@job("operations_discussion_reminder", "运营任务待回复要求提醒", {"hour": "9,15", "minute": 0}, "每日 09:00、15:00")
+def operations_discussion_reminder(db, params):
+    day = today()
+    notices = []
     projects = db.scalars(select(OpsProject).where(OpsProject.status == "active")).all()
-    sent = 0
-    pending_ids = []
     for project in projects:
-        members = {m["user_id"] for m in ops.members(db, project) if m["active"] and m["role"] != "viewer"}
         wecom = scope.controls(db, project.id)["wecom_reminders"]
-        tasks = db.scalars(select(OpsTask).where(OpsTask.project_id == project.id, OpsTask.status != "done", OpsTask.approval_status == "approved", ~archived())).all()
-        for task in tasks:
-            if task.owner_id not in members:
-                continue
-            targets = {task.owner_id}
-            if needs_escalation(task, day):
-                targets.add(project.owner_id)
-            reference = f"{task.id}:{day}:{slot}"
-            existing = set(db.scalars(select(SysNotify.user_id).where(SysNotify.ref_type == "ops_task_reminder", SysNotify.ref_id == reference)))
-            users = [u for u in db.scalars(select(SysUser).where(SysUser.id.in_(targets - existing)))
-                     if build_principal(u).has_menu("operations") and db.scalar(select(OpsTask.id).where(
-                         OpsTask.id == task.id, policy.task_access(build_principal(u), team_only=True)))]
-            nodes = [f"· {n.name}（{n.due_date} 截止）" for n in task.nodes if not n.completed_at]
-            details = [f"{project.name} · {task.title}",
-                f"{ops.STATUS_LABELS[task.status]}；负责人：{task.owner.name}；任务截止：{task.due_date}。"]
-            if nodes:
-                details.extend(["待完成节点：", *nodes])
-            rows = notify_service.send(db, users, "operations_reminder", "运营任务待完成提醒", "\n".join(details),
-                link=f"/operations/{project.id}?task={task.id}", ref_type="ops_task_reminder", ref_id=reference,
-                wecom=wecom, defer=True, wecom_content="请打开工作台查看未完成的任务及阶段节点。")
-            sent += sum(r.channel == "inapp" for r in rows)
-            pending_ids.extend(r.id for r in rows if r.channel == "wecom_app")
         requests = db.scalars(select(OpsTaskDiscussion).join(OpsTask, OpsTask.id == OpsTaskDiscussion.task_id).where(
             OpsTask.project_id == project.id, OpsTask.status != "done", ~archived(), OpsTask.approval_status == "approved",
             OpsTaskDiscussion.kind == "request", OpsTaskDiscussion.resolved_at.is_(None))).all()
@@ -69,20 +75,12 @@ def operations_task_reminder(db, params):
             if db.scalar(select(SysNotify.id).where(SysNotify.ref_type == "ops_request_reminder", SysNotify.ref_id == reference,
                                                    SysNotify.user_id == recipient.id)):
                 continue
-            rows = notify_service.send(db, [recipient], "operations_request", "还有一条任务要求待回复",
+            notices.extend(notify_service.send(db, [recipient], "operations_request", "还有一条任务要求待回复",
                 "请打开原任务查看要求并回复。已读通知不会结束待回复事项。",
                 link=f"/operations/{project.id}?task={request.task_id}", ref_type="ops_request_reminder", ref_id=reference,
                 wecom=wecom, defer=True,
-                wecom_content="你有一条运营任务要求待回复，请打开工作台查看。")
-            sent += sum(r.channel == "inapp" for r in rows)
-            pending_ids.extend(r.id for r in rows if r.channel == "wecom_app")
-    db.commit()
-    # 先提交消息，再在当次调度投递；遇到失败由通用队列继续重试。
-    if pending_ids:
-        db.expire_all()
-        notify_service.deliver_pending(db, pending_ids)
-        db.commit()
-    return {"rows": sent, "message": f"已生成 {sent} 条站内提醒、{len(pending_ids)} 条企业微信通知"}
+                wecom_content="你有一条运营任务要求待回复，请打开工作台查看。"))
+    return _deliver(db, notices)
 
 
 @job("task_feedback_deadline_reminders", "项目任务逾期未反馈提醒", {"minute": "*/5"}, "每 5 分钟")

@@ -5,7 +5,7 @@ import re
 
 from app.core.response import bad_request
 from app.core.timeutil import today
-from app.services import business_workbook as source
+from app.services import business_record_access as access, business_workbook as source
 
 
 def periods(ref: date | None = None):
@@ -14,9 +14,9 @@ def periods(ref: date | None = None):
     return [("current", f"{ref:%Y-%m}", "当月预估回款金额"), ("next", f"{following:%Y-%m}", "次月预估回款金额")]
 
 
-def safe_plan(wb, period: str) -> dict:
+def safe_plan(wb, period: str, *, db=None, p=None) -> dict:
     try:
-        b = bucket(wb, period)
+        b = bucket(wb, period, db=db, p=p)
         return {"period": period, "amount": Decimal(b["amount"]) if b["available"] and b["amount"] is not None else None,
                 "count": b["count"] if b["available"] else None, "available": b["available"], "note": b["note"]}
     except Exception:
@@ -35,7 +35,7 @@ def _columns(sheet, year):
     return result
 
 
-def bucket(wb, period):
+def bucket(wb, period, *, db=None, p=None):
     if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period):
         raise bad_request("回款月份无效")
     sheets = source.collection_sheets(wb)
@@ -75,6 +75,7 @@ def bucket(wb, period):
                 "plan_text": plan_text, "plan_shared": bool(combined),
                 "plan_group_amount": source.decimal_text(inherited),
                 "plan_cell": address, "source_progress": note,
+                "_plan_anchor": anchor[0],
                 "report_path": f"/collections/items/{sheet.id}/{n}/report"})
         calculated = sum(numerics, Decimal(0))
         totals = [(n, source.number(sheet.value(n, col))) for n, row in sheet.rows.items()
@@ -88,7 +89,15 @@ def bucket(wb, period):
                              "matches": True})
     available = not warnings
     from app.services.collection_amounts import apply
-    items = apply(wb, items)
+    items = access.workbook_rows(db, p, apply(wb, items))
+    if not access.unrestricted(p):
+        visible = {(sheet.id, row["row"]) for sheet in sheets for row in access.workbook_rows(db, p, sheet.items)}
+        for item in items:
+            if (item["sheet_id"], item["_plan_anchor"]) not in visible:
+                item.update(plan_group_amount=None, plan_text=None, plan_cell=None)
+        controls = []
+    for item in items:
+        item.pop("_plan_anchor")
     return {"period": period, "amount": source.decimal_text(sum((Decimal(r["plan_amount"]) for r in items
               if r["plan_amount"] is not None), Decimal(0))) if available else None,
             "available": available, "count": len(items), "items": items, "controls": controls,
@@ -96,14 +105,14 @@ def bucket(wb, period):
             "basis": "planned"}
 
 
-def cards(wb):
-    return [{**{k: v for k, v in bucket(wb, period).items() if k != "items"}, "key": key, "title": title}
+def cards(wb, *, db=None, p=None):
+    return [{**{k: v for k, v in bucket(wb, period, db=db, p=p).items() if k != "items"}, "key": key, "title": title}
             for key, period, title in periods()]
 
 
 def page(db, wb, p, period, *, page=1, size=30):
     from app.services.collection_workbook import _add_followups
-    result = bucket(wb, period)
+    result = bucket(wb, period, db=db, p=p)
     rows = result["items"]
     page = min(page, max(1, (len(rows) + size - 1) // size))
     items = rows[(page-1)*size:page*size]
@@ -112,10 +121,10 @@ def page(db, wb, p, period, *, page=1, size=30):
             "source": source.source_info(wb, p)}
 
 
-def for_project(wb, sheet, row):
+def for_project(wb, sheet, row, *, db=None, p=None):
     result = []
     for key, period, title in periods():
-        b = bucket(wb, period)
+        b = bucket(wb, period, db=db, p=p)
         item = next((r for r in b["items"] if r["sheet_id"] == sheet and r["row"] == row), None)
         if item:
             result.append({**{k: item[k] for k in ("plan_amount", "plan_text", "plan_shared", "plan_cell", "source_progress")},

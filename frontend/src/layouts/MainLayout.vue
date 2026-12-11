@@ -42,7 +42,7 @@
         <span class="jc-muted jc-small today">{{ today }}</span>
         <el-button v-if="syncModule" text class="sync-entry" :icon="Connection" @click="router.push({ name: 'wecom-sync', params: { module: syncModule } })">企微同步</el-button>
         <el-button text class="password-entry" @click="router.push('/account')">修改密码</el-button>
-        <el-button class="assistant-entry" @click="assistant.open()">小聚</el-button>
+        <el-button v-if="!profile?.starter_access || auth.hasMenu('portal')" class="assistant-entry" @click="assistant.open()">小聚</el-button>
         <el-popover placement="bottom-end" :width="360" trigger="click" @show="loadNotify">
           <template #reference>
             <button class="icon-btn" aria-label="消息通知">
