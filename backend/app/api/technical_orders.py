@@ -1,15 +1,42 @@
 """技术部工单统计与审批时间明细。"""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, PositiveInt
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import Principal, require_menu
+from app.core.deps import Principal, client_ip, require_menu
 from app.core.response import ok
+from app.services import technical_engineer_orders
 from app.services.technical_orders import report
 
 router = APIRouter(prefix="/technical-orders", tags=["技术部工单"])
+Orders = Depends(require_menu("technical_orders"))
+
+
+class EngineerIn(BaseModel):
+    user_id: PositiveInt
+
+
+@router.get("/engineers")
+def engineer_monthly_orders(
+    month: str | None = Query(default=None, pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$"),
+    p: Principal = Orders, db: Session = Depends(get_db),
+):
+    return ok(technical_engineer_orders.monthly(db, p, month), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/engineers/options")
+def engineer_candidates(keyword: str = Query(default="", max_length=64), p: Principal = Orders, db: Session = Depends(get_db)):
+    return ok(technical_engineer_orders.candidates(db, p, keyword), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/engineers")
+def add_engineer(body: EngineerIn, request: Request, p: Principal = Orders, db: Session = Depends(get_db)):
+    member = technical_engineer_orders.add_engineer(db, p, body.user_id, client_ip(request))
+    db.commit()
+    return ok(member)
 
 
 @router.get("")
@@ -28,7 +55,7 @@ def monthly_orders(
     sp_no: str | None = Query(default=None, max_length=64),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    p: Principal = Depends(require_menu("technical_orders")),
+    p: Principal = Orders,
     db: Session = Depends(get_db),
 ):
     return ok(report(db, p, month, owner, stage, keyword, page, page_size,

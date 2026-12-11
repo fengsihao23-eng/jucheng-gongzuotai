@@ -52,6 +52,11 @@ def can_view_team(p: Principal) -> bool:
     return p.is_admin or p.can("technical_orders:team")
 
 
+def lead_userid(db: Session) -> str | None:
+    lead = dict_service.get(db, "technical_orders", "lead")
+    return lead.get("userid") if isinstance(lead, dict) else None
+
+
 def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dict:
     payload = row.detail or {}
     detail = payload.get(DETAIL_KEY) or {}
@@ -238,8 +243,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
                 and (not term or any(term in item[key].casefold() for key in (
                     "sp_no", "subject", "project", "order_type", "project_category", "service_content",
                 )))]
-    lead = dict_service.get(db, "technical_orders", "lead") or {}
-    lead_name = names.get(lead.get("userid")) if isinstance(lead, dict) else None
+    lead_name = names.get(lead_userid(db))
     matrix_owners = {**owners, **{u.wecom_userid: u.name for u in roster}} if scope == "after_sales" else owners
     status_counts = Counter(item["stage"] for item in assigned)
     last_active = max([as_of.date(), *daily_submitted, *daily_completed])

@@ -3,7 +3,11 @@
     <header class="orders-header">
       <div>
         <h1>技术部工单</h1>
-        <div class="orders-source">
+        <div v-if="engineerMode" class="orders-source">
+          <span class="source-provider"><i aria-hidden="true" />运营项目 · 重点项目 · 一般项目</span>
+          <span>按负责人汇总</span>
+        </div>
+        <div v-else class="orders-source">
           <span class="source-provider"><i aria-hidden="true" />{{ report?.source_mode === 'mock' ? '企业微信审批 · 联调数据' : '企业微信 · 项目工单审批' }}</span>
           <span v-if="report?.lead_name">牵头人 {{ report.lead_name }}</span>
           <span v-if="report?.last_synced_at">最近同步 {{ orderTime(report.last_synced_at) }}</span>
@@ -13,6 +17,7 @@
       <div class="orders-toolbar">
         <el-select v-if="canViewTeam" v-model="scope" aria-label="统计范围" class="scope-control" @change="reloadScope">
           <el-option label="售后工程师工单" value="after_sales" />
+          <el-option label="技术工程师工单" value="engineers" />
           <el-option label="技术服务部工单" value="department" />
           <el-option v-if="canViewAll" label="全部项目工单" value="all" />
         </el-select>
@@ -25,6 +30,9 @@
     </header>
 
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
+    <TechnicalEngineerOrders v-if="engineerMode" :report="engineerReport" :loading="loading"
+                              @updated="load()" />
+    <template v-else>
     <TechnicalOrderOverview :report="report" :loading="loading && !report" @inspect="inspect" @matrix="matrixOpen = true" />
     <TechnicalOrderTeam v-if="report?.after_sales" :summary="report.after_sales" @inspect="inspect" />
 
@@ -126,13 +134,15 @@
                align-center append-to-body destroy-on-close @closed="matrixClosed">
       <TechnicalOrderMatrix v-if="report?.service_matrix" :matrix="report.service_matrix" @select="inspectMatrix" />
     </el-dialog>
+    </template>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Document, InfoFilled, Refresh, Search, User } from '@element-plus/icons-vue'
 import api from '@/api/client'
+import TechnicalEngineerOrders from '@/components/TechnicalEngineerOrders.vue'
 import TechnicalOrderDrawer from '@/components/TechnicalOrderDrawer.vue'
 import TechnicalOrderMatrix from '@/components/TechnicalOrderMatrix.vue'
 import TechnicalOrderOverview from '@/components/TechnicalOrderOverview.vue'
@@ -155,6 +165,8 @@ const canViewTeam = computed(() => canViewAll.value || auth.can('technical_order
 const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGrant)
 const month = ref(currentOrderMonth())
 const scope = ref(canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales')
+const engineerMode = computed(() => scope.value === 'engineers')
+const engineerReport = ref(null)
 const basis = ref('submitted')
 const owner = ref(null)
 const serviceContent = ref('')
@@ -192,11 +204,20 @@ const orderRemoval = row => canDeleteOrder.value ? recordRemoval('technical-orde
 
 async function load(background = false) {
   const request = ++requestNumber
+  const showEngineers = engineerMode.value
   if (!background) {
     loading.value = true
     error.value = ''
   }
   try {
+    if (showEngineers) {
+      const data = await api.get('/technical-orders/engineers', { month: month.value }, { silent: true })
+      if (request === requestNumber) {
+        engineerReport.value = data
+        error.value = ''
+      }
+      return
+    }
     const data = await api.get('/technical-orders', {
       month: month.value, scope: scope.value, basis: basis.value, owner: owner.value ?? undefined,
       stage: stage.value || undefined, service_content: serviceContent.value || undefined,
@@ -213,7 +234,10 @@ async function load(background = false) {
     }
     if (selected.value) await refreshSelected(data.items, request)
   } catch (err) {
-    if (request === requestNumber && (!background || !report.value)) error.value = err.message
+    if (request === requestNumber) {
+      if (showEngineers && err.code === 40301) engineerReport.value = null
+      if (!background || !(showEngineers ? engineerReport.value : report.value)) error.value = err.message
+    }
   } finally {
     if (request === requestNumber) loading.value = false
   }
@@ -264,6 +288,7 @@ function clearFilters() {
 
 function reloadScope() {
   updateDetailFilters()
+  engineerReport.value = null
   selected.value = report.value = null
   reloadDetails()
 }
@@ -314,7 +339,14 @@ function matrixClosed() {
 }
 
 onMounted(load)
-useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !document.hidden })
+watch(canViewTeam, allowed => {
+  if (!allowed && engineerMode.value) {
+    scope.value = 'after_sales'
+    reloadScope()
+  }
+})
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !engineerMode.value && !loading.value && !document.hidden })
+useBusinessRefresh(() => load(true), { interval: 60_000, enabled: () => engineerMode.value })
 onBeforeUnmount(() => { requestNumber++ })
 </script>
 
