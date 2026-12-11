@@ -416,14 +416,19 @@ def task_data(db, p, row, item, *, history=False, manageable=None):
     nodes = list(db.scalars(select(Node).where(Node.milestone_id == item.id).order_by(Node.seq, Node.id)))
     updates = list(db.execute(select(Update, BizProjectFeedback).join(BizProjectFeedback, Update.feedback_id == BizProjectFeedback.id)
                     .where(Update.milestone_id == item.id).order_by(Update.id.desc()).limit(50 if history else 1)))
-    last = updates[0][1] if updates else None
+    last_update, last = updates[0] if updates else (None, None)
+    latest_feedback = None
+    if last is not None:
+        values = last_update.values or {}
+        latest_feedback = {**ps.feedback_dict(last), "progress": values.get("content") or last.content,
+                           "problems": values.get("problems") or "", "next_step": values.get("next_step") or ""}
     preparation = plan.preparation_on if plan else row.start_date
     cadence = plan.cadence if plan else "node"
     due = None
     if plan and cadence != "node":
         base = last.feedback_date if last else plan.created_at.astimezone(TZ).date()
         due = max(preparation or base, base) + timedelta(days=1 if cadence == "daily" else 7)
-    schedule = task_feedback_deadlines.view(plan, updates[0][0].created_at if updates else None, due,
+    schedule = task_feedback_deadlines.view(plan, last_update.created_at if last_update else None, due,
         active=item.status != 3 and row.status != 5 and not is_paused(db, row))
     if manageable is None:
         manageable = can_manage(db, p, row)
@@ -432,7 +437,7 @@ def task_data(db, p, row, item, *, history=False, manageable=None):
               "next_step": plan.next_step if plan else "", **schedule,
               "nodes": [{"id": n.id, "name": n.name, "due_on": n.due_on, "completed_on": n.completed_on,
                           "overdue": not n.completed_on and n.due_on < today()} for n in nodes],
-              "latest_feedback": ps.feedback_dict(last) if last else None, "has_plan": plan is not None,
+              "latest_feedback": latest_feedback, "has_plan": plan is not None,
               "can_manage": manageable, "can_feedback": can_feedback_task(db, p, row, item, manageable=manageable)}
     result["alert"] = result["alert"] or any(n["overdue"] for n in result["nodes"]) or bool(result["problems"]) or result["needs_feedback"]
     result["revision"] = digest({"task": ps._snap(item), "plan": snapshot(plan, ["requirements", "preparation_on", "cadence", "feedback_due_at", "problems", "next_step", "revision"]) if plan else None,

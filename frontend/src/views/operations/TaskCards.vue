@@ -30,17 +30,22 @@ function cardData(task) {
   else if (task.deadline_status === 'overdue') badges.push({ label: '原定期限已过', tone: 'down' })
   if (task.feedback_status === 'overdue') badges.push({ label: '逾期未反馈', tone: 'down' })
   else if (task.needs_update) badges.push({ label: '今日待反馈', tone: 'warn' })
+  const context = task.plan_context
+  const feedback = task.latest_feedback?.trim()
+    ? { content: task.latest_feedback, nextStep: task.next_step }
+    : context?.progress?.trim()
+      ? { label: '项目进展', content: context.progress, problem: context.problems, nextStep: context.next_plan }
+      : null
   return {
     title: task.title, state: taskStatus(task), badges,
     status: task.status === 'done' ? completionLabel(task) : statusLabel(task),
     tone: task.status === 'done' ? deadlineTone(task) : task.approval_status === 'approved' ? tone(task.status) : task.approval_status === 'rejected' ? 'down' : 'warn',
     context: [TASK_SOURCES[task.source], props.showProject ? task.project_name : '', task.school_name].filter(Boolean).join(' · '),
-    latest: task.latest_feedback || task.plan_context?.progress || task.description || '尚未反馈进展',
-    nextStep: task.next_step, progress: task.approval_status === 'approved' ? taskProgress(task) : null,
+    feedback, progress: task.approval_status === 'approved' ? taskProgress(task) : null,
     nodes: task.nodes.map(node => ({ id: node.id, name: node.name, due: node.due_date, completed: node.completed_at, overdue: node.overdue })),
     feedbackDeadline: task.feedback_deadline_pending ? feedbackTime(task.feedback_due_at) : '',
     feedbackOverdue: task.feedback_status === 'overdue',
-    feedbackLabel: task.last_feedback_at ? '反馈 ' + datetime(task.last_feedback_at) : '尚未反馈',
+    feedbackLabel: task.last_feedback_at ? '反馈 ' + datetime(task.last_feedback_at) : '',
     pendingReplies: task.pending_replies, carryover: task.carryover ? task.plan_month : '',
     owner: task.owner_name, due: task.due_date, completedOn: task.completed_on,
     action: task.can_review_delay ? '复核延期' : task.can_review ? '处理审核' : task.can_feedback ? '反馈进展' : '查看详情',

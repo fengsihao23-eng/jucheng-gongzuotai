@@ -363,10 +363,15 @@ def test_project_dates_revision_and_foreign_project_task_blocked(client, login, 
 def test_phase_feedback_flows_to_board_history_and_existing_reports(client, login, db, key_project):
     path, project, _ = key_project
     task = data(client.post(path + "/tasks", headers=login("admin"), json=task_body(db)))
+    assert task["latest_feedback"] is None
     feedback = {"content": "现场资料已核对", "problems": "校方接口待提供", "next_step": "联系校方确认接口",
                 "completed_node_ids": [task["nodes"][0]["id"]], "expected_revision": task["revision"]}
     result = data(client.post(path + f"/tasks/{task['id']}/feedback", headers=login("xuhao"), json=feedback))
     assert result["nodes"][0]["completed_on"] == "2026-11-19" and len(result["history"]) == 1
+    [task_card] = data(client.get(path, headers=login("admin")))["tasks"]
+    latest = task_card["latest_feedback"]
+    assert latest["progress"] == feedback["content"]
+    assert (latest["problems"], latest["next_step"]) == (feedback["problems"], feedback["next_step"])
     assert result["history"][0]["values"]["next_step"] == feedback["next_step"]
     assert result["feedback_due_on"] == "2026-11-20" and not result["needs_feedback"]
     assert client.post(path + f"/tasks/{task['id']}/feedback", headers=login("xuhao"), json=feedback).status_code == 409
@@ -402,6 +407,8 @@ def test_task_owner_permissions_completed_phase_edit_and_external_revision(clien
     current = data(client.get(path + f"/tasks/{main['id']}", headers=login("admin")))
     assert client.put(path + f"/tasks/{main['id']}", headers=login("admin"), json={**task_body(db, nodes=[]), "expected_revision": current["revision"]}).status_code == 409
     data(client.put(f"/api/v1/projects/{key_project[1]['project_code']}/milestones/{main['id']}", headers=login("admin"), json={"progress_note": "原节点页面产生的新记录"}))
+    card = next(t for t in data(client.get(path, headers=login("admin")))["tasks"] if t["id"] == main["id"])
+    assert card["latest_feedback"]["progress"] == "第一阶段完成"
     assert client.post(path + f"/tasks/{main['id']}/feedback", headers=login("xuhao"), json={**fb, "expected_revision": current["revision"]}).status_code == 409
 
 

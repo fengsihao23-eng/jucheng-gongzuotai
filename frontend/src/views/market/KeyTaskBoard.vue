@@ -113,15 +113,20 @@ function cardData(task) {
   else if (task.needs_feedback) badges.push({ label: '待反馈', tone: 'warn' })
   const nodes = task.nodes.map(node => ({ id: node.id, name: node.name, due: node.due_on, completed: node.completed_on, overdue: node.overdue }))
   const done = nodes.filter(node => node.completed).length
-  const report = task.latest_feedback?.created_at
+  const latest = task.latest_feedback
+  const report = latest?.created_at
+  const feedback = latest
+    ? { content: latest.progress || task.progress_note || latest.content,
+        problem: latest.problems ?? task.problems, nextStep: latest.next_step ?? task.next_step }
+    : task.progress_note?.trim() ? { label: '历史进展', content: task.progress_note } : null
   const percent = isDone(task) ? 100 : done && done < nodes.length ? Math.round(done / nodes.length * 100) : null
   const progressLabel = percent !== null ? `${percent}%` : done ? '节点已齐，待确认' : report ? '已反馈' : '待反馈'
   return {
     title: task.title, state, status: label, tone, badges,
-    latest: task.progress_note || task.requirements || '尚未反馈进展', problem: task.problems, nextStep: task.next_step,
+    feedback,
     progress: { label: progressLabel, percent }, nodes,
     feedbackDeadline: feedbackDeadline(task), feedbackOverdue: task.feedback_status === 'overdue',
-    feedbackLabel: report ? '反馈 ' + datetime(report) : '尚未反馈', owner: task.owner_name, due: task.plan_date,
+    feedbackLabel: report ? '反馈 ' + datetime(report) : '', owner: task.owner_name, due: task.plan_date,
     completedOn: task.finish_date, action: canFeedback(task) ? '反馈进展' : '查看详情',
   }
 }
