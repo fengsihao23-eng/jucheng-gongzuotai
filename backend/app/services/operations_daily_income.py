@@ -17,6 +17,7 @@ from app.core.timeutil import month_range, utcnow
 from app.models import FinLedgerOnlineSource, OpsDailyReceipt, OpsProject, SysUser
 from app.services import contract_workbook_source as workbook, dict_service, operations_daily_receipts as receipts
 from app.services import finance_ledger_online, wecom_sync_catalog as catalog, wecom_sync_reader as reader
+from app.services import operations_xiyou as xiyou
 
 JOB = "operations_daily_income_sync"
 CONFIG = "primary"
@@ -102,15 +103,19 @@ def snapshots(db, source, *, force=False):
 def prepare(db, sheets):
     projects = db.execute(select(OpsProject.id, OpsProject.name).where(OpsProject.status != "deleted")).all()
     names = dict(projects)
+    xiyou_projects = {project_id for project_id, name in projects if name.strip() == xiyou.PROJECT}
     parsed, counts, issues, tabs = [], {}, [], {}
     for kind in receipts.TITLES:
         rows, stats, problems = receipts.report_rows(kind, sheets[kind], projects)
-        parsed.extend(rows)
+        parsed.extend(row for row in rows if kind != "qr" or row.project_id not in xiyou_projects)
         counts[kind] = stats
         issues.extend(problems)
         tabs[kind] = {tab["id"]: receipts.tab_year(kind, tab["name"]) for tab in sheets[kind]}
     # No changed row may replace a previously published receipt.
-    additions, changes = receipts.reconcile(parsed, db.scalars(select(OpsDailyReceipt)))
+    posted = select(OpsDailyReceipt).where(OpsDailyReceipt.source.in_(receipts.TITLES))
+    additions, changes = receipts.reconcile(parsed, (
+        row for row in db.scalars(posted) if row.source != "qr" or row.project_id not in xiyou_projects
+    ))
     issues.extend(changes)
     for issue in issues:
         counts[issue["source"]]["review"] += 1
@@ -182,7 +187,7 @@ def money(value):
     return f"{value:.2f}"
 
 
-def source_status(db, principal):
+def source_status(db, principal, project, secondary):
     source = config(db)
     state = source.get("summary") or {}
     checked, synced = source.get("checked_at"), source.get("synced_at")
@@ -193,48 +198,60 @@ def source_status(db, principal):
         "checked_at": checked, "synced_at": synced, "enabled": enabled, "poll_minutes": SYNC_MINUTES,
         "error": "企微检查失败，当前显示上次同步数据" if source.get("last_error") else "",
         "stale": bool(enabled and checked and utcnow() - datetime.fromisoformat(checked) > timedelta(minutes=SYNC_MINUTES + 10)),
-        "documents": [{"kind": kind, "title": title} for kind, title in receipts.TITLES.items()],
+        "documents": [{"kind": kind, "title": receipts.TITLES[kind]}
+                      for kind in ("bank", secondary) if kind in receipts.TITLES],
     }
     if manage and source:
-        result["review"] = {"count": state.get("review_count", 0), "items": state.get("issues", [])}
+        items = state.get("issues", [])
+        count = state.get("review_count", 0)
+        if secondary == xiyou.SOURCE:
+            items = [item for item in items if item["source"] == "bank"]
+            count = state.get("sources", {}).get("bank", {}).get("review", len(items))
+        result["review"] = {"count": count, "items": items}
         for item in result["documents"]:
             ident = source.get("documents", {}).get(item["kind"])
             if ident and workbook.SOURCE_ID.fullmatch(ident):
                 item["url"] = f"https://doc.weixin.qq.com/sheet/{ident}"
+    if secondary == xiyou.SOURCE:
+        result["documents"].append({"kind": xiyou.SOURCE, "title": f"{xiyou.TITLE}（人工上传）"})
+        result["xiyou_import"] = xiyou.status(db, principal, project)
     return result
 
 
-def view(db, principal, project_id, month, day, page, size):
+def view(db, principal, project, month, day, page, size):
     entry = OpsDailyReceipt
-    scope = entry.project_id == project_id
+    secondary = xiyou.SOURCE if xiyou.enabled(project) else "qr"
+    kinds = ("bank", secondary)
+    scope = (entry.project_id == project.id, entry.source.in_(kinds))
     year, number = extract("year", entry.received_on), extract("month", entry.received_on)
-    periods = db.execute(select(year, number).where(scope).distinct().order_by(year.desc(), number.desc())).all()
+    periods = db.execute(select(year, number).where(*scope).distinct().order_by(year.desc(), number.desc())).all()
     months = [f"{int(y):04d}-{int(m):02d}" for y, m in periods]
     month = month or (months[0] if months else "")
-    result = {"months": months, "month": month, "days": [], "totals": {"bank": "0.00", "qr": "0.00", "total": "0.00"},
-              "count": 0, "details": None, "source": source_status(db, principal)}
+    empty = {"bank": "0.00", secondary: "0.00", "total": "0.00"}
+    result = {"months": months, "month": month, "days": [], "totals": empty, "secondary_source": secondary,
+              "count": 0, "details": None, "source": source_status(db, principal, project, secondary)}
     if day and (not month or day.isoformat()[:7] != month):
         raise bad_request("收款日期须在所选月份内")
     if not month:
         return result
     start, end = month_range(month)
     groupings = db.execute(select(entry.received_on, entry.source, func.sum(entry.amount), func.count(entry.id))
-                           .where(scope, entry.received_on.between(start, end))
+                           .where(*scope, entry.received_on.between(start, end))
                            .group_by(entry.received_on, entry.source).order_by(entry.received_on.desc())).all()
     days, totals = {}, defaultdict(lambda: ZERO)
     for on, kind, amount, count in groupings:
-        item = days.setdefault(on, {"date": on.isoformat(), "count": 0, "bank": "0.00", "qr": "0.00", "total": "0.00"})
+        item = days.setdefault(on, {"date": on.isoformat(), "count": 0, **empty})
         item[kind] = money(amount)
         item["count"] += count
         totals[kind] += amount
         result["count"] += count
     for item in days.values():
-        item["total"] = money(Decimal(item["bank"]) + Decimal(item["qr"]))
+        item["total"] = money(Decimal(item["bank"]) + Decimal(item[secondary]))
     result["days"] = list(days.values())
-    result["totals"] = {kind: money(totals[kind]) for kind in receipts.TITLES}
+    result["totals"] = {kind: money(totals[kind]) for kind in kinds}
     result["totals"]["total"] = money(sum(totals.values(), ZERO))
     if day:
-        rows = db.scalars(select(entry).where(scope, entry.received_on == day)
+        rows = db.scalars(select(entry).where(*scope, entry.received_on == day)
                           .order_by(entry.source, entry.source_row, entry.id).offset((page - 1) * size).limit(size))
         result["details"] = {"date": day.isoformat(), "page": page, "size": size,
                              "count": days.get(day, {}).get("count", 0), "items": [

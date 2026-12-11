@@ -52,8 +52,30 @@ def daily_receipts(project_id: int, month: str = Query("", pattern=r"^(?:20[0-9]
 
     project = ops.get_project(db, p, project_id)
     content_scope.require(db, p, project, "income")
-    return ok(operations_daily_income.view(db, p, project_id, month, day, page, size),
+    return ok(operations_daily_income.view(db, p, project, month, day, page, size),
               headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{project_id}/income/xiyou-orders/preview")
+def preview_xiyou_orders(project_id: int, file: UploadFile = File(...), p: Principal = Menu,
+                         db: Session = Depends(get_db)):
+    from app.services import operations_xiyou as xiyou
+
+    project = xiyou.upload_project(db, p, project_id)
+    report, _, _ = xiyou.prepare(db, project, file.file.read(xiyou.MAX_BYTES + 1), file.filename or "")
+    return ok(report, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{project_id}/income/xiyou-orders/confirm")
+def confirm_xiyou_orders(project_id: int, file: UploadFile = File(...),
+                         expected_preview: str = Form(..., pattern=r"^[0-9a-f]{64}$"),
+                         p: Principal = Menu, db: Session = Depends(get_db)):
+    from app.services import operations_xiyou as xiyou
+
+    project = xiyou.upload_project(db, p, project_id, lock=True)
+    report = xiyou.confirm(db, project, p.id, file.file.read(xiyou.MAX_BYTES + 1), file.filename or "", expected_preview)
+    db.commit()
+    return ok(report, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/warehouse")

@@ -59,16 +59,19 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
     actor = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
     campus = OpsProject(name="智慧校园", owner_id=actor.id)
     sports = OpsProject(name="体育综合", owner_id=actor.id)
-    db.add_all((campus, sports))
+    english = OpsProject(name="英语听说", owner_id=actor.id)
+    db.add_all((campus, sports, english))
     db.commit()
     monkeypatch.setattr(settings, "wecom_sync_reader_userid", actor.wecom_userid)
     monkeypatch.setattr(type(settings), "source_mode", lambda self, name: "live")
     monkeypatch.setattr(settings, "scheduler_sync_only", True)
     fixtures = {
         "bank": tab("bank", [[1, "2026-10-16", "中行", "客户", 500, "智慧校园"],
-                             [2, "2026-10-17", "中行", "客户", 99.5, "体育跳绳"]]),
+                             [2, "2026-10-17", "中行", "客户", 99.5, "体育跳绳"],
+                             [3, "2026-10-17", "中行", "客户", 75, "英语听说"]]),
         "qr": tab("qr", [[1, "2026-10-17", 100, .5, 99.5, "体育跳绳"],
-                         [2, "2026-10-18", 20, 0, 20, "智慧校园"]]),
+                         [2, "2026-10-18", 20, 0, 20, "智慧校园"],
+                         [3, "2026-10-17", 75, 0, 75, "英语听说"]]),
     }
     versions = {"bank": 100, "qr": 200}
     calls = []
@@ -105,22 +108,23 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
     try:
         load_all()
         assert registry.JOBS[income.JOB].automatic_sync
-        assert income.scheduled(db)["rows"] == 3
+        assert income.scheduled(db)["rows"] == 4
         initial = list(db.scalars(select(OpsDailyReceipt).order_by(OpsDailyReceipt.id)))
-        assert [r.amount for r in initial] == [Decimal("500"), Decimal("99.50"), Decimal("20")]
+        assert [r.amount for r in initial] == [Decimal("500"), Decimal("75"), Decimal("99.50"), Decimal("20")]
+        assert [(r.source, r.amount) for r in initial if r.project_id == english.id] == [("bank", Decimal("75"))]
         calls.clear()
         assert income.scheduled(db)["rows"] == 0
         assert calls == ["sheet.version.get", "sheet.version.get"]
 
         fixtures["bank"]["rows"][2]["cells"][4] = 501
-        fixtures["bank"]["rows"].append({"row": 5, "cells": [3, "2026-10-19", "中行", "新客户", 10, "智慧校园"]})
+        fixtures["bank"]["rows"].append({"row": 6, "cells": [4, "2026-10-19", "中行", "新客户", 10, "智慧校园"]})
         versions["bank"] += 1
         assert income.scheduled(db)["rows"] == 1
         versions["qr"] += 1
         failure = True
         assert income.scheduled(db)["status"] == "failed"
         assert income.config(db)["versions"] == {"bank": "101", "qr": "200"}
-        assert len(db.scalars(select(OpsDailyReceipt)).all()) == 4
+        assert len(db.scalars(select(OpsDailyReceipt)).all()) == 5
 
         base = f"/api/v1/operations/{campus.id}/income/daily-receipts"
         admin = login("admin")
@@ -136,7 +140,7 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
         assert all(row["date"] != "2026-10-17" for row in result["days"])
         assert any(item["message"].startswith("已归属明细") for item in result["source"]["review"]["items"])
         assert client.get(base + "?month=2026-10&day=2026-09-01", headers=admin).status_code == 400
-        sports_view = income.view(db, build_principal(actor), sports.id, "2026-10", date(2026, 10, 17), 1, 20)
+        sports_view = income.view(db, build_principal(actor), sports, "2026-10", date(2026, 10, 17), 1, 20)
         assert sports_view["totals"]["total"] == "99.50"
         assert sports_view["details"]["items"][0]["source"] == "qr"
     finally:
@@ -144,4 +148,5 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
         db.execute(delete(SysDict).where(SysDict.dict_type == income.JOB))
         db.delete(campus)
         db.delete(sports)
+        db.delete(english)
         db.commit()

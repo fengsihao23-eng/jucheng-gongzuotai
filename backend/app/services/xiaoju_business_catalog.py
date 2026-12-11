@@ -70,6 +70,7 @@ ROUTE_EXCLUSIONS = {
     "projects.del_ms", "receivables.void", "tender.delete_doc",
     "operations.delete_task", "operations.archive_operation_task", "operations.restore_operation_task",
     "operations.preview_campus_income", "operations.confirm_campus_income",
+    "operations.preview_xiyou_orders", "operations.confirm_xiyou_orders",
     "operations.confirm_income_feed",
     # Finance import is a dedicated human workflow. Its Pi worker only proposes mappings and rows.
     "finance_ledgers.schema", "finance_ledgers.entries", "finance_ledgers.allocate", "finance_ledgers.preview",

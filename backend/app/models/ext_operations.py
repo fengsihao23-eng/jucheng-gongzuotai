@@ -106,7 +106,7 @@ class OpsProjectIncome(TimestampMixin, Base):
 
 
 class OpsDailyReceipt(Base):
-    """Verified operations receipt from a pinned online workbook."""
+    """Operations receipt from a pinned source or reviewed order export."""
     __tablename__ = "ops_daily_receipt"
     __table_args__ = (
         UniqueConstraint("source", "sheet_id", "fingerprint", name="uq_ops_daily_receipt_source_row"),
