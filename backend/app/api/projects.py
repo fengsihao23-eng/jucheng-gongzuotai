@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.feedback_payload import FeedbackPayload, feedback_payload
+from app.api.feedback_payload import FeedbackPayload, attachment_request_schema, feedback_payload
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
@@ -181,29 +181,28 @@ def project_task_detail(code: str, task_id: int, p: Principal = Depends(get_prin
     return ok(key_projects.task_data(db, p, row, key_projects.task(db, row, task_id), history=True))
 
 
-def _commit_task(db, background, result, notices, *, uploads=None):
-    if uploads is None:
-        db.commit()
-    else:
-        uploads.commit(db)
+def _commit_task(db, background, result, notices, *, uploads):
+    uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)
     return ok(result)
 
 
-@router.post("/{code}/tasks")
-def create_project_task(code: str, body: KeyTaskIn, background: BackgroundTasks, p: Principal = TaskMenu, db: Session = Depends(get_db)):
+@router.post("/{code}/tasks", openapi_extra=attachment_request_schema(KeyTaskIn))
+def create_project_task(code: str, background: BackgroundTasks, p: Principal = TaskMenu, db: Session = Depends(get_db),
+                        submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = key_projects.save_task(db, p, code, body, notice_ids=notices, is_key=False)
-    return _commit_task(db, background, result, notices)
+    result = key_projects.save_task(db, p, code, submission.body, notice_ids=notices, is_key=False, uploads=submission.uploads)
+    return _commit_task(db, background, result, notices, uploads=submission.uploads)
 
 
-@router.put("/{code}/tasks/{task_id}")
-def update_project_task(code: str, task_id: int, body: KeyTaskIn, background: BackgroundTasks,
-                        p: Principal = TaskMenu, db: Session = Depends(get_db)):
+@router.put("/{code}/tasks/{task_id}", openapi_extra=attachment_request_schema(KeyTaskIn))
+def update_project_task(code: str, task_id: int, background: BackgroundTasks,
+                        p: Principal = TaskMenu, db: Session = Depends(get_db),
+                        submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = key_projects.save_task(db, p, code, body, task_id, notice_ids=notices, is_key=False)
-    return _commit_task(db, background, result, notices)
+    result = key_projects.save_task(db, p, code, submission.body, task_id, notice_ids=notices, is_key=False, uploads=submission.uploads)
+    return _commit_task(db, background, result, notices, uploads=submission.uploads)
 
 
 @router.post("/{code}/tasks/{task_id}/feedback")

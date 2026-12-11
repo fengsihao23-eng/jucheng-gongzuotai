@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.feedback_payload import FeedbackPayload, feedback_payload
+from app.api.feedback_payload import FeedbackPayload, attachment_request_schema, feedback_payload
 from app.core.audit import log_op, snapshot
 from app.core.db import get_db, get_or_404
 from app.core.deletion import DeletionIn, verify_deletion
@@ -122,11 +122,12 @@ def remove_key_project_member(project_code: str, user_id: int, body: DeletionIn,
     return ok()
 
 
-@router.post("/projects/{project_code}/tasks")
-def create_key_task(project_code: str, body: KeyTaskIn, background: BackgroundTasks, p: Principal = MarketOrProject, db: Session = Depends(get_db)):
+@router.post("/projects/{project_code}/tasks", openapi_extra=attachment_request_schema(KeyTaskIn))
+def create_key_task(project_code: str, background: BackgroundTasks, p: Principal = MarketOrProject, db: Session = Depends(get_db),
+                    submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = keys.save_task(db, p, project_code, body, notice_ids=notices)
-    db.commit()
+    result = keys.save_task(db, p, project_code, submission.body, notice_ids=notices, uploads=submission.uploads)
+    submission.uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)
     return ok(result)
@@ -138,11 +139,13 @@ def key_task_detail(project_code: str, task_id: int, p: Principal = Depends(get_
     return ok(keys.task_data(db, p, row, keys.task(db, row, task_id), history=True))
 
 
-@router.put("/projects/{project_code}/tasks/{task_id}")
-def edit_key_task(project_code: str, task_id: int, body: KeyTaskIn, background: BackgroundTasks, p: Principal = MarketOrProject, db: Session = Depends(get_db)):
+@router.put("/projects/{project_code}/tasks/{task_id}", openapi_extra=attachment_request_schema(KeyTaskIn))
+def edit_key_task(project_code: str, task_id: int, background: BackgroundTasks, p: Principal = MarketOrProject,
+                  db: Session = Depends(get_db),
+                  submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = keys.save_task(db, p, project_code, body, task_id, notice_ids=notices)
-    db.commit()
+    result = keys.save_task(db, p, project_code, submission.body, task_id, notice_ids=notices, uploads=submission.uploads)
+    submission.uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)
     return ok(result)

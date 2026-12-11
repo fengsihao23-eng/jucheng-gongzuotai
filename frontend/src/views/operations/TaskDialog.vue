@@ -29,6 +29,10 @@
         <div class="body-grid" :class="{ 'one-column': !task.can_feedback && !task.can_review }">
           <div class="details">
             <section v-if="task.description" class="section"><h3>完成要求</h3><p class="plain">{{ task.description }}</p></section>
+            <section v-if="task.assignment_attachments?.length" class="section">
+              <h3>任务附件</h3>
+              <FeedbackAttachmentList :files="task.assignment_attachments" label="任务附件" />
+            </section>
             <section v-if="task.plan_context" class="section">
               <h3>登记时的项目进度</h3>
               <p class="plain">{{ task.plan_context.progress }}</p>

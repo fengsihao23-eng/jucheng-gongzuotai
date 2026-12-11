@@ -1,6 +1,6 @@
 <template>
   <div class="feedback-attachment-picker">
-    <input ref="input" type="file" multiple hidden :disabled="disabled" aria-label="选择反馈附件" @change="pick" />
+    <input ref="input" type="file" multiple hidden :disabled="disabled" :aria-label="inputLabel" @change="pick" />
     <el-button plain :icon="Paperclip" :disabled="disabled" @click="input?.click()">上传附件</el-button>
     <span v-if="!files.length" class="jc-small jc-muted file-hint">不限格式 · 单个 ≤ 50 MB</span>
     <ul v-else class="selected-files" aria-label="待上传附件">
@@ -18,7 +18,7 @@ import { ElMessage } from 'element-plus'
 import { Close, Paperclip } from '@element-plus/icons-vue'
 import { feedbackFileLimit, feedbackFileSize } from '@/api/feedback'
 
-defineProps({ disabled: Boolean })
+defineProps({ disabled: Boolean, inputLabel: { type: String, default: '选择反馈附件' } })
 const files = defineModel({ type: Array, required: true })
 const input = ref(null)
 

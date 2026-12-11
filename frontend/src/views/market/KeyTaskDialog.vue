@@ -10,6 +10,10 @@
     <div v-if="item">
       <h3>完成要求</h3>
       <p v-if="item.requirements" class="plain">{{ item.requirements }}</p>
+      <section v-if="item.assignment_attachments?.length">
+        <h4>任务附件</h4>
+        <FeedbackAttachmentList :files="item.assignment_attachments" label="任务附件" />
+      </section>
       <h4 v-if="item.nodes.length">阶段节点</h4><ul class="node-list"><li v-for="n in item.nodes" :key="n.id"><span>{{ n.name }}</span><small :class="n.overdue?'jc-down':'jc-muted'">{{ n.due_on }} · {{ n.completed_on ? `已完成 ${n.completed_on}` : n.overdue?'已逾期':'待完成' }}</small></li></ul>
       <p v-if="item.problems" class="plain jc-down">存在问题：{{ item.problems }}</p><p v-if="item.next_step" class="plain">下一步：{{ item.next_step }}</p>
       <p v-if="item.feedback_status === 'overdue'" class="jc-small jc-down">逾期未反馈</p>
@@ -43,6 +47,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { submitFeedback } from '@/api/feedback'
+import FeedbackAttachmentList from '@/components/records/FeedbackAttachmentList.vue'
 import FeedbackAttachmentPicker from '@/components/records/FeedbackAttachmentPicker.vue'
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
 import WecomDeliveryStatus from '@/components/WecomDeliveryStatus.vue'

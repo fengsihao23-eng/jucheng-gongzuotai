@@ -4,13 +4,16 @@ import api from './client'
 export const feedbackFileLimit = 10
 export const feedbackFileSize = 50 * 1024 * 1024
 
-export function submitFeedback(url, data, files = []) {
-  return submitFeedbackGroups(url, data, [files])
+export function submitWithAttachments(url, data, files = [], method = 'post') {
+  return submitFeedbackGroups(url, data, [files], method)
 }
 
-export async function submitFeedbackGroups(url, data, groups) {
+export { submitWithAttachments as submitFeedback }
+
+export async function submitFeedbackGroups(url, data, groups, method = 'post') {
+  const send = api[method]
   const count = groups.reduce((sum, files) => sum + files.length, 0)
-  if (!count) return api.post(url, data)
+  if (!count) return send(url, data)
   if (count > feedbackFileLimit) {
     const message = `每次提交最多上传 ${feedbackFileLimit} 个附件`
     ElMessage.warning(message)
@@ -21,5 +24,5 @@ export async function submitFeedbackGroups(url, data, groups) {
   groups.forEach((files, index) => {
     for (const file of files) body.append(index ? `files-${index}` : 'files', file)
   })
-  return api.post(url, body, { timeout: 180000 })
+  return send(url, body, { timeout: 180000 })
 }

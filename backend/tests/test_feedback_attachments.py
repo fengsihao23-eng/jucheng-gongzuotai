@@ -39,39 +39,41 @@ def user_id(client, headers):
     return data(client.get(API + "/auth/me", headers=headers))["id"]
 
 
-def project_task(client, leader, teammate_id, scope):
+def arrangement(client, leader, teammate_id, scope):
     owner = user_id(client, leader)
     due = (today() + timedelta(days=12)).isoformat()
     if scope == "operations":
         project = data(client.post(API + "/operations", headers=leader, json={"name": "任务附件测试", "owner_id": owner}))
         root = f"{API}/operations/{project['id']}"
         data(client.post(root + "/members", headers=leader, json={"user_id": teammate_id, "role": "viewer"}))
-        task = data(client.post(root + "/tasks", headers=leader, json={"title": "附件任务", "owner_id": owner, "due_date": due}))
-        return f"{API}/operations/tasks/{task['id']}", root + f"/members/{teammate_id}", None
+        return root + "/tasks", f"{API}/operations/tasks", root + f"/members/{teammate_id}", {
+            "title": "附件任务", "owner_id": owner, "due_date": due}
     plan = {"owner_id": owner, "preparation_on": today().isoformat(), "due_on": due}
     project = data(client.post(f"{API}/market/projects?scope={scope}", headers=leader, json={**plan,
-        "name": "任务附件测试", "team_member_ids": [teammate_id], "tasks": [{**plan, "title": "附件任务"}]}))
+        "name": "任务附件测试", "team_member_ids": [teammate_id]}))
     market = f"{API}/market/projects/{project['project_code']}"
-    ident = data(client.get(market, headers=leader, params={"scope": scope}))["tasks"][0]["id"]
     base = market if scope == "key" else f"{API}/projects/{project['project_code']}"
-    return f"{base}/tasks/{ident}", market + f"/team/{teammate_id}?scope={scope}", ident
+    return base + "/tasks", base + "/tasks", market + f"/team/{teammate_id}?scope={scope}", {**plan, "title": "附件任务"}
 
 
 @pytest.mark.parametrize("scope", ["operations", "key", "general"])
 def test_task_feedback_files_follow_the_current_team_permissions(client, login, scope):
     owner, teammate, outsider = (login(account) for account in ("wujun", "xuhao", "zhengyu"))
-    task, remove_member, milestone = project_task(client, owner, user_id(client, teammate), scope)
+    create, tasks, remove_member, plan = arrangement(client, owner, user_id(client, teammate), scope)
+    created = data(client.post(create, headers=owner, json=plan))
+    assert created["assignment_attachments"] == []
+    task = f"{tasks}/{created['id']}"
     before = data(client.get(task, headers=owner))
     body = {"content": "现场已完成设备清点", "expected_revision": before["revision"],
             "status": "doing" if scope == "operations" else 2}
     assert submit(client, task + "/feedback", outsider, body).status_code in {403, 404}
     data(submit(client, task + "/feedback", owner, body))
     current = data(client.get(task, headers=teammate))
-    if milestone is None:
+    if scope == "operations":
         files = next(row["attachments"] for row in current["updates"] if row["kind"] == "feedback")
     else:
         files = current["history"][0]["feedback"]["attachments"]
-        history = data(client.get(f"{API}/record-followups/key-task/{milestone}", headers=teammate))
+        history = data(client.get(f"{API}/record-followups/key-task/{created['id']}", headers=teammate))
         assert [file["id"] for file in history["legacy"][0]["attachments"]] == [file["id"] for file in files]
     assert len(files) == 2
     for file, (_, expected) in zip(files, FILES, strict=True):
@@ -80,6 +82,42 @@ def test_task_feedback_files_follow_the_current_team_permissions(client, login, 
         assert client.get(file["url"]).status_code == 401
         assert client.get(f"{API}/files/{file['id']}", headers=outsider).status_code == 404
 
+    removal = client.request("DELETE", remove_member, headers=owner, json=deletion_body())
+    assert removal.status_code == 200, removal.text
+    assert client.get(files[0]["url"], headers=teammate).status_code == 404
+
+
+@pytest.mark.parametrize("scope", ["operations", "key", "general"])
+def test_task_arrangement_uploads_are_added_to_the_task_and_follow_its_permissions(client, login, scope):
+    owner, teammate, outsider = (login(account) for account in ("wujun", "xuhao", "zhengyu"))
+    create, tasks, remove_member, plan = arrangement(client, owner, user_id(client, teammate), scope)
+    assert submit(client, create, outsider, plan).status_code in {403, 404}
+    created = data(submit(client, create, owner, plan))
+    path = f"{tasks}/{created['id']}"
+    files = data(client.get(path, headers=teammate))["assignment_attachments"]
+    file_ids = [file["id"] for file in files]
+    assert file_ids == [file["id"] for file in created["assignment_attachments"]]
+    for file, (_, expected) in zip(files, FILES, strict=True):
+        verify_download(client, teammate, file, expected)
+        assert client.get(file["url"], headers=outsider).status_code == 404
+        assert client.get(file["url"]).status_code == 401
+        assert client.get(f"{API}/files/{file['id']}", headers=outsider).status_code == 404
+
+    changed = {**plan, "title": "更新安排", "expected_revision": created["revision"]}
+    updated = data(client.put(path, headers=owner, json=changed))
+    assert [file["id"] for file in updated["assignment_attachments"]] == file_ids
+    appendix = [("files", ("补充材料.txt", b"appendix", "text/plain"))]
+    assert client.put(path, headers=owner, data={"payload": json.dumps(changed)}, files=appendix).status_code == 409
+    changed["expected_revision"] = updated["revision"]
+    updated = data(client.put(path, headers=owner, data={"payload": json.dumps(changed)}, files=appendix))
+    assert [file["id"] for file in updated["assignment_attachments"][:-1]] == file_ids
+    verify_download(client, owner, updated["assignment_attachments"][-1], appendix[0][1])
+
+    if scope == "operations":
+        private = data(submit(client, create, owner, {**plan, "visibility": "selected", "viewer_ids": [user_id(client, owner)]}))
+        assert client.get(private["assignment_attachments"][0]["url"], headers=teammate).status_code == 404
+    else:
+        assert updated["history"] == []
     removal = client.request("DELETE", remove_member, headers=owner, json=deletion_body())
     assert removal.status_code == 200, removal.text
     assert client.get(files[0]["url"], headers=teammate).status_code == 404
@@ -151,3 +189,24 @@ def test_upload_failure_rolls_back_the_feedback_and_cleans_new_files(client, db,
     assert db.scalar(select(func.count(SysFile.id)).where(SysFile.category == feedback_attachments.CATEGORY)) == file_count
     assert db.scalar(select(func.count(FeedbackAttachment.file_id))) == link_count
     assert set(files_dir.glob("*")) == before
+
+
+def test_task_upload_failure_rolls_back_the_task_and_cleans_new_files(client, db, operations_project, monkeypatch):
+    owner, project_id = operations_project
+    path = f"{API}/operations/{project_id}/tasks"
+    files_dir = Path(settings.storage_dir) / feedback_attachments.CATEGORY
+    before = set(files_dir.glob("*"))
+    link_count = db.scalar(select(func.count(FeedbackAttachment.file_id)))
+    original = feedback_attachments.save_bytes
+
+    def fail_on_second(db, **kwargs):
+        if kwargs["filename"] == FILES[1][1][0]:
+            raise bad_request("模拟任务附件保存失败")
+        return original(db, **kwargs)
+
+    monkeypatch.setattr(feedback_attachments, "save_bytes", fail_on_second)
+    body = {"title": "附件保存失败的安排", "owner_id": user_id(client, owner), "due_date": (today() + timedelta(days=1)).isoformat()}
+    assert submit(client, path, owner, body).status_code == 400
+    assert not data(client.get(API + "/operations/tasks", headers=owner, params={"project_id": project_id}))["items"]
+    assert set(files_dir.glob("*")) == before
+    assert db.scalar(select(func.count(FeedbackAttachment.file_id))) == link_count

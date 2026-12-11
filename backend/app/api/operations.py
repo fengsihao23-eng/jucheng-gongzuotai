@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Requ
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.feedback_payload import FeedbackPayload, feedback_payload
+from app.api.feedback_payload import FeedbackPayload, attachment_request_schema, feedback_payload
 from app.core.db import get_db
 from app.core.deps import Principal, require_menu, require_recent_login
 from app.core.deletion import DeletionIn, verify_deletion
@@ -229,11 +229,13 @@ def operation_task(task_id: int, archived: bool = False, p: Principal = Menu, db
     return ok(ops.task_detail(db, p, task_id, archived=archived))
 
 
-@router.put("/tasks/{task_id}")
-def edit_operation_task(task_id: int, body: TaskPatch, background: BackgroundTasks, p: Principal = Menu, db: Session = Depends(get_db)):
+@router.put("/tasks/{task_id}", openapi_extra=attachment_request_schema(TaskPatch))
+def edit_operation_task(task_id: int, background: BackgroundTasks, p: Principal = Menu, db: Session = Depends(get_db),
+                        submission: FeedbackPayload[TaskPatch] = Depends(feedback_payload(TaskPatch, payload_label="任务内容"))):
     notices = []
-    ops.edit_task(db, p, task_id, body, notice_ids=notices)
-    db.commit()
+    task = ops.edit_task(db, p, task_id, submission.body, notice_ids=notices)
+    submission.uploads.save(db, p, task)
+    submission.uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)
     return ok(ops.task_detail(db, p, task_id))
@@ -431,11 +433,13 @@ def remove_operation_member(project_id: int, user_id: int, body: DeletionIn, tra
     return ok()
 
 
-@router.post("/{project_id}/tasks")
-def create_operation_task(project_id: int, body: TaskIn, background: BackgroundTasks, p: Principal = Menu, db: Session = Depends(get_db)):
+@router.post("/{project_id}/tasks", openapi_extra=attachment_request_schema(TaskIn))
+def create_operation_task(project_id: int, background: BackgroundTasks, p: Principal = Menu, db: Session = Depends(get_db),
+                          submission: FeedbackPayload[TaskIn] = Depends(feedback_payload(TaskIn, payload_label="任务内容"))):
     notices = []
-    task = ops.create_task(db, p, project_id, body, notice_ids=notices)
-    db.commit()
+    task = ops.create_task(db, p, project_id, submission.body, notice_ids=notices)
+    submission.uploads.save(db, p, task)
+    submission.uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)
     return ok(ops.task_detail(db, p, task.id))

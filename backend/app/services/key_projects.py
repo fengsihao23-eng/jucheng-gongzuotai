@@ -446,6 +446,7 @@ def task_data(db, p, row, item, *, history=False, manageable=None):
         from app.services.feedback_attachments import by_record
 
         attachments = by_record(db, BizProjectFeedback, (f.id for _, f in updates))
+        result["assignment_attachments"] = by_record(db, BizProjectMilestone, [item.id])[item.id]
         result["history"] = [{"id": u.id, "feedback": ps.feedback_dict(f, attachments[f.id]), "values": u.values} for u, f in updates]
         result["notification_deliveries"] = notify_service.delivery_status(db,
             SysNotify.ref_type.in_((REF, GENERAL_REF)) & (func.split_part(SysNotify.ref_id, ":", 1) == str(item.id)),
@@ -453,9 +454,11 @@ def task_data(db, p, row, item, *, history=False, manageable=None):
     return result
 
 
-def save_task(db, p, code, body, task_id=None, *, notice_ids=None, is_key=True):
+def save_task(db, p, code, body, task_id=None, *, notice_ids=None, is_key=True, uploads=None):
     row = project(db, p, code, lock=True, is_key=is_key)
     item = _save_task(db, p, row, body, task_id, notice_ids=notice_ids)
+    if uploads is not None:
+        uploads.save(db, p, item)
     return task_data(db, p, row, item, history=True)
 
 

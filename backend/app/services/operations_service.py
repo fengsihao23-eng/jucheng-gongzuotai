@@ -731,6 +731,7 @@ def task_detail(db, p, task_id, *, archived=False):
     participants = followups.participants(db, p, project, task) if not archived else []
     defaults = followups.default_note_recipient_ids(project, task, p.id)
     return {**task_dict(db, p, project, task, updates, delay=delay_records[0] if delay_records else None),
+            "assignment_attachments": feedback_attachments.by_record(db, OpsTask, [task.id])[task.id],
             "reviews": reviews, "delay_history": [deadlines.reason_dict(row) for row in delay_records],
             "plan_context": progress_dict(plan) if plan else None, "today": today(),
             "discussions": followups.discussions(db, p, task),

@@ -1,4 +1,4 @@
-"""Feedback files are saved with the feedback transaction and inherit its read access."""
+"""Record attachments are saved with the record transaction and inherit its read access."""
 from collections import defaultdict
 from pathlib import Path
 from shutil import rmtree
@@ -10,15 +10,15 @@ from app.core.config import settings
 from app.core.db import get_or_404
 from app.core.response import BizError, bad_request, not_found
 from app.core.storage import file_brief, save_bytes
-from app.models import (BizCollectionEntry, BizProjectFeedback, FeedbackAttachment,
-                        OpsProjectProgress, OpsSchool, OpsSchoolVisit, OpsTaskUpdate, RecordFollowup, SysFile,
+from app.models import (BizCollectionEntry, BizProjectFeedback, BizProjectMilestone, FeedbackAttachment,
+                        OpsProjectProgress, OpsSchool, OpsSchoolVisit, OpsTask, OpsTaskUpdate, RecordFollowup, SysFile,
                         WorkbookCollectionProgress, WorkbookProjectFeedback)
 
 CATEGORY = "feedback_attachment"
 MAX_FILES = 10
 MAX_BYTES = 50 * 1024 * 1024
 RECORDS = {model.__tablename__: model for model in (
-    RecordFollowup, BizProjectFeedback, OpsTaskUpdate, OpsSchoolVisit, OpsProjectProgress,
+    RecordFollowup, BizProjectFeedback, BizProjectMilestone, OpsTask, OpsTaskUpdate, OpsSchoolVisit, OpsProjectProgress,
     BizCollectionEntry, WorkbookCollectionProgress, WorkbookProjectFeedback,
 )}
 
@@ -96,8 +96,10 @@ def _require_record(db, p, record):
 
     if isinstance(record, RecordFollowup):
         record_followups.resolve_entry(db, p, record)
-    elif isinstance(record, BizProjectFeedback):
+    elif isinstance(record, (BizProjectFeedback, BizProjectMilestone)):
         key_projects.project(db, p, record.project_id, is_key=None)
+    elif isinstance(record, OpsTask):
+        operations_service.read_task(db, p, record.id)
     elif isinstance(record, OpsTaskUpdate):
         operations_service.read_task(db, p, record.task_id)
     elif isinstance(record, OpsSchoolVisit):

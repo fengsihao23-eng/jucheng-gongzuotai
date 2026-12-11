@@ -1,5 +1,5 @@
 <template>
-  <ul v-if="files?.length" class="feedback-attachment-list" aria-label="反馈附件">
+  <ul v-if="files?.length" class="feedback-attachment-list" :aria-label="label">
     <li v-for="file in files" :key="file.id">
       <el-button link type="primary" :icon="Download" :aria-label="`下载 ${file.filename}`" :loading="downloading === file.id" @click="download(file)">
         <span class="attachment-name">{{ file.filename }}</span>
@@ -13,7 +13,7 @@ import { ref } from 'vue'
 import { Download } from '@element-plus/icons-vue'
 import api, { openFile } from '@/api/client'
 
-defineProps({ files: Array })
+defineProps({ files: Array, label: { type: String, default: '反馈附件' } })
 const downloading = ref(null)
 
 async function download(file) {

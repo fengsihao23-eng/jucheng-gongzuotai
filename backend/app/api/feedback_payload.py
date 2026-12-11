@@ -1,4 +1,4 @@
-"""Accept existing JSON feedback requests or the same payload with multipart attachments."""
+"""Accept existing JSON submissions or the same payload with multipart attachments."""
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -25,7 +25,30 @@ def _validate(model, raw):
         raise RequestValidationError([{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]) from None
 
 
-def feedback_payload(model, *, group_count=None):
+def attachment_request_schema(model):
+    schema = model.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    def inline(value):
+        # Embed the model in OpenAPI without leaving references into its local $defs.
+        if isinstance(value, dict):
+            if "$ref" in value:
+                return inline(definitions[value["$ref"].rsplit("/", 1)[-1]])
+            return {key: inline(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [inline(item) for item in value]
+        return value
+
+    return {"requestBody": {"required": True, "content": {
+        "application/json": {"schema": inline(schema)},
+        "multipart/form-data": {"schema": {"type": "object", "required": ["payload"], "properties": {
+            "payload": {"type": "string", "description": "与 JSON 请求相同的内容，编码为 JSON 字符串。"},
+            "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string", "format": "binary"}},
+        }}},
+    }}}
+
+
+def feedback_payload(model, *, group_count=None, payload_label="反馈内容"):
     async def parse(request: Request):
         media_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
         if media_type != "multipart/form-data":
@@ -40,7 +63,7 @@ def feedback_payload(model, *, group_count=None):
         try:
             raw = form.get("payload")
             if not isinstance(raw, str):
-                raise bad_request("缺少反馈内容")
+                raise bad_request(f"缺少{payload_label}")
             body = _validate(model, raw)
             groups = defaultdict(list)
             for field, file in form.multi_items():
