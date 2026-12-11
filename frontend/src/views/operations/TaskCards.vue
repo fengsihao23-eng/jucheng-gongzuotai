@@ -41,7 +41,7 @@ function cardData(task) {
     status: task.status === 'done' ? completionLabel(task) : statusLabel(task),
     tone: task.status === 'done' ? deadlineTone(task) : task.approval_status === 'approved' ? tone(task.status) : task.approval_status === 'rejected' ? 'down' : 'warn',
     context: [TASK_SOURCES[task.source], props.showProject ? task.project_name : '', task.school_name].filter(Boolean).join(' · '),
-    feedback, progress: task.approval_status === 'approved' ? taskProgress(task) : null,
+    feedback, note: task.latest_note, progress: task.approval_status === 'approved' ? taskProgress(task) : null,
     nodes: task.nodes.map(node => ({ id: node.id, name: node.name, due: node.due_date, completed: node.completed_at, overdue: node.overdue })),
     feedbackDeadline: task.feedback_deadline_pending ? feedbackTime(task.feedback_due_at) : '',
     feedbackOverdue: task.feedback_status === 'overdue',

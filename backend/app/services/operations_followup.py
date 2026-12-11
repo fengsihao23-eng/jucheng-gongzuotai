@@ -63,6 +63,18 @@ def discussions(db, p, task):
             for r in rows]
 
 
+def latest_notes(db, task_ids):
+    if not task_ids:
+        return {}
+    note = OpsTaskDiscussion
+    query = (select(note.task_id, note.content, note.created_at, SysUser.name)
+             .join(SysUser, SysUser.id == note.author_id)
+             .where(note.task_id.in_(task_ids), note.kind == "note")
+             .order_by(note.task_id, note.created_at.desc(), note.id.desc()).distinct(note.task_id))
+    return {task_id: {"content": content, "created_at": at, "author_name": author}
+            for task_id, content, at, author in db.execute(query)}
+
+
 def add_discussion(db, p, task_id, body, *, notice_ids=None):
     task = ops.get_task(db, p, task_id, lock=True)
     project = ops.get_project(db, p, task.project_id, lock=True)

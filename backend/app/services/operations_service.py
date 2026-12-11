@@ -752,6 +752,7 @@ def tasks(db, p, project_id=None, mine=False, *, archived=False):
     task_rows = db.scalars(q).all()
     task_ids = [t.id for t in task_rows]
     pending_replies = followups.pending_by_task(db, p, task_ids)
+    latest_notes = followups.latest_notes(db, task_ids)
     delays = deadlines.latest_by_task(db, task_ids)
     plan_ids = [t.id for t in task_rows if t.source == "project_plan"]
     contexts = {row.task_id: progress_dict(row) for row in db.scalars(
@@ -764,6 +765,7 @@ def tasks(db, p, project_id=None, mine=False, *, archived=False):
     roles = {id: role(db, p, project) for id, project in by_id.items()}
     rows = [{**task_dict(db, p, by_id[t.project_id], t, viewer_role=roles[t.project_id], delay=delays.get(t.id), access=access.get(t.id, {})),
              "latest_feedback": latest.get(t.id, ""), "plan_context": contexts.get(t.id),
+             "latest_note": latest_notes.get(t.id),
              "pending_replies": pending_replies.get(t.id, 0)} for t in task_rows]
     return sorted(rows, key=lambda t: (t["status"] == "done", not t["overdue"], t["status"] != "blocked", t["priority"] != "key", t["due_date"], t["id"]))
 

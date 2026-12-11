@@ -603,10 +603,16 @@ def financials(db, row, period=""):
 
 
 def task_workspace(db, p, row, *, standard=None):
+    from app.services.record_followup_targets import record_key
+    from app.services.record_followups import latest_notes_by_key
+
     if standard is None:
         standard = standard_access(db, p, row)
     manageable = can_manage(db, p, row, standard=standard)
-    tasks = [task_data(db, p, row, m, manageable=manageable) for m in row.milestones]
+    keys = {item.id: record_key(str(item.id)) for item in row.milestones}
+    notes = latest_notes_by_key(db, "key-task", keys.values())
+    tasks = [{**task_data(db, p, row, item, manageable=manageable), "latest_note": notes.get(keys[item.id])}
+             for item in row.milestones]
     return {"project_code": row.project_code, "name": row.name, "owner_id": row.owner_id, "is_key": row.is_key,
             "status": row.status, "start_date": row.start_date, "plan_end_date": row.plan_end_date,
             "today": today(), "paused": is_paused(db, row), "can_manage": manageable,

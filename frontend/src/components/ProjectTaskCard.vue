@@ -15,6 +15,14 @@
       </template>
       <span v-else class="feedback-empty">暂无进度反馈</span>
     </span>
+    <span class="note-preview">
+      <span class="feedback-heading">最新留言</span>
+      <template v-if="card.note">
+        <span class="feedback-extra" :title="card.note.content">{{ card.note.content }}</span>
+        <span class="note-meta">{{ card.note.author_name }} · {{ datetime(card.note.created_at) }}</span>
+      </template>
+      <span v-else class="feedback-empty">暂无留言</span>
+    </span>
     <template v-if="card.progress">
       <span class="progress-label"><span>任务进度</span><b class="jc-num">{{ card.progress.label }}</b></span>
       <span v-if="card.progress.percent !== null" class="progress-track" aria-hidden="true"><i :style="{ width: `${card.progress.percent}%` }" /></span>
@@ -37,6 +45,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { datetime } from '@/utils/format'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const completedNodes = computed(() => props.card.nodes.filter(node => node.completed).length)
@@ -52,9 +61,10 @@ const nextNode = computed(() => props.card.nodes.find(node => !node.completed))
 .card-top, .progress-label, .card-foot { display: flex; align-items: center; gap: 7px; }
 .card-top { flex-wrap: wrap; }.flag, .carryover { font-size: 11px; border: 1px solid var(--jc-line); border-radius: 4px; padding: 1px 5px; }.flag { color: var(--jc-warn); }.flag[data-tone="brand"] { color: var(--jc-brand); }.flag[data-tone="down"] { color: var(--jc-down); }.carryover { align-self: flex-start; color: var(--jc-ink-2); margin-top: 6px; }
 .title { display: block; font-size: 16px; line-height: 1.45; margin: 10px 0 3px; overflow-wrap: anywhere; }
-.context, .node-caption, .feedback-preview { color: var(--jc-ink-2); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
-.context, .feedback-empty { color: var(--jc-ink-3); }
-.feedback-preview { display: grid; gap: 3px; margin-top: 8px; padding: 7px 9px; border-radius: 6px; background: var(--jc-surface-2); }
+.context, .node-caption, .feedback-preview, .note-preview { color: var(--jc-ink-2); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.context, .feedback-empty, .note-meta { color: var(--jc-ink-3); }
+.feedback-preview, .note-preview { display: grid; gap: 3px; margin-top: 8px; padding: 7px 9px; border-radius: 6px; background: var(--jc-surface-2); }
+.note-meta { font-size: 11px; }
 .feedback-heading { font-weight: 600; }
 .latest, .feedback-extra { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: pre-line; }
 .latest { -webkit-line-clamp: 4; }

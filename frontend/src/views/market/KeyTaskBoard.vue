@@ -123,7 +123,7 @@ function cardData(task) {
   const progressLabel = percent !== null ? `${percent}%` : done ? '节点已齐，待确认' : report ? '已反馈' : '待反馈'
   return {
     title: task.title, state, status: label, tone, badges,
-    feedback,
+    feedback, note: task.latest_note,
     progress: { label: progressLabel, percent }, nodes,
     feedbackDeadline: feedbackDeadline(task), feedbackOverdue: task.feedback_status === 'overdue',
     feedbackLabel: report ? '反馈 ' + datetime(report) : '', owner: task.owner_name, due: task.plan_date,

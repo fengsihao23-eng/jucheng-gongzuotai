@@ -66,6 +66,17 @@ def latest_progress_by_key(db, kind, keys):
     return {row.target_key: row for row in db.scalars(select(Entry).where(Entry.id.in_(ids)))}
 
 
+def latest_notes_by_key(db, kind, keys):
+    keys = set(keys)
+    if not keys:
+        return {}
+    query = (select(Entry, SysUser.name).join(SysUser, SysUser.id == Entry.author_id)
+             .where(Entry.target_kind == kind, Entry.target_key.in_(keys), Entry.action == "note")
+             .order_by(Entry.target_key, Entry.created_at.desc(), Entry.id.desc()).distinct(Entry.target_key))
+    return {row.target_key: {"content": row.content, "created_at": row.created_at, "author_name": author}
+            for row, author in db.execute(query)}
+
+
 def _can_request(p, record):
     if record.kind == targets.OUTREACH_SCHOOL:
         return record.writer and record.manager

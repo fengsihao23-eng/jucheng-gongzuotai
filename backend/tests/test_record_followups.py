@@ -1,5 +1,6 @@
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.integration.wecom.base import SendResult
@@ -106,6 +107,37 @@ def test_note_routes_to_owner_or_selected_person_and_retry_rechecks_scope(client
 
 def get_user(db, account):
     return db.scalar(select(SysUser).where(SysUser.wecom_userid == account))
+
+
+@pytest.mark.parametrize("scope", ("key", "general"))
+def test_task_cards_use_latest_visible_note(client, login, db, scope):
+    from app.core.deps import build_principal
+    from app.services import record_removals
+
+    admin, assignee, outsider = (login(account) for account in ("admin", "dingrui", "yangyue"))
+    actor, owner = (get_user(db, account) for account in ("admin", "dingrui"))
+    dates = {"preparation_on": "2026-10-20", "due_on": "2026-10-30"}
+    project = data(client.post(f"/api/v1/market/projects?scope={scope}", headers=admin, json={
+        "name": "最新任务留言 " + scope, "owner_id": actor.id, **dates, "team_member_ids": [owner.id],
+        "tasks": [{"title": title, "owner_id": owner.id, **dates} for title in ("已有任务", "新任务")],
+    }))
+    detail = f"/api/v1/market/projects/{project['project_code']}?scope={scope}"
+    tasks = data(client.get(detail, headers=admin))["tasks"]
+    assert all(t["latest_note"] is None for t in tasks)
+    url = f"{BASE}/key-task/{tasks[0]['id']}"
+    data(send(client, admin, url, "note", "旧留言"))
+    latest = data(send(client, assignee, url, "note", "最新一条留言"))["items"][0]
+    data(send(client, admin, url, "request", "后续办理要求", recipient_id=owner.id))
+
+    existing, fresh = data(client.get(detail, headers=assignee))["tasks"]
+    assert existing["latest_note"] == {"content": latest["content"], "created_at": latest["created_at"],
+                                       "author_name": owner.name}
+    assert existing["latest_feedback"] is None and fresh["latest_note"] is None
+    assert client.get(detail, headers=outsider).status_code == 403
+
+    record_removals.mark(db, build_principal(actor), "record_followup", latest["id"], name="最新一条留言")
+    db.commit()
+    assert data(client.get(detail, headers=admin))["tasks"][0]["latest_note"]["content"] == "旧留言"
 
 
 def test_workbook_lots_share_history_when_rows_move_and_revision_changes(client, login, db):

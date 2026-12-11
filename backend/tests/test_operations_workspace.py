@@ -193,7 +193,9 @@ def test_task_notes_notify_default_or_selected_people_immediately(client, login,
 
     monkeypatch.setattr(notify_service, "get_wecom", Provider)
     project, _, task = setup
+    path = f"{BASE}/{project['id']}"
     endpoint = f"{BASE}/tasks/{task['id']}"
+    assert data(client.get(path, headers=login("xiekai")))["tasks"][0]["latest_note"] is None
     payload = {"kind": "note", "content": "企业微信卡片不包含的讨论正文", "node_id": task["nodes"][0]["id"]}
     result = data(client.post(endpoint + "/discussions", headers=login("xiekai"), json=payload))
     assert {u["id"] for u in result["default_note_recipients"]} == {uid(db, "wujun"), uid(db, "admin")}
@@ -208,7 +210,8 @@ def test_task_notes_notify_default_or_selected_people_immediately(client, login,
         json={**payload, "recipient_id": uid(db, "chenjing")}).status_code == 403
     data(client.put(f"{BASE}/{project['id']}/controls", headers=login("wujun"),
                     json={"wecom_reminders": False, "expected_revision": 0}))
-    result = data(client.post(endpoint + "/discussions", headers=login("xiekai"), json=payload))
+    latest_content = "校方已确认明早碰面"
+    result = data(client.post(endpoint + "/discussions", headers=login("xiekai"), json={**payload, "content": latest_content}))
     assert result["discussion_wecom"] is False and len(deliveries) == 2
     recent_id = result["discussions"][-1]["id"]
     assert set(db.scalars(select(SysNotify.channel).where(
@@ -218,6 +221,13 @@ def test_task_notes_notify_default_or_selected_people_immediately(client, login,
     assert not project_note["discussion_wecom"] and len(deliveries) == 2
     assert set(db.scalars(select(SysNotify.channel).where(
         SysNotify.ref_type == "record_followup", SysNotify.ref_id == str(project_note["items"][0]["id"])))) == {"inapp"}
+    data(client.post(endpoint + "/discussions", headers=login("wujun"), json={
+        "kind": "request", "recipient_id": uid(db, "xiekai"), "content": "更新验收安排"}))
+    [card] = data(client.get(path, headers=login("xiekai")))["tasks"]
+    writer = db.get(SysUser, uid(db, "xiekai"))
+    assert card["latest_note"] == {"content": latest_content, "author_name": writer.name,
+                                   "created_at": result["discussions"][-1]["created_at"]}
+    assert not card["latest_feedback"]
 
 
 def test_linked_funds_keep_original_permission_and_approval_payment_distinction(client,login,db,setup):
