@@ -59,19 +59,20 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
     actor = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
     campus = OpsProject(name="智慧校园", owner_id=actor.id)
     sports = OpsProject(name="体育综合", owner_id=actor.id)
-    english = OpsProject(name="英语听说", owner_id=actor.id)
+    english = OpsProject(name="西柚订单对账验收", owner_id=actor.id)
     db.add_all((campus, sports, english))
     db.commit()
+    monkeypatch.setattr(income.xiyou, "PROJECT", english.name)
     monkeypatch.setattr(settings, "wecom_sync_reader_userid", actor.wecom_userid)
     monkeypatch.setattr(type(settings), "source_mode", lambda self, name: "live")
     monkeypatch.setattr(settings, "scheduler_sync_only", True)
     fixtures = {
         "bank": tab("bank", [[1, "2026-10-16", "中行", "客户", 500, "智慧校园"],
                              [2, "2026-10-17", "中行", "客户", 99.5, "体育跳绳"],
-                             [3, "2026-10-17", "中行", "客户", 75, "英语听说"]]),
+                             [3, "2026-10-17", "中行", "客户", 75, english.name]]),
         "qr": tab("qr", [[1, "2026-10-17", 100, .5, 99.5, "体育跳绳"],
                          [2, "2026-10-18", 20, 0, 20, "智慧校园"],
-                         [3, "2026-10-17", 75, 0, 75, "英语听说"]]),
+                         [3, "2026-10-17", 75, 0, 75, english.name]]),
     }
     versions = {"bank": 100, "qr": 200}
     calls = []
