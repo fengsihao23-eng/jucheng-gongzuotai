@@ -585,7 +585,11 @@ def _restricted_business_source(db, p):
 
 
 def has_source(db, p):
-    return any(can_view(p, config) for config in db.scalars(select(ContractWorkbook.config).where(contract_sources())))
+    fixed = _restricted_business_source(db, p)
+    query = select(ContractWorkbook.config).where(contract_sources())
+    if fixed:
+        query = query.where(ContractWorkbook.source_key != fixed)
+    return any(can_view(p, config) for config in db.scalars(query))
 
 
 def describe(wb, p):
@@ -672,8 +676,9 @@ def linked_sources(db, p, kind, target_id):
         .where(ContractWorkbookLink.kind == kind, ContractWorkbookLink.target_id == target_id)
         .options(load_only(ContractWorkbook.id, ContractWorkbook.source_key, ContractWorkbook.config))).all()
     result = []
+    fixed = _restricted_business_source(db, p)
     for link, wb in configs:
-        if not can_view(p, wb.config):
+        if wb.source_key == fixed or not can_view(p, wb.config):
             continue
         sheet = next((s for s in wb.sheets if s["id"] == link.sheet_id), None)
         row = next((r for r in sheet["rows"] if r["row"] == link.row_number
