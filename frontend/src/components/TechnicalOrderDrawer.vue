@@ -13,6 +13,7 @@
 
       <dl class="ticket-facts">
         <div><dt>负责人</dt><dd>{{ order.owner_name }}</dd></div>
+        <div v-if="showSubmitter"><dt>提单人</dt><dd>{{ order.submitter_name || '待核对' }}</dd></div>
         <div><dt>项目类别</dt><dd>{{ order.project_category }}</dd></div>
         <div><dt>售后内容</dt><dd>{{ order.service_content }}</dd></div>
         <div v-if="order.urgency"><dt>紧急程度</dt><dd>{{ order.urgency }}</dd></div>
@@ -49,7 +50,7 @@
 import { computed } from 'vue'
 import { fullOrderTime, orderStatuses } from '@/utils/technicalOrders'
 
-const props = defineProps({ order: Object, removal: Object })
+const props = defineProps({ order: Object, removal: Object, showSubmitter: Boolean })
 const emit = defineEmits(['close'])
 const timingLabels = { on_time: '按时', late: '超时', overdue: '已超时', pending: '计时中', not_started: '等待接单', unknown: '待核对' }
 const timeline = computed(() => {

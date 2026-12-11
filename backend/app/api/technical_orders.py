@@ -59,6 +59,7 @@ def monthly_orders(
     scope: Literal["after_sales", "department", "all"] = "after_sales",
     basis: Literal["submitted", "completed", "either"] = "submitted",
     owner: str | None = Query(default=None, max_length=64),
+    submitter: str | None = Query(default=None, max_length=64),
     stage: Literal["waiting", "in_progress", "completed", "unverified"] | None = None,
     keyword: str | None = Query(default=None, max_length=100),
     order_type: str | None = Query(default=None, max_length=128),
@@ -73,6 +74,6 @@ def monthly_orders(
     db: Session = Depends(get_db),
 ):
     return ok(report(db, p, month, owner, stage, keyword, page, page_size,
-                     scope=scope, basis=basis, sp_no=sp_no, category=order_type,
+                     scope=scope, basis=basis, sp_no=sp_no, category=order_type, submitter=submitter,
                      project_category=project_category, service_content=service_content,
                      detail_subset=detail_subset, day=day))

@@ -65,6 +65,63 @@ def _deliver(client, source):
     assert result.text == "success"
 
 
+def test_after_sales_submitter_filters_the_original_monthly_statistics(client, login, db, monkeypatch):
+    department = SysDepartment(dept_code="TQAAPPLY", name="提单筛选验收部门")
+    monkeypatch.setattr(technical_orders, "TECHNICAL_DEPARTMENT", department.name)
+    db.add(department)
+    db.flush()
+    password = hash_password(settings.demo_password)
+    engineer = SysUser(wecom_userid="tech_submitter_owner", name="提单筛选验收工程师",
+                       department_id=department.id, position="售后工程师", password_hash=password)
+    viewer = SysUser(wecom_userid="tech_submitter_viewer", name="仅本人验收工程师",
+                     department_id=department.id, position="售后工程师", password_hash=password)
+    db.add_all([engineer, viewer])
+    db.flush()
+    db.add(SysUserPermission(user_id=viewer.id, menus=["technical_orders"], buttons=[], data_scope="self"))
+    db.commit()
+    samples = [
+        (_approval("requestor-a", engineer.wecom_userid, _time(3, 9, month=2), _time(3, 10, month=2),
+                   _time(3, 16, month=2)), "zhangzhenhua"),
+        (_approval("requestor-b", engineer.wecom_userid, _time(4, 14, month=2)), "chenjing"),
+        (_approval("requestor-a-carry", engineer.wecom_userid, _time(31, 17, month=1), _time(1, 9, month=2),
+                   _time(1, 14, month=2)), "zhangzhenhua"),
+        (_approval("requestor-outside", "admin", _time(5, 9, month=2)), "admin"),
+    ]
+    for approval, applicant in samples:
+        _deliver(client, {**approval, "applicant_userid": applicant})
+
+    endpoint = "/api/v1/technical-orders"
+    params = {"scope": "after_sales", "month": "2026-02"}
+    headers = login("admin")
+    everything = data(client.get(endpoint, headers=headers, params=params))
+    assert everything["totals"]["order_count"] == 2 and everything["totals"]["completed_count"] == 2
+    assert {person["id"] for person in everything["submitters"]} == {"zhangzhenhua", "chenjing"}
+
+    chosen = {**params, "submitter": "zhangzhenhua"}
+    filtered = data(client.get(endpoint, headers=headers, params=chosen))
+    assert filtered["submitters"] == everything["submitters"]
+    assert filtered["last_synced_at"] == everything["last_synced_at"]
+    assert filtered["total"] == filtered["totals"]["order_count"] == 1
+    assert filtered["totals"]["completed_count"] == 2 and filtered["totals"]["carryover_completed_count"] == 1
+    assert filtered["totals"]["response_rate"] == filtered["totals"]["completion_rate"] == 1
+    assert filtered["status_counts"] == {"completed": 1}
+    assert sum(day["submitted"] for day in filtered["daily_activity"]) == 1
+    assert sum(day["completed"] for day in filtered["daily_activity"]) == 2
+    assert filtered["after_sales"]["order_count"] == 1 and filtered["after_sales"]["completed"] == 2
+    assert sum(cell["order_count"] for cell in filtered["service_matrix"]["cells"]) == 1
+    [order] = filtered["items"]
+    applicant = db.scalar(select(SysUser).where(SysUser.wecom_userid == "zhangzhenhua"))
+    assert order["submitter_id"] == applicant.wecom_userid and order["submitter_name"] == applicant.name
+    assert order["owner_id"] == engineer.wecom_userid
+
+    completed = data(client.get(endpoint, headers=headers, params={**chosen, "basis": "completed"}))
+    assert {row["sp_no"] for row in completed["items"]} == {"TECH-TEST-requestor-a", "TECH-TEST-requestor-a-carry"}
+    excluded = data(client.get(endpoint, headers=headers, params={**chosen, "owner": viewer.wecom_userid}))
+    assert excluded["total"] == 0 and excluded["totals"] == filtered["totals"]
+    mine = data(client.get(endpoint, headers=login(viewer.wecom_userid), params=chosen))
+    assert mine["scope"] == "mine" and mine["submitters"] == [] and mine["total"] == 0
+
+
 def test_work_order_callback_monthly_report_and_permissions(client, login, db, monkeypatch):
     monkeypatch.setattr(technical_orders, "now", lambda: _time(12, 15, month=11))
     dept = SysDepartment(dept_code="TQATECH", name="技术服务部")

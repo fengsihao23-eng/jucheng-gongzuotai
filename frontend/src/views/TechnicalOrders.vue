@@ -21,6 +21,11 @@
           <el-option label="技术服务部工单" value="department" />
           <el-option v-if="canViewAll" label="全部项目工单" value="all" />
         </el-select>
+        <el-select v-if="afterSalesMode" v-model="submitter" clearable filterable value-key="id" class="submitter-control"
+                   :empty-values="[null, undefined]" :value-on-clear="null"
+                   aria-label="提单人" placeholder="全部提单人" @change="changeSubmitter">
+          <el-option v-for="person in submitterOptions" :key="person.id" :label="person.label" :value="person" />
+        </el-select>
         <el-date-picker v-model="month" type="month" format="YYYY 年 MM 月" value-format="YYYY-MM"
                         aria-label="统计月份" :clearable="false" class="month-control" @change="reloadScope" />
         <el-button :icon="Refresh" :loading="loading" class="refresh-orders" aria-label="刷新统计" @click="load()">
@@ -103,7 +108,10 @@
                     :aria-label="'查看工单 ' + row.sp_no + ' ' + row.subject" @click="selected = row">
               <span class="ticket-main">
                 <strong>{{ row.subject }}</strong>
-                <small><span class="jc-num">{{ row.sp_no }}</span><span>{{ row.project || row.project_category }}</span></small>
+                <small>
+                  <span class="jc-num">{{ row.sp_no }}</span><span>{{ row.project || row.project_category }}</span>
+                  <span v-if="afterSalesMode">提单人 {{ row.submitter_name || '待核对' }}</span>
+                </small>
               </span>
               <span class="ticket-owner"><el-icon aria-hidden="true"><User /></el-icon>{{ row.owner_name }}</span>
               <span class="ticket-times">
@@ -129,7 +137,7 @@
       </div>
     </section>
 
-    <TechnicalOrderDrawer :order="selected" :removal="selected && orderRemoval(selected)" @close="selected = null" />
+    <TechnicalOrderDrawer :order="selected" :show-submitter="afterSalesMode" :removal="selected && orderRemoval(selected)" @close="selected = null" />
     <el-dialog v-model="matrixOpen" title="人员工单交叉统计" width="min(1450px, calc(100vw - 24px))"
                align-center append-to-body destroy-on-close @closed="matrixClosed">
       <TechnicalOrderMatrix v-if="report?.service_matrix" :matrix="report.service_matrix" @select="inspectMatrix" />
@@ -167,6 +175,17 @@ const canDeleteOrder = computed(() => auth.profile?.is_admin || auth.hasDeleteGr
 const defaultScope = () => canViewTeam.value && !canViewAll.value ? 'department' : 'after_sales'
 const scope = ref(canViewTeam.value && route.query.view === 'engineers' ? 'engineers' : defaultScope())
 const engineerMode = computed(() => scope.value === 'engineers')
+const afterSalesMode = computed(() => canViewTeam.value && scope.value === 'after_sales')
+const submitter = ref(null)
+const submitters = ref([])
+const submitterId = computed(() => afterSalesMode.value ? submitter.value?.id : undefined)
+const submitterOptions = computed(() => {
+  const people = [...submitters.value]
+  if (submitter.value && !people.some(person => person.id === submitter.value.id)) people.push(submitter.value)
+  const counts = new Map()
+  for (const person of people) counts.set(person.name, (counts.get(person.name) || 0) + 1)
+  return people.map(person => ({ ...person, label: counts.get(person.name) > 1 ? `${person.name} · ${person.id}` : person.name }))
+})
 const savedMonth = route.query.month
 const month = ref(engineerMode.value && typeof savedMonth === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(savedMonth)
   ? savedMonth : currentOrderMonth())
@@ -224,12 +243,14 @@ async function load(background = false) {
     }
     const data = await api.get('/technical-orders', {
       month: month.value, scope: scope.value, basis: basis.value, owner: owner.value ?? undefined,
+      submitter: submitterId.value,
       stage: stage.value || undefined, service_content: serviceContent.value || undefined,
       project_category: projectCategory.value || undefined, detail_subset: detailSubset.value || undefined,
       day: detailDay.value || undefined, keyword: appliedKeyword.value || undefined, page: page.value, page_size: pageSize,
     }, { silent: true })
     if (request !== requestNumber) return
     report.value = data
+    if (afterSalesMode.value) submitters.value = data.submitters || []
     error.value = ''
     const last = Math.max(1, Math.ceil(data.total / pageSize))
     if (page.value > last) {
@@ -252,7 +273,7 @@ async function refreshSelected(items, request) {
   let latest = items.find(row => row.sp_no === number)
   if (!latest) {
     const result = await api.get('/technical-orders', {
-      month: month.value, scope: scope.value, basis: 'either', sp_no: number, page_size: 1,
+      month: month.value, scope: scope.value, submitter: submitterId.value, basis: 'either', sp_no: number, page_size: 1,
     }, { silent: true })
     latest = result.items[0]
   }
@@ -290,12 +311,22 @@ function clearFilters() {
   reloadDetails()
 }
 
+function changeSubmitter() {
+  updateDetailFilters()
+  selected.value = report.value = null
+  reloadDetails()
+}
+
 function reloadScope() {
   if (engineerMode.value || route.query.view === 'engineers') {
     router.replace({ query: {
       ...route.query, view: engineerMode.value ? 'engineers' : undefined, month: engineerMode.value ? month.value : undefined,
       engineer: engineerMode.value ? route.query.engineer : undefined, source: engineerMode.value ? route.query.source : undefined,
     } })
+  }
+  if (!afterSalesMode.value) {
+    submitter.value = null
+    submitters.value = []
   }
   updateDetailFilters()
   engineerReport.value = null
@@ -369,6 +400,7 @@ onBeforeUnmount(() => { requestNumber++ })
 .source-provider i { width: 6px; height: 6px; border-radius: 50%; background: #588573; }
 .orders-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .scope-control { width: 154px; }
+.submitter-control { width: 150px; }
 .month-control { --el-date-editor-month-width: 151px; }
 .orders-detail { min-width: 0; scroll-margin-top: calc(var(--jc-header-h) + 12px); }
 .detail-header, .detail-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
@@ -432,7 +464,7 @@ onBeforeUnmount(() => { requestNumber++ })
 @media (max-width: 560px) {
   .orders-header { align-items: stretch; }
   .orders-toolbar { gap: 6px; }
-  .scope-control, .month-control { flex: 1 1 120px; min-width: 0; }
+  .scope-control, .month-control, .submitter-control { flex: 1 1 120px; min-width: 0; }
   .engineer-workspace .orders-toolbar { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto; }
   .engineer-workspace :is(.scope-control, .month-control) { --el-date-editor-width: 100%; width: 100%; }
   .refresh-orders { padding-inline: 9px; }

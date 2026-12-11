@@ -71,6 +71,7 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
     response_due = response_deadline(submitted)
     completion_due = accepted + COMPLETION_LIMIT if accepted else None
     owner = order_owner(row)
+    submitter = (row.applicant_userid or "").strip() or None
     if completed:
         stage = "completed"
     elif detail.get("has_handling") and detail.get("has_closing") and row.status == 1:
@@ -95,6 +96,8 @@ def _item(row: SyncWecomApproval, names: dict[str, str], as_of: datetime) -> dic
         "remarks": fields.get("备注") or "",
         "owner_id": owner,
         "owner_name": names.get(owner) or detail.get("owner_name") or owner or "未识别负责人",
+        "submitter_id": submitter,
+        "submitter_name": names.get(submitter) or submitter,
         "submitted_at": submitted,
         "accepted_at": accepted,
         "completed_at": completed,
@@ -137,7 +140,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
            keyword: str | None, page: int, page_size: int, *, scope: str = "after_sales",
            basis: str = "submitted", sp_no: str | None = None, category: str | None = None,
            project_category: str | None = None, service_content: str | None = None,
-           detail_subset: str | None = None, day: str | None = None) -> dict:
+           detail_subset: str | None = None, day: str | None = None, submitter: str | None = None) -> dict:
     as_of = now()
     month = month or as_of.strftime("%Y-%m")
     try:
@@ -171,6 +174,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
     carryover = defaultdict(int)
     items = []
     owners = {}
+    submitters = {}
     breakdown = {}
     matrix = {}
     daily_submitted, daily_completed = Counter(), Counter()
@@ -182,9 +186,14 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
                 or (scope == "after_sales" and key not in roster_ids)
                 or (scope == "department" and key not in department_ids)):
             continue
-        owners[key] = item["owner_name"]
+        applicant = item["submitter_id"]
+        if scope == "after_sales" and applicant:
+            submitters[applicant] = item["submitter_name"]
         if item["checked_at"] and (last_synced_at is None or item["checked_at"] > last_synced_at):
             last_synced_at = item["checked_at"]
+        if submitter and applicant != submitter:
+            continue
+        owners[key] = item["owner_name"]
         submitted_here = start <= item["submitted_at"] < end
         completed_here = item["completed_at"] is not None and start <= item["completed_at"] < end
         bucket = breakdown.setdefault((key, item["order_type"]), {
@@ -271,6 +280,7 @@ def report(db: Session, principal: Principal, month: str | None, owner: str | No
         },
         "order_types": sorted({row["order_type"] for row in breakdown.values()}),
         "owners": [{"id": key, "name": name} for key, name in sorted(owners.items(), key=lambda item: item[1])],
+        "submitters": [{"id": key, "name": name} for key, name in sorted(submitters.items(), key=lambda item: (item[1], item[0]))],
         "total": len(filtered),
         "items": filtered[(page - 1) * page_size:page * page_size],
     }
