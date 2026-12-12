@@ -123,6 +123,7 @@ class OpsDailyReceipt(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     project_label: Mapped[str] = mapped_column(String(500))
     memo: Mapped[str] = mapped_column(String(1000))
+    school_name: Mapped[str | None] = mapped_column(String(200))
 
 
 class OpsTask(TimestampMixin, Base):

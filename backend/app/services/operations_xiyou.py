@@ -1,6 +1,6 @@
 """Review and import manually exported Xiyou orders into project daily receipts."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -29,6 +29,7 @@ MAX_ROWS = 50_000
 MAX_COLUMNS = 128
 REQUIRED = ("订单编号", "交易金额", "付款时间", "状态")
 PRODUCT = "商品名称"
+SCHOOL = "学校名称"
 ZERO = Decimal("0.00")
 
 
@@ -89,10 +90,11 @@ class Order:
     paid_on: date | None = None
     amount: Decimal = ZERO
     product: str = ""
+    school_name: str | None = None
 
     @property
     def values(self):
-        return self.paid_on, self.amount, self.product
+        return self.paid_on, self.amount, self.product, self.school_name
 
 
 def order_key(value):
@@ -119,9 +121,11 @@ def parse(raw, filename):
     try:
         with worksheet(raw) as (sheet, rows):
             headers = [fields.header(value) for value in next(rows, ())]
-            if any(headers.count(name) != 1 for name in REQUIRED) or headers.count(PRODUCT) > 1:
+            if any(headers.count(name) != 1 for name in REQUIRED):
                 raise bad_request("订单表须包含唯一的订单编号、交易金额、付款时间和状态列")
-            columns = {name: headers.index(name) for name in (*REQUIRED, PRODUCT) if name in headers}
+            if any(headers.count(name) > 1 for name in (PRODUCT, SCHOOL)):
+                raise bad_request("订单表的商品名称和学校名称列不能重复")
+            columns = {name: headers.index(name) for name in (*REQUIRED, PRODUCT, SCHOOL) if name in headers}
             for line, cells in enumerate(rows, 2):
                 if line > MAX_ROWS + 1:
                     raise bad_request("单次最多导入 5 万行订单，请分批导出")
@@ -141,8 +145,11 @@ def parse(raw, filename):
                         amount = Decimal(fields.parse_money(str(row["交易金额"])))
                         if amount < 0:
                             raise ValueError("已付款订单的交易金额须为非负数")
-                        product = row.get(PRODUCT)
-                        order = Order(line, paid_on, amount, str(product or "").strip()[:1000])
+                        product = str(row.get(PRODUCT) or "").strip()[:1000]
+                        school = str(row.get(SCHOOL) or "").strip()
+                        if len(school) > 200:
+                            raise ValueError("学校名称须在 200 字以内")
+                        order = Order(line, paid_on, amount, product, school or None)
                 except (InvalidOperation, ValueError) as exc:
                     message = str(exc) if isinstance(exc, ValueError) else "交易金额无效"
                     raise bad_request(f"第 {line} 行：{message}") from exc
@@ -171,7 +178,9 @@ def prepare(db, project, raw, filename):
     net = ZERO
     for key, order in orders.items():
         existing = prior.get(key)
-        old = (existing.received_on, existing.amount, existing.memo) if existing else None
+        old = (existing.received_on, existing.amount, existing.memo, existing.school_name) if existing else None
+        if existing and existing.school_name and order.paid_on and order.school_name is None:
+            order = replace(order, school_name=existing.school_name)
         new = order.values if order.paid_on else None
         if old == new:
             continue
@@ -208,7 +217,7 @@ def confirm(db, project, actor_id, raw, filename, expected_preview):
         if row is None:
             row = OpsDailyReceipt(project_id=project.id, source=SOURCE, sheet_id=f"manual:{project.id}", fingerprint=key)
             db.add(row)
-        row.received_on, row.amount, row.memo = order.values
+        row.received_on, row.amount, row.memo, row.school_name = order.values
         row.sheet_name, row.source_row, row.project_label = location, order.line, project.name
 
     uploaded_at = utcnow().isoformat()

@@ -20,7 +20,10 @@
       <div class="daily-metrics">
         <div class="daily-metric primary"><span>本月实收</span><strong>{{ money(data.totals.total) }}</strong><small>{{ data.count }} 笔 · {{ data.days.length }} 天有收款</small></div>
         <div class="daily-metric"><span>银行收款</span><strong>{{ money(data.totals.bank) }}</strong></div>
-        <div class="daily-metric"><span>{{ secondaryLabel }}</span><strong>{{ money(data.totals[secondary]) }}</strong></div>
+        <div class="daily-metric">
+          <span>{{ secondaryLabel }}</span><strong>{{ money(data.totals[secondary]) }}</strong>
+          <el-button v-if="xiyouImport" class="daily-school-action" link type="primary" @click="schoolsOpen = true">按学校查看</el-button>
+        </div>
       </div>
       <section class="daily-chart">
         <Chart :option="chart" height="208px" @click="pickChartDay" />
@@ -52,10 +55,10 @@
         <el-table-column label="实收金额" align="right" min-width="110">
           <template #default="{ row }">{{ money(row.amount) }}</template>
         </el-table-column>
-        <el-table-column label="项目 / 摘要" min-width="172">
+        <el-table-column :label="xiyouImport ? '学校 / 项目 / 摘要' : '项目 / 摘要'" min-width="172">
           <template #default="{ row }">
-            <div v-if="row.project_label">{{ row.project_label }}</div>
-            <div v-if="row.memo && row.memo !== row.project_label" class="jc-muted">{{ row.memo }}</div>
+            <div v-if="receiptLabel(row)">{{ receiptLabel(row) }}</div>
+            <div v-if="row.memo && row.memo !== receiptLabel(row)" class="jc-muted">{{ row.memo }}</div>
           </template>
         </el-table-column>
         <el-table-column label="原表位置" min-width="115">
@@ -65,6 +68,23 @@
       <el-alert v-if="detailError" :title="detailError" type="warning" :closable="false" />
       <el-pagination v-if="details?.count > details?.size" :current-page="details.page" :page-size="details.size"
         :total="details.count" layout="prev, pager, next" @current-change="loadDetails" />
+    </el-dialog>
+
+    <el-dialog v-model="schoolsOpen" title="西柚订单收入按学校汇总" width="min(600px, 96vw)" append-to-body @close="schoolQuery = ''">
+      <p v-if="data?.month" class="jc-muted school-month">{{ monthLabel(data.month) }}</p>
+      <template v-if="data?.xiyou_schools?.length">
+        <el-input v-model="schoolQuery" aria-label="搜索学校" placeholder="搜索学校" clearable />
+        <el-table :data="visibleSchools" aria-label="按学校汇总" empty-text="没有匹配的学校" class="mt-8" stripe max-height="420">
+          <el-table-column label="学校" min-width="136">
+            <template #default="{ row }">{{ schoolLabel(row.school_name) }}</template>
+          </el-table-column>
+          <el-table-column label="订单数" prop="count" width="75" align="right" />
+          <el-table-column label="订单收入" min-width="108" align="right">
+            <template #default="{ row }"><strong>{{ money(row.amount) }}</strong></template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <el-empty v-else :image-size="50" description="所选月份暂无西柚订单" />
     </el-dialog>
 
     <el-dialog v-model="sourcesOpen" title="日收入数据来源" width="min(620px, 96vw)" append-to-body @open="reviewPage = 1">
@@ -103,11 +123,18 @@ const props = defineProps({ projectId: Number, active: Boolean })
 const sourceLabels = { bank: '银行收款', qr: '二维码实收', xiyou: '西柚订单收入' }
 const data = ref(null), month = ref(''), error = ref(''), loading = ref(false)
 const sourcesOpen = ref(false), dayOpen = ref(false), day = ref(''), details = ref(null)
+const schoolsOpen = ref(false), schoolQuery = ref('')
 const detailLoading = ref(false), detailError = ref('')
 const source = computed(() => data.value?.source)
 const xiyouImport = computed(() => source.value?.xiyou_import)
 const secondary = computed(() => data.value?.secondary_source || 'qr')
 const secondaryLabel = computed(() => sourceLabels[secondary.value])
+const schoolLabel = name => name || '未填写学校'
+const receiptLabel = row => row.source === 'xiyou' ? schoolLabel(row.school_name) : row.project_label
+const visibleSchools = computed(() => {
+  const query = schoolQuery.value.trim().toLowerCase()
+  return (data.value?.xiyou_schools || []).filter(row => schoolLabel(row.school_name).toLowerCase().includes(query))
+})
 const emptyText = computed(() => source.value?.synced_at || xiyouImport.value
   ? '该月份暂无项目日收入' : '等待企微收款原表同步')
 const reviewPage = ref(1)
@@ -207,6 +234,8 @@ function clearDay() {
 .daily-metric.primary { border-color: var(--jc-brand-100); background: var(--jc-brand-50); }
 .daily-metric strong { color: var(--jc-ink); font-size: clamp(17px, 2.6vw, 28px); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .daily-metric small { color: var(--jc-ink-3); }
+.daily-school-action { justify-self: start; }
+.school-month { margin: 0 0 10px; }
 .daily-sources { margin: 0; padding-left: 20px; }
 .daily-sources li + li { margin-top: 6px; }
 @media (max-width: 600px) {

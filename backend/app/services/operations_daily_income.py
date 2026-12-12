@@ -230,32 +230,49 @@ def view(db, principal, project, month, day, page, size):
     empty = {"bank": "0.00", secondary: "0.00", "total": "0.00"}
     result = {"months": months, "month": month, "days": [], "totals": empty, "secondary_source": secondary,
               "count": 0, "details": None, "source": source_status(db, principal, project, secondary)}
+    has_school_totals = secondary == xiyou.SOURCE and day is None
+    if has_school_totals:
+        result["xiyou_schools"] = []
     if day and (not month or day.isoformat()[:7] != month):
         raise bad_request("收款日期须在所选月份内")
     if not month:
         return result
     start, end = month_range(month)
-    groupings = db.execute(select(entry.received_on, entry.source, func.sum(entry.amount), func.count(entry.id))
+    groupings = db.execute(select(entry.received_on, entry.source, entry.school_name,
+                                  func.sum(entry.amount), func.count(entry.id))
                            .where(*scope, entry.received_on.between(start, end))
-                           .group_by(entry.received_on, entry.source).order_by(entry.received_on.desc())).all()
+                           .group_by(entry.received_on, entry.source, entry.school_name)
+                           .order_by(entry.received_on.desc()))
     days, totals = {}, defaultdict(lambda: ZERO)
-    for on, kind, amount, count in groupings:
-        item = days.setdefault(on, {"date": on.isoformat(), "count": 0, **empty})
-        item[kind] = money(amount)
+    school_amounts = defaultdict(lambda: ZERO)
+    school_counts = Counter()
+    daily_amounts = dict.fromkeys(kinds, ZERO)
+    for on, kind, school, amount, count in groupings:
+        item = days.setdefault(on, {"date": on.isoformat(), "count": 0, **daily_amounts})
+        item[kind] += amount
         item["count"] += count
         totals[kind] += amount
         result["count"] += count
+        if has_school_totals and kind == xiyou.SOURCE:
+            school_amounts[school] += amount
+            school_counts[school] += count
     for item in days.values():
-        item["total"] = money(Decimal(item["bank"]) + Decimal(item[secondary]))
+        item["total"] = money(sum((item[kind] for kind in kinds), ZERO))
+        for kind in kinds:
+            item[kind] = money(item[kind])
     result["days"] = list(days.values())
     result["totals"] = {kind: money(totals[kind]) for kind in kinds}
     result["totals"]["total"] = money(sum(totals.values(), ZERO))
+    if has_school_totals:
+        schools = sorted(school_amounts, key=lambda name: (name is None, -school_amounts[name], name or ""))
+        result["xiyou_schools"] = [{"school_name": name, "count": school_counts[name],
+                                    "amount": money(school_amounts[name])} for name in schools]
     if day:
         rows = db.scalars(select(entry).where(*scope, entry.received_on == day)
                           .order_by(entry.source, entry.source_row, entry.id).offset((page - 1) * size).limit(size))
         result["details"] = {"date": day.isoformat(), "page": page, "size": size,
                              "count": days.get(day, {}).get("count", 0), "items": [
                                  {"id": row.id, "source": row.source, "amount": money(row.amount),
-                                  "project_label": row.project_label, "memo": row.memo,
+                                  "project_label": row.project_label, "memo": row.memo, "school_name": row.school_name,
                                   "sheet": row.sheet_name, "row": row.source_row} for row in rows]}
     return result

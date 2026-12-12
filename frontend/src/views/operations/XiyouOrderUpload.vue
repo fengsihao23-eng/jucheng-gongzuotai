@@ -3,7 +3,7 @@
   <el-dialog v-model="open" title="上传西柚订单" width="min(560px, 94vw)" append-to-body destroy-on-close
     :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="reset">
     <div v-loading="loading || saving" class="order-upload">
-      <p class="jc-muted jc-small">选择西柚后台导出的线上订单。按付款日期汇总「已付款」订单，重复订单按编号更新。</p>
+      <p class="jc-muted jc-small">选择西柚后台导出的线上订单。按付款日期和学校汇总「已付款」订单，重复订单按编号更新。</p>
       <UploadBox accept=".xls,.xlsx" tip="支持 XLS / XLSX，5 MB 以内" @change="preview" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <el-button v-if="error && file" class="retry-preview" @click="preview(file)">重新核对</el-button>
