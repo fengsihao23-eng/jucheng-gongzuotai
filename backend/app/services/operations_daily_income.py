@@ -17,6 +17,7 @@ from app.core.timeutil import month_range, utcnow
 from app.models import FinLedgerOnlineSource, OpsDailyReceipt, OpsProject, SysUser
 from app.services import contract_workbook_source as workbook, dict_service, operations_daily_receipts as receipts
 from app.services import finance_ledger_online, wecom_sync_catalog as catalog, wecom_sync_reader as reader
+from app.services import operations_service as ops
 from app.services import operations_xiyou as xiyou
 
 JOB = "operations_daily_income_sync"
@@ -187,6 +188,50 @@ def money(value):
     return f"{value:.2f}"
 
 
+def receipt_sources(project):
+    return ("bank", xiyou.SOURCE if xiyou.enabled(project) else "qr")
+
+
+def monthly_performance(db, principal, project=None):
+    projects = {project.id: project} if project is not None else {
+        row.id: row for row in db.scalars(ops.visible_projects(principal).order_by(OpsProject.id))
+        if ops.content_scope.can(db, principal, row, "income")
+    }
+    result = {"report": None, "source": {"title": "按项目日收入汇总"}}
+    if not projects:
+        return result
+    entry = OpsDailyReceipt
+    year = extract("year", entry.received_on)
+    month = extract("month", entry.received_on)
+    rows = db.execute(select(entry.project_id, entry.source, year, month, func.sum(entry.amount))
+                      .where(entry.project_id.in_(projects))
+                      .group_by(entry.project_id, entry.source, year, month).order_by(year.desc()))
+    allowed = {ident: receipt_sources(row) for ident, row in projects.items()}
+    amounts = defaultdict(lambda: defaultdict(lambda: ZERO))
+    latest_year = None
+    for ident, kind, yr, mo, value in rows:
+        if latest_year is not None and yr != latest_year:
+            break
+        if kind not in allowed[ident]:
+            continue
+        latest_year = int(yr)
+        amounts[ident][int(mo)] += value
+    if not amounts:
+        return result
+    months = list(range(1, max(max(values) for values in amounts.values()) + 1))
+
+    def brief(name, values):
+        return {"name": name, "amounts": [money(value) for value in values], "total": money(sum(values, ZERO))}
+
+    totals = [sum((values.get(m, ZERO) for values in amounts.values()), ZERO) for m in months]
+    breakdown = [brief(row.name, [amounts[ident].get(m, ZERO) for m in months])
+                 for ident, row in projects.items() if ident in amounts]
+    result["report"] = {"year": latest_year, "months": months,
+                        "summary": breakdown[0] if project is not None else brief("运营项目合计", totals),
+                        "projects": breakdown}
+    return result
+
+
 def source_status(db, principal, project, secondary):
     source = config(db)
     state = source.get("summary") or {}
@@ -220,8 +265,8 @@ def source_status(db, principal, project, secondary):
 
 def view(db, principal, project, month, day, page, size):
     entry = OpsDailyReceipt
-    secondary = xiyou.SOURCE if xiyou.enabled(project) else "qr"
-    kinds = ("bank", secondary)
+    kinds = receipt_sources(project)
+    secondary = kinds[1]
     scope = (entry.project_id == project.id, entry.source.in_(kinds))
     year, number = extract("year", entry.received_on), extract("month", entry.received_on)
     periods = db.execute(select(year, number).where(*scope).distinct().order_by(year.desc(), number.desc())).all()

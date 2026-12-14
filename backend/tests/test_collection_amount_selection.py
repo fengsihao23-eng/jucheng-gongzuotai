@@ -70,11 +70,18 @@ def test_record_identity_survives_moves_and_amount_updates_and_detects_ambiguity
     historical["rows"][2]["row"],historical["rows"][3]["row"]=12,11
     historical["rows"][2]["cells"][6]=900
     historical["rows"][3]["cells"][6]=950
+    for row in historical["rows"][2:]:
+        row["cells"][0] = 6
+    unrelated = older((14, "另一个合同", 125, "2025-01-16", 0, 125))["rows"][-1]
+    unrelated["cells"][0] = 7
+    historical["rows"].append(unrelated)
     wb.sheets,wb.revision=old,"2"
     db.commit()
     rows=source.module_rows(wb,"collections")
     assert next(r for r in rows if r["sheet_id"]=="older" and r["row"]==12)["amount"] is None
     assert next(r for r in rows if r["sheet_id"]=="older" and r["row"]==11)["amount"]=="950.00"
+    assert next(r for r in rows if r["sheet_id"]=="older" and r["row"]==14)["amount"]=="125.00"
+    assert amounts.summary(source.collection_sheets(wb)[0], rows)["amount"]["value"] == "1275.00"
     unknown=deepcopy(old)
     row=deepcopy(unknown[1]["rows"][2]);row["row"]=13;row["cells"][5]="新增未核对主体"
     unknown[1]["rows"].append(row)

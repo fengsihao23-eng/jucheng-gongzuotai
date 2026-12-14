@@ -26,9 +26,12 @@ def apply(wb, rows):
     if rule.get("version") != 1 or rule.get("source_key") != wb.source_key or rule.get("docid") != wb.config.get("docid"):
         raise bad_request("已核对的合同金额口径与当前来源不一致，请联系管理员核对")
     groups = {(g["sheet_id"], g["project_key"]): g for g in rule["groups"]}
-    sequence_groups = {(g["sheet_id"], g["sequence"]): g for g in rule["groups"]}
     candidates = source.collection_sheets(wb)
     counts = Counter((s.id, project_key(r), party_key(r)) for s in candidates for r in s.items)
+    current_groups = {(sheet_id, project) for sheet_id, project, _ in counts}
+    # A reused sequence number is only a review signal when the approved project disappeared.
+    missing_sequences = {(g["sheet_id"], g["sequence"]) for g in rule["groups"]
+                         if (g["sheet_id"], g["project_key"]) not in current_groups}
     result = []
     for original in rows:
         row = dict(original)
@@ -36,7 +39,7 @@ def apply(wb, rows):
             result.append(row)  # Actual receipt event amounts belong to a different measure.
             continue
         group = groups.get((row["sheet_id"], project_key(row)))
-        uncertain = group is None and (row["sheet_id"], row.get("sequence")) in sequence_groups
+        uncertain = group is None and (row["sheet_id"], row.get("sequence")) in missing_sequences
         if group is None and not uncertain:
             result.append(row)
             continue

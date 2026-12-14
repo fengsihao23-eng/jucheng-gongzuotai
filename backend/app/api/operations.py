@@ -37,11 +37,11 @@ Menu = Depends(require_menu("operations"))
 
 @router.get("/{project_id}/income/operations-performance")
 def operations_performance_income(project_id: int, p: Principal = Menu, db: Session = Depends(get_db)):
-    from app.services import operations_performance
+    from app.services import operations_daily_income
 
     project = ops.get_project(db, p, project_id)
     content_scope.require(db, p, project, "income")
-    return ok(operations_performance.project_income(db, p, project), headers={"Cache-Control": "no-store"})
+    return ok(operations_daily_income.monthly_performance(db, p, project), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/income/daily-receipts")

@@ -26,7 +26,7 @@
         <button type="button" class="jc-card quick-card" :aria-pressed="currentReceipts" :class="{ 'is-active': currentReceipts }" @click="showReceipts">
           <span class="quick-title">当月回款<span class="quick-link">查看到账</span></span>
           <b class="quick-number jc-num">{{ moneyText(data.current_receipts.amount) }}<small> 元</small></b>
-          <span class="jc-small jc-muted">{{ data.current_receipts.period }} · {{ data.current_receipts.warning ? '原表待核对' : `${data.current_receipts.count} 笔实际回款` }}</span>
+          <span class="jc-small jc-muted">{{ data.current_receipts.period }} · {{ currentReceiptsHint }}</span>
         </button>
         <Kpi label="全部金额" :value="moneyText(overall.amount.value)" unit="元" :hint="coverage(overall.amount)" />
         <button type="button" class="jc-card quick-card" :aria-pressed="!receipts" :class="{ 'is-active': !receipts }" @click="showUnpaid">
@@ -158,13 +158,13 @@
 
       <section id="collection-list" ref="list" class="collection-results" aria-label="回款情况明细" tabindex="-1">
         <el-alert v-if="data.sheet.warning" :title="data.sheet.warning" type="warning" :closable="false" show-icon class="mb-16" />
-        <Panel :title="listTitle" :sub="receipts ? `${data.period.label} · ${data.sheet.warning ? '合计待核对' : `${data.total} 笔，合计 ${moneyText(data.summary.received.value)} 元`}` : `共 ${data.total} 条 · 金额单位：元`" :loading="loading" :padding="false">
+        <Panel :title="listTitle" :sub="listSubtitle" :loading="loading" :padding="false">
           <template v-if="receipts" #extra><el-button link type="primary" @click="showUnpaid">查看未收合同</el-button></template>
           <el-table
             :key="data.collection_mode"
             :data="data.items"
             row-key="id"
-            empty-text="这个期间没有符合条件的记录"
+            :empty-text="receipts && data.sheet.receipt_status === 'unreported' ? data.sheet.receipt_note : '这个期间没有符合条件的记录'"
             class="collection-table"
             @row-click="onRowClick"
             @row-contextmenu="collectionMenu"
@@ -271,8 +271,21 @@ const clean = input => Object.fromEntries(Object.entries(input).filter(([key, va
 const canManageSource = computed(() => auth.profile?.is_admin === true && data.value?.source?.can_sync === true)
 const receipts = computed(() => data.value?.collection_mode === 'receipts')
 const currentReceipts = computed(() => receipts.value && data.value.period.label.startsWith(data.value.current_receipts.period))
+const currentReceiptsHint = computed(() => {
+  const summary = data.value.current_receipts
+  if (summary.warning) return '原表待核对'
+  if (summary.status === 'unreported') return '原表尚无到账记录'
+  return `${summary.count} 笔实际回款`
+})
 const overall = computed(() => data.value?.overall_summary || data.value?.summary)
 const listTitle = computed(() => currentReceipts.value ? '当月回款清单' : receipts.value ? '实际回款清单' : '未收项目清单')
+const listSubtitle = computed(() => {
+  const report = data.value
+  if (!receipts.value) return `共 ${report.total} 条 · 金额单位：元`
+  const details = report.sheet.warning ? '合计待核对' : report.sheet.receipt_status === 'unreported'
+    ? '等待原表到账记录' : `${report.total} 笔，合计 ${moneyText(report.summary.received.value)} 元`
+  return `${report.period.label} · ${details}`
+})
 const quickCards = computed(() => data.value?.collection_cards || [])
 const periodOpen = ref(false), activePeriod = ref(null), periodData = ref(null), periodLoading = ref(false), periodError = ref('')
 let periodRequest = 0

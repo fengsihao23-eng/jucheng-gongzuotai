@@ -1,6 +1,6 @@
 <template>
   <PerformanceSummaryCard label="运营项目业绩" action="查看各月明细" :value="amount(report?.summary.total)"
-    :hint="report ? `${coverage}累计` : loading ? '正在读取业绩' : '查看同步状态'" :active="expanded"
+    :hint="report ? `${coverage}累计` : loading ? '正在读取业绩' : '暂无项目日收入'" :active="expanded"
     aria-haspopup="dialog" :aria-expanded="expanded" @click="expanded = true" />
 
   <el-dialog v-model="expanded" title="运营项目业绩" width="min(1560px, calc(100vw - 24px))" align-center append-to-body destroy-on-close>
@@ -17,17 +17,10 @@
             <div class="jc-num month-value">{{ amount(report.summary.amounts.at(-1)) }} <small>元</small></div>
           </div>
         </div>
-        <p v-else class="jc-muted">{{ source.enabled ? '等待首次同步微盘累计业绩表。' : '暂未启用微盘业绩同步。' }}</p>
+        <p v-else class="jc-muted">暂无可查看的项目日收入</p>
         <div class="source-details jc-row wrap jc-small jc-muted">
-          <span v-if="source.title">{{ source.title }} · {{ source.sheet }}</span>
-          <span v-if="source.synced_at">最近更新 {{ datetime(source.synced_at) }}</span>
-          <span v-if="source.enabled">每 {{ source.poll_minutes / 60 }} 小时检查</span>
+          <span v-if="source.title">{{ source.title }}</span>
         </div>
-        <el-alert v-if="source.authorization_required || source.stale" class="mt-12" type="warning" show-icon :closable="false"
-          :title="source.last_error || '最近一次同步尚未完成，当前显示已同步的数据。'">
-          <WecomAuthorizationAction v-if="source.authorization_required" :source="source" urgent show-retry
-            :loading="syncing" @retry="syncNow" />
-        </el-alert>
 
         <div v-if="report" class="performance-detail mt-16">
           <div class="detail-tools jc-row wrap">
@@ -40,10 +33,10 @@
           <el-table :data="[report.summary, ...report.projects]" row-key="name" :row-class-name="rowClass"
             aria-label="运营项目各月业绩" scrollbar-always-on>
             <el-table-column prop="name" label="运营项目" :width="month ? 108 : 138" fixed="left" />
-            <el-table-column v-for="value in displayMonths" :key="value" :label="`${value} 月`" :min-width="month ? 94 : 106" align="right">
+            <el-table-column v-for="value in displayMonths" :key="value" :label="`${value} 月`" min-width="125" align="right">
               <template #default="{ row }"><span class="jc-num">{{ amount(row.amounts[value - 1]) }}</span></template>
             </el-table-column>
-            <el-table-column label="累计合计" :min-width="month ? 107 : 124" align="right">
+            <el-table-column label="累计合计" min-width="135" align="right">
               <template #default="{ row }"><span class="jc-num">{{ amount(row.total) }}</span></template>
             </el-table-column>
           </el-table>
@@ -52,7 +45,6 @@
     </div>
     <template #footer>
       <el-button v-if="error" @click="load()">重新读取</el-button>
-      <el-button v-if="source?.can_sync" :loading="syncing" @click="syncNow">检查业绩表更新</el-button>
       <el-button @click="expanded = false">关闭</el-button>
     </template>
   </el-dialog>
@@ -60,14 +52,13 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import PerformanceSummaryCard from '@/components/PerformanceSummaryCard.vue'
-import { announceBusinessChange, AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
-import { datetime, wholeYuanAmount as amount } from '@/utils/format'
+import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
+import { yuanAmount as amount } from '@/utils/format'
 
 const endpoint = '/business-workbook/contracts/operations-performance'
-const data = ref(null), loading = ref(false), error = ref(''), syncing = ref(false)
+const data = ref(null), loading = ref(false), error = ref('')
 const expanded = ref(false), month = ref('')
 const report = computed(() => data.value?.report)
 const source = computed(() => data.value?.source)
@@ -96,19 +87,8 @@ async function load(quiet = false) {
   }
 }
 
-async function syncNow() {
-  if (syncing.value) return
-  syncing.value = true
-  try {
-    const result = await api.post(endpoint + '/sync', {}, { timeout: 240000 })
-    ElMessage.success(result.message)
-    announceBusinessChange()
-  } catch { /* Keep the previous snapshot visible while reporting the sync error. */ }
-  finally { await load(); syncing.value = false }
-}
-
 onMounted(() => load())
-useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value && !syncing.value })
+useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => !loading.value })
 onBeforeUnmount(() => { request++ })
 </script>
 
@@ -120,7 +100,6 @@ onBeforeUnmount(() => { request++ })
 .summary-value small, .month-value small { font-size: 12px; font-weight: 400; }
 .latest-month { border-left: 1px solid var(--jc-line); padding-left: 24px; }
 .source-details { margin-top: 9px; gap: 6px 14px; overflow-wrap: anywhere; }
-.mt-12 { margin-top: 12px; }
 .detail-tools { justify-content: space-between; gap: 8px; margin: 0 0 8px; }
 .month-select { width: 136px; }
 :deep(.ops-performance-total td) { font-weight: 650; background: var(--jc-brand-50, #eef1f8); }

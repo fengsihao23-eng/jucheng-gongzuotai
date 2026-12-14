@@ -291,6 +291,51 @@ def test_actual_monthly_receipts_reconcile_and_forecasts_are_not_cash(db, source
     assert board.payment(db, wb, date(2026, 11, 16))["amount"] is None
 
 
+def test_december_same_day_receipt_and_explicit_next_year_plan(db, source_only, monkeypatch):
+    wb, p = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-14")
+    paid = sales_row(3, "当日签订并结清", "验收客户", 16050, received=16050)
+    partial = sales_row(4, "分期合同", "验收客户", 500, received=200)
+    earlier = sales_row(5, "历史签约当月结清", "验收客户", 700, received=700)
+    paid["cells"][7], paid["cells"][9], paid["cells"][13] = "2026-12-10", 0, "2026-12-10"
+    partial["cells"][7], partial["cells"][9], partial["cells"][13] = "2026-12-10", 300, "2026-12-10"
+    earlier["cells"][7], earlier["cells"][9], earlier["cells"][13] = "2026-11-10", 0, "2026-12-10"
+    raw = sales(paid, partial, earlier)
+    history = older((3, "历史回款计划", 1000, "2025-01-02", 0, 1000))
+    for sheet in (raw, history):
+        sheet["rows"][0]["cells"][11:13] = ["12月回款进度", "27年1月达回款条件，应回款金额"]
+    partial["cells"][11] = "已开票，预计12月可回款"
+    history["rows"][2]["cells"][11:13] = ["预计12月回款，待支付", 123.45]
+    raw["rows"].append({"row": 8, "cells": [None] * 12 + [0]})
+    history["rows"].append({"row": 8, "cells": [None] * 12 + [123.45]})
+    wb.sheets = [raw, history]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["sheet"]["warning"] is None
+    assert page["current_receipts"] == {"period": "2026-12", "amount": "16050.00", "count": 1,
+                                       "warning": None, "status": "ready"}
+    [entry] = page["items"]
+    assert (entry["date"], entry["received"], entry["receipt_cell"]) == ("2026-12-10", "16050.00", "N3")
+    _, next_month = page["collection_cards"]
+    assert (next_month["period"], next_month["amount"], next_month["count"]) == ("2027-01", "123.45", 1)
+
+    with_progress = copy.deepcopy(raw)
+    with_progress["rows"][2]["cells"][11] = "12月10日已回款 16,050 元"
+    with_progress["rows"][-1]["cells"][11] = 16050
+    wb.sheets = [with_progress, history]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["total"] == 1 and page["items"][0]["receipt_cell"] == "L3"
+
+    without_date = copy.deepcopy(raw)
+    without_date["rows"][2]["cells"][13] = None
+    wb.sheets = [without_date, history]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["total"] == 0 and page["current_receipts"]["status"] == "unreported"
+    assert page["current_receipts"]["amount"] is None and page["sheet"]["warning"] is None
+
+
 def test_opportunity_new_date_is_source_date_not_import_time(db, source_only):
     from app.services import workbook_board as board
     wb, p = source_only

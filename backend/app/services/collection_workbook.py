@@ -110,7 +110,8 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
         allowed = {(r['sheet_id'], r['row']) for r in base}
         monthly = metrics.collection_page(wb, current_period, 1, 1, allowed_rows=allowed, end=str(today()), full_access=full_access)
         common['current_receipts'] = {'period': current_period, 'amount': monthly['summary']['received']['value'],
-                                      'count': monthly['total'], 'warning': monthly['sheet']['warning']}
+                                      'count': monthly['total'], 'warning': monthly['sheet']['warning'],
+                                      'status': monthly['sheet']['receipt_status']}
     if unpaid_only and basis != 'monthly':
         # A signing year does not scope an outstanding balance.
         year, sign_month, start, end, period_kind = 'all', '', '', '', ''

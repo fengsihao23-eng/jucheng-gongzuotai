@@ -3,10 +3,15 @@ import dayjs from 'dayjs'
 
 export const num = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v))
 
+export function yuanAmount(value, digits = 2) {
+  if (value === null || value === undefined || value === '') return '—'
+  return num(value).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+}
+
 /** ¥1,234,567.00 */
 export function money(v, digits = 2) {
   if (v === null || v === undefined || v === '') return '—'
-  return '¥' + num(v).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return '¥' + yuanAmount(v, digits)
 }
 
 /** 486.0 万 / 1.23 亿；small 时直接显示元 */

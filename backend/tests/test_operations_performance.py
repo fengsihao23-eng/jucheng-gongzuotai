@@ -1,17 +1,21 @@
 import base64
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 from openpyxl import Workbook
+from sqlalchemy import delete, select
 
-from app.core.data_sync import SYNC_MINUTES, next_sync_at
+from app.core.data_sync import next_sync_at
+from app.core.deps import Principal
 from app.core.response import BizError
 from app.core.timeutil import TZ
 from app.jobs import load_all, registry
-from app.services import operations_performance as service
+from app.models import OpsDailyReceipt, OpsMember, OpsProject, SysUser
+from app.services import operations_daily_income as daily, operations_performance as service
 from tests.conftest import data
 from tests.test_business_workbook import source_only  # noqa: F401
 
@@ -75,10 +79,10 @@ def test_latest_cumulative_report_selects_folder_publishes_and_retains_good_data
 
     monkeypatch.setattr(service.reader, "_request", bound)
     admin = login("admin")
-    assert client.get(URL, headers=login("zhangzhenhua")).status_code == 403
+    assert client.post(URL + "/sync", headers=login("zhangzhenhua")).status_code == 403
     assert data(client.post(URL + "/sync", headers=admin))["changed"]
-    first = data(client.get(URL, headers=admin))
-    assert first["source"]["title"] == file_info(3)["file_name"] and first["source"]["poll_minutes"] == SYNC_MINUTES
+    first = service._state(db, source)
+    assert first["file"]["file_name"] == file_info(3)["file_name"]
     assert first["report"]["months"] == [1, 2, 3] and first["report"]["year"] == 2026
     assert first["report"]["summary"]["total"] == "450.75"
     assert [row["name"] for row in first["report"]["projects"]] == ["智慧校园", "体育综合"]
@@ -90,16 +94,64 @@ def test_latest_cumulative_report_selects_folder_publishes_and_retains_good_data
 
     visible_files[1], content = file_info(4), workbook(4, change=7)
     assert service.sync(db)["rows"] == 2
-    report = data(client.get(URL, headers=admin))["report"]
+    report = service._state(db, source)["report"]
     assert report["months"] == [1, 2, 3, 4] and report["summary"]["total"] == "608.00"
     visible_files[1], content = file_info(5), workbook(5, mismatch=True)
     assert service.sync(db)["status"] == "failed"
-    stale = data(client.get(URL, headers=admin))
-    assert stale["report"] == report and stale["source"]["stale"]
+    stale = service._state(db, source)
+    assert stale["report"] == report and stale["last_error"]
     authorization_expired = True
     assert service.sync(db)["status"] == "failed"
-    expired = data(client.get(URL, headers=admin))
-    assert expired["source"]["authorization_required"] and expired["report"] == report
+    expired = service._state(db, source)
+    assert expired["authorization_url"] and expired["report"] == report
+
+
+def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, login):
+    admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    member = db.scalar(select(SysUser).where(SysUser.wecom_userid == "xiekai"))
+    english = OpsProject(name="英语听说", owner_id=admin.id)
+    other = OpsProject(name="日收入汇总测试项目", owner_id=admin.id)
+    removed = OpsProject(name="已删除收入测试项目", owner_id=admin.id, status="deleted")
+    db.add_all((english, other, removed))
+    db.flush()
+    ids = (english.id, other.id, removed.id)
+    db.add(OpsMember(project_id=english.id, user_id=member.id, role="viewer"))
+    receipts = [
+        (english, "bank", date(2026, 1, 1), "10.10"),
+        (english, "bank", date(2026, 3, 2), "200.55"),
+        (english, "xiyou", date(2026, 3, 7), "26.66"),
+        (english, "qr", date(2026, 4, 5), "999.00"),
+        (other, "qr", date(2026, 3, 2), "40.04"),
+        (other, "bank", date(2025, 12, 2), "1000.00"),
+        (removed, "bank", date(2026, 3, 2), "500.00"),
+    ]
+    for index, (project, kind, day, value) in enumerate(receipts, 1):
+        db.add(OpsDailyReceipt(project_id=project.id, received_on=day, amount=Decimal(value),
+                               source=kind, sheet_id=f"monthly-test-{project.id}", sheet_name="验收原表",
+                               source_row=index, fingerprint=str(index), project_label=project.name, memo=""))
+    db.commit()
+    try:
+        headers = login("admin")
+        assert client.get(URL).status_code == 401
+        project_url = f"/api/v1/operations/{english.id}/income"
+        monthly = data(client.get(project_url + "/operations-performance", headers=headers))["report"]
+        march = data(client.get(project_url + "/daily-receipts?month=2026-03", headers=headers))
+        assert monthly["year"] == 2026 and monthly["months"] == [1, 2, 3]
+        assert monthly["summary"] == {"name": "英语听说", "amounts": ["10.10", "0.00", march["totals"]["total"]], "total": "237.31"}
+        overview = data(client.get(URL, headers=headers))["report"]
+        assert overview["summary"]["amounts"] == ["10.10", "0.00", "267.25"]
+        assert overview["summary"]["total"] == "277.35"
+        assert overview["projects"][0] == monthly["summary"]
+
+        scoped = Principal(member, [], menus={"contracts", "operations"})
+        limited = daily.monthly_performance(db, scoped)["report"]
+        assert limited["projects"] == [monthly["summary"]]
+        assert limited["summary"]["total"] == monthly["summary"]["total"]
+    finally:
+        db.execute(delete(OpsDailyReceipt).where(OpsDailyReceipt.project_id.in_(ids)))
+        db.execute(delete(OpsMember).where(OpsMember.project_id.in_(ids)))
+        db.execute(delete(OpsProject).where(OpsProject.id.in_(ids)))
+        db.commit()
 
 
 def test_latest_report_rejects_future_placeholders_with_values():

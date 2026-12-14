@@ -1,11 +1,10 @@
 from io import BytesIO
-from types import SimpleNamespace
 
 from openpyxl import Workbook
 import pytest
 
 from app.core.response import BizError
-from app.services import operations_performance, operations_warehouse_reports as warehouse
+from app.services import operations_warehouse_reports as warehouse
 from app.services.warehouse_report_layout import parse_report
 
 
@@ -55,17 +54,6 @@ def test_inventory_keeps_units_and_zero_values_and_scopes_shared_group():
         parse_report(inventory(), ".xlsx", "2026-11")
     with pytest.raises(BizError, match="表头"):
         parse_report(inventory(("期初库存数量", "出库数量", "入库数量", "月末库存数量")), ".xlsx", "2026-10")
-
-
-def test_project_income_has_only_the_matched_performance_row(monkeypatch):
-    report = {"year": 2026, "months": [1, 2], "summary": {"total": "24"},
-              "projects": [{"name": "一键报警", "total": "24", "amounts": ["13", "11"]},
-                           {"name": "学科项目", "total": "0", "amounts": ["0", "0"]}]}
-    monkeypatch.setattr(operations_performance, "_fixed_source", lambda db: None)
-    monkeypatch.setattr(operations_performance, "_view", lambda *args: {"source": {}, "report": report})
-    mapped = operations_performance.project_income(None, None, SimpleNamespace(name="学科运营"))
-    assert mapped["report"] == {"year": 2026, "months": [1, 2], "summary": report["projects"][1]}
-    assert operations_performance.project_income(None, None, SimpleNamespace(name="无对应项目"))["report"] is None
 
 
 def test_arrears_read_only_needs_cells_without_relaxing_contracts():

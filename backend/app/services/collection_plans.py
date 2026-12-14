@@ -26,9 +26,8 @@ def safe_plan(wb, period: str, *, db=None, p=None) -> dict:
 def _columns(sheet, year):
     result = {}
     for col in sheet.columns:
-        header = re.fullmatch(r"(?:(20\d{2})年)?(\d{1,2})月(预计可回款金额|达回款条件,应回款金额)", source.layout.norm(sheet.label(col)))
-        if header and 1 <= int(header[2]) <= 12:
-            period = f"{int(header[1] or year)}-{int(header[2]):02d}"
+        period, label = source.layout.month_column(sheet.label(col), year)
+        if label in {"预计可回款金额", "达回款条件,应回款金额"}:
             if period in result:
                 raise bad_request("月度回款计划列重复，请检查原表")
             result[period] = col
@@ -52,8 +51,8 @@ def bucket(wb, period, *, db=None, p=None):
             warnings.append(f"{sheet.name}尚未提供{period}的回款计划")
             continue
         cols.append({"sheet": sheet.name, "label": sheet.label(col)})
-        progress_col = next((c for c in sheet.columns if source.layout.norm(sheet.label(c)) in (
-            f"{int(period[-2:])}月回款进度", f"{period[:4]}年{int(period[-2:])}月回款进度")), None)
+        progress_col = next((c for c in sheet.columns
+                             if source.layout.month_column(sheet.label(c), year) == (period, "回款进度")), None)
         numerics = []
         for row in sheet.source_items:
             n = row["row"]

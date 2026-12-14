@@ -1,10 +1,9 @@
 <template>
   <section v-loading="loading" class="project-performance" aria-label="按月收入业绩">
     <header class="jc-row between wrap">
-      <div><h3>项目月度业绩</h3><p v-if="source?.title" class="income-source">{{ source.title }} · {{ source.sheet }}</p></div>
-      <span v-if="source?.synced_at" class="jc-small jc-muted">更新于 {{ datetime(source.synced_at) }} · 每 2 小时检查</span>
+      <div><h3>项目月度业绩</h3><p v-if="source?.title" class="income-source">{{ source.title }}</p></div>
     </header>
-    <el-alert v-if="error || source?.last_error" :title="error || source.last_error" type="warning" :closable="false" show-icon />
+    <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon />
     <template v-if="report">
       <div class="income-cards">
         <div class="income-tile highlight"><span>{{ report.year }} 年 1–{{ report.months.at(-1) }} 月累计</span><b class="jc-num">{{ amount(report.summary.total) }} <small>元</small></b></div>
@@ -20,14 +19,14 @@
         <Chart :option="chart" height="214px" @click="pickMonth" />
       </section>
     </template>
-    <el-empty v-else-if="!loading" :image-size="66" :description="source?.title ? '业绩原表暂无该项目的月度数据' : '等待企微运营项目业绩同步'" />
+    <el-empty v-else-if="!loading && !error" :image-size="66" description="该项目暂无日收入" />
   </section>
 </template>
 <script setup>
 import { computed, ref, watch } from 'vue'
 import api from '@/api/client'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
-import { datetime, wholeYuanAmount as amount } from '@/utils/format'
+import { yuanAmount as amount } from '@/utils/format'
 
 const props = defineProps({ projectId: Number, active: Boolean })
 const loading = ref(false), error = ref(''), data = ref(null), selectedMonth = ref(null)

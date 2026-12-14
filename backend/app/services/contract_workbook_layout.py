@@ -46,6 +46,16 @@ def norm(value):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text(value))).casefold()
 
 
+def month_column(label, default_year):
+    match = re.fullmatch(r"(?:((?:20)?\d{2})年)?(1[0-2]|0?[1-9])月(.+)", norm(label))
+    if not match:
+        return None, ""
+    year = int(match[1]) if match[1] else default_year
+    if year < 100:
+        year += 2000
+    return f"{year:04d}-{int(match[2]):02d}", match[3]
+
+
 def present(value):
     s = text(value)
     return s if s not in EMPTY else None
