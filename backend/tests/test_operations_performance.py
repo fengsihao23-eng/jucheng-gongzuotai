@@ -14,7 +14,7 @@ from app.core.deps import Principal
 from app.core.response import BizError
 from app.core.timeutil import TZ
 from app.jobs import load_all, registry
-from app.models import OpsDailyReceipt, OpsMember, OpsProject, SysUser
+from app.models import OpsDailyReceipt, OpsMember, OpsProject, SysDict, SysUser
 from app.services import operations_daily_income as daily, operations_performance as service
 from tests.conftest import data
 from tests.test_business_workbook import source_only  # noqa: F401
@@ -124,11 +124,18 @@ def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, l
         (other, "qr", date(2026, 3, 2), "40.04"),
         (other, "bank", date(2025, 12, 2), "1000.00"),
         (removed, "bank", date(2026, 3, 2), "500.00"),
+        (english, "bank", date(2026, 3, 2), "200.55"),
+        (english, "bank", date(2026, 4, 5), "1000.00"),
     ]
     for index, (project, kind, day, value) in enumerate(receipts, 1):
         db.add(OpsDailyReceipt(project_id=project.id, received_on=day, amount=Decimal(value),
                                source=kind, sheet_id=f"monthly-test-{project.id}", sheet_name="验收原表",
                                source_row=index, fingerprint=str(index), project_label=project.name, memo=""))
+    key = str(english.id)
+    daily.dict_service.put(db, daily.EXCLUSIONS, key, [
+        {"source": "bank", "sheet_id": f"monthly-test-{key}", "fingerprint": "8"},
+        {"source": "bank", "sheet_id": f"monthly-test-{key}", "fingerprint": "9"},
+    ])
     db.commit()
     try:
         headers = login("admin")
@@ -136,6 +143,10 @@ def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, l
         project_url = f"/api/v1/operations/{english.id}/income"
         monthly = data(client.get(project_url + "/operations-performance", headers=headers))["report"]
         march = data(client.get(project_url + "/daily-receipts?month=2026-03", headers=headers))
+        detail = data(client.get(project_url + "/daily-receipts?month=2026-03&day=2026-03-02", headers=headers))["details"]
+        assert detail["count"] == 1 and detail["items"][0]["row"] == 2
+        assert "2026-04" not in march["months"]
+        assert march["count"] == 2
         assert monthly["year"] == 2026 and monthly["months"] == [1, 2, 3]
         assert monthly["summary"] == {"name": "英语听说", "amounts": ["10.10", "0.00", march["totals"]["total"]], "total": "237.31"}
         overview = data(client.get(URL, headers=headers))["report"]
@@ -148,6 +159,7 @@ def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, l
         assert limited["projects"] == [monthly["summary"]]
         assert limited["summary"]["total"] == monthly["summary"]["total"]
     finally:
+        db.execute(delete(SysDict).where(SysDict.dict_type == daily.EXCLUSIONS, SysDict.dict_key == key))
         db.execute(delete(OpsDailyReceipt).where(OpsDailyReceipt.project_id.in_(ids)))
         db.execute(delete(OpsMember).where(OpsMember.project_id.in_(ids)))
         db.execute(delete(OpsProject).where(OpsProject.id.in_(ids)))
