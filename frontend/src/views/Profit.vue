@@ -18,6 +18,8 @@
       <Kpi label="项目利润" :value="wanNum(profitNet)" unit="万元" :hint="`已扣除公共费用 ${wan(k.public_expense)}`" />
     </div>
 
+    <OperatingReports ref="operating" />
+
     <Panel class="mt-16" :padding="false" :loading="loading">
       <el-tabs v-model="tableTab" class="profit-tabs">
         <el-tab-pane name="profit" :label="rows.length ? `项目利润表 · ${rows.length} 个项目` : '项目利润表'">
@@ -33,7 +35,9 @@
         show-summary :summary-method="summary" @row-click="openDetail">
         <el-table-column label="项目" min-width="230" fixed>
           <template #default="{ row }">
-            <div class="pn">{{ row.name }}<StatusPill v-if="row.is_key" text="重点" tone="brand" /></div>
+            <div class="pn">{{ row.name }}<StatusPill v-if="row.is_key" text="重点" tone="brand" />
+              <el-button size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
+            </div>
             <div class="jc-small jc-muted jc-mono">{{ row.project_code }} · {{ row.line_name }} · {{ row.status_name }}</div>
             <div v-if="row.group_note" class="jc-small jc-muted">{{ row.group_note }}</div>
           </template>
@@ -183,6 +187,7 @@ import isoWeek from 'dayjs/plugin/isoWeek'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import ProjectReportSources from '@/components/ProjectReportSources.vue'
+import OperatingReports from '@/components/operating/OperatingReports.vue'
 import { useAuth } from '@/store/auth'
 import { BUSINESS_LINES, date, money, percent, wan, wanNum } from '@/utils/format'
 import { baseGrid, wanAxis, wanTooltip } from '@/utils/chart'
@@ -191,6 +196,7 @@ dayjs.extend(isoWeek)
 const INCOME = { contract: '已签合同额', payment: '已到账回款' }
 const SOURCES = { expense: '归集报销', project_cost: '采购成本', report_payable: '报表待支付', lemon_aux: '柠檬云辅助核算' }
 const auth = useAuth()
+const operating = ref(null)
 const loading = ref(false)
 const trendLoading = ref(false)
 const genLoading = ref(false)

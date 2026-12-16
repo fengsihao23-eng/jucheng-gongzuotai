@@ -1,0 +1,92 @@
+"""项目利润 · 项目经营报表。所有接口按当前项目范围重新鉴权。"""
+from datetime import date as Day
+from decimal import Decimal
+from typing import Annotated
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Form, Query, Request, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from app.core.db import get_db
+from app.core.deletion import DeletionIn, NO_STORE, verify_deletion
+from app.core.deps import Principal, client_ip, require_menu
+from app.core.response import ok
+from app.core.timeutil import today
+from app.services import operating_entries as entries, operating_report as service
+from app.services.operating_projects import Directory
+
+router = APIRouter(prefix="/reports/profit/operating", tags=["项目经营报表"])
+PrincipalDep = Annotated[Principal, Depends(require_menu("profit"))]
+DB = Annotated[Session, Depends(get_db)]
+ProjectKey = Annotated[str, Query(min_length=1, max_length=80)]
+Year = Annotated[int, Query(ge=2000, le=2099)]
+
+
+class Entry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    date: Day = Field(ge=Day(2000, 1, 1), le=Day(2099, 12, 31))
+    metric: str = Field(max_length=24)
+    amount: Decimal = Field(max_digits=14, decimal_places=2, allow_inf_nan=False)
+    note: str = Field(default="", max_length=200)
+
+
+@router.get("/projects")
+def projects(p: PrincipalDep, db: DB):
+    directory = Directory(db, p)
+    return ok({"projects": [proj.brief() for proj in directory.projects.values()], "year": today().year,
+               "metrics": service.LABELS, "writable": [k for k in service.LABELS if p.can(service.permission(k))],
+               "deletable": [k for k in service.LABELS if p.can_delete(service.permission(k))]}, headers=NO_STORE)
+
+
+@router.get("")
+def statement(project: ProjectKey, year: Year, p: PrincipalDep, db: DB, details: bool = False):
+    directory = Directory(db, p)
+    return ok(service.report(db, p, directory, directory.require(project), year, details=details), headers=NO_STORE)
+
+
+@router.get("/template")
+def template(project: ProjectKey, year: Year, p: PrincipalDep, db: DB):
+    entries.require_upload(p)
+    selected = Directory(db, p).require(project)
+    name = quote(f"{year}年-{selected.name[:48]}-工资社保与税费.xlsx", safe="")
+    return Response(entries.template(selected, year), headers={**NO_STORE,
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@router.post("/upload")
+def upload(request: Request, project: ProjectKey, year: Year, file: UploadFile, p: PrincipalDep, db: DB,
+           preview: Annotated[str, Form(pattern="^([0-9a-f]{64})?$")] = ""):
+    entries.require_upload(p)
+    selected = Directory(db, p).require(project)
+    return ok(entries.upload(db, p, selected, year, file.file.read(entries.MAX_BYTES + 1),
+                             preview, client_ip(request)), headers=NO_STORE)
+
+
+@router.post("/entries")
+def create(request: Request, project: ProjectKey, body: Entry, p: PrincipalDep, db: DB):
+    return ok(entries.create(db, p, Directory(db, p).require(project), body, client_ip(request)))
+
+
+@router.delete("/entries/{key}")
+def delete(request: Request, project: ProjectKey, year: Year, key: str, body: DeletionIn, p: PrincipalDep, db: DB):
+    directory = Directory(db, p)
+    selected = directory.require(project)
+    verify_deletion(db, body)
+    entries.change(db, p, directory, selected, year, key, client_ip(request))
+    return ok()
+
+
+@router.post("/entries/{key}/assign")
+def assign(request: Request, project: ProjectKey, year: Year, key: str, metric: str, p: PrincipalDep, db: DB):
+    directory = Directory(db, p)
+    entries.assign(db, p, directory, directory.require(project), year, key, metric, client_ip(request))
+    return ok()
+
+
+@router.post("/entries/{key}/restore")
+def restore(request: Request, project: ProjectKey, year: Year, key: str, p: PrincipalDep, db: DB):
+    directory = Directory(db, p)
+    entries.change(db, p, directory, directory.require(project), year, key, client_ip(request), restore=True)
+    return ok()

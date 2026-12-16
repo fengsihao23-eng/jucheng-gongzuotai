@@ -95,11 +95,13 @@ class LiveWeCom:
                                              u.get("mobile"), u.get("email"), u.get("status", 1))
         return depts, list(users.values())
 
-    def get_approval_list(self, start: datetime, end: datetime) -> list[str]:
+    def get_approval_list(self, start: datetime, end: datetime, *, template_id: str | None = None) -> list[str]:
         out, cursor = [], ""
+        query = {"starttime": int(start.timestamp()), "endtime": int(end.timestamp()), "size": 100}
+        if template_id:
+            query["filters"] = [{"key": "template_id", "value": template_id}]
         while True:
-            r = self._call("POST", "/cgi-bin/oa/getapprovalinfo", json={
-                "starttime": int(start.timestamp()), "endtime": int(end.timestamp()), "new_cursor": cursor, "size": 100})
+            r = self._call("POST", "/cgi-bin/oa/getapprovalinfo", json={**query, "new_cursor": cursor})
             out += r.get("sp_no_list", [])
             cursor = r.get("new_next_cursor") or ""
             if not cursor:

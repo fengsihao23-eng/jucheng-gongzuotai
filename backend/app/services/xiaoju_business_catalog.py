@@ -73,6 +73,8 @@ ROUTE_EXCLUSIONS = {
     "operations.preview_xiyou_orders", "operations.confirm_xiyou_orders",
     "operations.confirm_income_feed",
     # Finance import is a dedicated human workflow. Its Pi worker only proposes mappings and rows.
+    "operating.projects", "operating.statement", "operating.template", "operating.upload",
+    "operating.create", "operating.delete", "operating.assign", "operating.restore",
     "finance_ledgers.schema", "finance_ledgers.entries", "finance_ledgers.allocate", "finance_ledgers.preview",
     "finance_ledgers.history", "finance_ledgers.draft", "finance_ledgers.review", "finance_ledgers.confirm",
     "finance_ledgers.delete_entry", "finance_ledgers.revoke_preview", "finance_ledgers.revoke_import",

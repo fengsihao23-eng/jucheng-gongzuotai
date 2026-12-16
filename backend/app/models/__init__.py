@@ -35,3 +35,4 @@ from app.models.ext_wecom_sync import WecomSyncRecord, WecomSyncRun, WecomSyncSo
 from app.models.ext_arrears import ArrearsLedger, ArrearsLedgerSource, ArrearsTask  # noqa: F401
 from app.models.ext_cs_workbench import (CsConsultRecord, CsConsultSource,  # noqa: F401
                                          CsPerformanceMonthly, CsXftConsult)
+from app.models.ext_operating_amount import FinOperatingAmount  # noqa: F401

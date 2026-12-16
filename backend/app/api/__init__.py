@@ -19,7 +19,7 @@ MODULES = [
     # 总办 / 台账
     "portal", "board", "contracts", "submissions", "business_workbook",
     # 财务
-    "expenses", "flows", "journal", "finance_data", "reports", "receivables", "collections", "source_checks", "finance_ledgers",
+    "expenses", "flows", "journal", "finance_data", "operating", "reports", "receivables", "collections", "source_checks", "finance_ledgers",
     # 市场 / 项目
     "projects", "market", "operations", "competitor_projects",
     # 营销管控
