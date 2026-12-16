@@ -180,8 +180,10 @@ def _delete_book_receipt(db, p, reference, ip):
     if reference["revision"] != wb.revision:
         raise conflict("原表已更新，请重新打开列表后再操作")
     business_workbook._load_workbook_deletions(db, wb)
-    receipt = next((row for period in workbook_metrics.collection_periods(wb).values() if period["available"]
-                    for row in period["rows"] if row["id"] == reference["id"] and row["sheet_id"] == reference["sheet"]), None)
+    allowed = business_workbook.collection_row_scope(db, wb, p)
+    receipt = next((row for period in workbook_metrics.collection_periods(wb).values()
+                    for row in period["rows"] if row["id"] == reference["id"] and row["sheet_id"] == reference["sheet"]
+                    and (allowed is None or (row["sheet_id"], row["row"]) in allowed)), None)
     if not receipt:
         raise not_found("原表回款记录")
     if not receipt["deletion_key"]:

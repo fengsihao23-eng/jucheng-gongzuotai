@@ -615,7 +615,7 @@ def signed_contracts(db: Session, start: date, end: date) -> list[dict]:
              "line_name": LINES.get(c.business_line, c.business_line)} for c in cs]
 
 
-def payments_between(db: Session, start: date, end: date) -> list[dict]:
+def payments_between(db: Session, start: date, end: date, *, include_undated=False) -> list[dict]:
     from app.services import business_workbook, workbook_metrics
     wb = business_workbook.configured_source(db)
     if wb is not None:
@@ -627,8 +627,8 @@ def payments_between(db: Session, start: date, end: date) -> list[dict]:
             d = periods.get(per)
             if d and d["available"]:
                 for r in d["rows"]:
-                    dt = date.fromisoformat(r["date_value"]) if r.get("date_value") else cur
-                    if start <= dt <= end:
+                    dt = date.fromisoformat(r["date_value"]) if r.get("date_value") else None
+                    if (dt is not None and start <= dt <= end) or (dt is None and include_undated and start <= cur <= end):
                         out.append({"payment_date": dt, "contract_no": f"{r['sheet_name']} · 第 {r['row']} 行",
                                     "customer_name": r.get("customer") or "—", "project_code": None,
                                     "business_line": r.get("region") or "", "line_name": r.get("region") or "未注明",
@@ -741,7 +741,7 @@ def collect_company_weekly(db: Session, ctx: dict) -> dict:
     pays = payments_between(db, s, e)
     month = f"{e:%Y-%m}"
     ms, _ = month_range(month)
-    month_pay = sum((p["amount"] for p in payments_between(db, ms, e)), ZERO)
+    month_pay = sum((p["amount"] for p in payments_between(db, ms, e, include_undated=True)), ZERO)
     target = payment_target(db, month)
     opps = opportunities_view(db, s, e)
     exp = expense_core(db, s, e)
@@ -939,7 +939,7 @@ def month_core(db: Session, period: str) -> dict:
            "payable_total": sum((t.payable_amount for t in tx), ZERO),
            "paid_total": sum((t.paid_amount or ZERO for t in tx), ZERO)}
     # --- 经营：回款 / 签约 / 商机 / 提交率 / 业务口径财务分析
-    pays = payments_between(db, s, e)
+    pays = payments_between(db, s, e, include_undated=True)
     target = payment_target(db, period)
     by_line = defaultdict(lambda: ZERO)
     for p in pays:

@@ -336,6 +336,66 @@ def test_december_same_day_receipt_and_explicit_next_year_plan(db, source_only, 
     assert page["current_receipts"]["amount"] is None and page["sheet"]["warning"] is None
 
 
+def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_rows(db, source_only, monkeypatch):
+    from app.services import report_service, workbook_metrics
+
+    wb, p = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-16")
+    paid = sales_row(3, "当天结清合同", "验收客户", 16050, received=16050)
+    paid["cells"][7], paid["cells"][9], paid["cells"][13] = "2026-12-10", 0, "2026-12-10"
+    current = sales(paid)
+    past = older((3, "安装费验收", 301900, "2024-03-13", 292300, 9600),
+                 (4, "分项回款验收", 306990, "2025-04-22", 288110, 18880),
+                 (5, "计划还款", 500, "2025-04-22", 0, 500))
+    for sheet in (current, past):
+        sheet["rows"][0]["cells"][11] = "12月回款进度"
+    past["rows"][0]["cells"][13:16] = ["小额零星回款", "备注", "文件"]
+    past["rows"][2]["cells"][11] = "已完成12月回款：111160元安装费\n12-15"
+    past["rows"][2]["cells"][14] = "2025年10月17日已回款181140元；2026年12月15日已回款111160元安装费"
+    past["rows"][3]["cells"][11] = "已完成12月回款：集成1140元＋软件开发6780元\n12-15"
+    past["rows"][3]["cells"][14] = "12月15日已回款7920元（未注明哪一年）"
+    past["rows"][4]["cells"][11] = "已开票，预计12月回款500元\n12-15"
+    past["rows"].append({"row": 8, "cells": [None] * 11 + [119080]})
+    wb.sheets = [current, past]
+    db.commit()
+
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "135130.00"
+    assert page["current_receipts"]["status"] == "ready" and page["sheet"]["warning"] is None
+    assert [(r["receipt_cell"], r["date"], r["received"]) for r in page["items"]] == [
+        ("N3", "2026-12-10", "16050.00"), ("L3", "2026-12-15", "111160.00"), ("L4", None, "7920.00")
+    ]
+    assert page["sheet"]["controls"][0]["source"] == "119080.00"
+    first, last = date(2026, 12, 1), date(2026, 12, 31)
+    monthly = report_service.payments_between(db, first, last, include_undated=True)
+    assert len(monthly) == 3 and sum(row["amount"] for row in monthly) == Decimal("135130.00")
+    assert monthly[-1]["payment_date"] is None
+    assert report_service.payments_between(db, first, date(2026, 12, 7)) == []
+
+    # A real discrepancy retains the other sheet's verified subtotal and hides
+    # the mismatching sheet from the actual receipts list and complete totals.
+    changed = copy.deepcopy(past)
+    changed["rows"][-1]["cells"][11] = 119081
+    wb.sheets = [current, changed]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "16050.00"
+    assert page["current_receipts"]["status"] == "partial" and page["sheet"]["warning"]
+    assert [row["receipt_cell"] for row in page["items"]] == ["N3"]
+    assert workbook_metrics.collection_metrics(wb, "2026-12")["amount"] is None
+    assert svc.page(db, p, "collections", basis="current", unpaid_only=True, sheet_id="older")["total"] == 0
+
+    # A total that matches the readable line cannot clear an incomplete receipt note.
+    incomplete = copy.deepcopy(past)
+    incomplete["rows"][3]["cells"][11] = "已完成12月回款：金额待财务核对"
+    incomplete["rows"][-1]["cells"][11] = 111160
+    wb.sheets = [current, incomplete]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["status"] == "partial" and "L4" in page["sheet"]["warning"]
+    assert [row["receipt_cell"] for row in page["items"]] == ["N3"]
+
+
 def test_opportunity_new_date_is_source_date_not_import_time(db, source_only):
     from app.services import workbook_board as board
     wb, p = source_only

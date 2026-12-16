@@ -36,10 +36,67 @@ def opportunity_metrics(wb, start, end, *, rows=None):
             "drill": {"path": "/opportunities", "query": {"sheet": sid, "start": str(start), "end": str(end)}}}
 
 
-COMPLETED_PAYMENT = r"已完成本月回款|已回款|已收到|已收款|已到账"
+COMPLETED_PAYMENT = r"已完成(?:本月)?回款|已回款|已收到|已收款|已到账"
+MONEY = r"[¥￥]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:万元|万|元)"
+AMOUNT_TOKEN = re.compile(r"(?<![\d,.-])" + MONEY)
 PAYMENT_EVENT = re.compile(
-    r"(?:(20\d{2})年)?(\d{1,2})月(\d{1,2})日(?:" + COMPLETED_PAYMENT + r")([\d,.]+)(万元|元)"
+    r"(?:((?:20)?\d{2})年)?(\d{1,2})月(\d{1,2})日(?:" + COMPLETED_PAYMENT + r"):?(" + MONEY + r")"
 )
+REPORT_MONTH = r"本月|(?:(?:20)?\d{2}年)?\d{1,2}月"
+MONTH_PAYMENT = re.compile(
+    rf"(?:已完成(?P<completed>{REPORT_MONTH})回款|"
+    rf"(?P<stated>{REPORT_MONTH})(?:回款已完成|已完成回款|已回款|已收款|已到账)):?(?P<detail>.+)"
+)
+COMPLETED_MONTH = re.compile(rf"已完成(?:{REPORT_MONTH})回款|(?:{REPORT_MONTH})回款已完成")
+FORECAST = re.compile(r"预计|计划回款|拟回款|尚未|未到账|待付|待到账")
+PROGRESS_DATE = re.compile(r"(?:20\d{2}[-/])?\d{1,2}[-/]\d{1,2}")
+
+
+def _dated_payments(text, period, *, require_year=False):
+    events = []
+    for sentence in re.split(r"[;；。\n]", text or ""):
+        normalized = source.layout.norm(sentence)
+        for match in PAYMENT_EVENT.finditer(normalized):
+            if FORECAST.search(normalized[:match.start()]):
+                continue
+            year, month, day, amount_text = match.groups()
+            if require_year and not year:
+                continue
+            calendar_year = int(year or period[:4])
+            if calendar_year < 100:
+                calendar_year += 2000
+            try:
+                when = date(calendar_year, int(month), int(day))
+            except ValueError:
+                continue
+            payment = source.number(amount_text)
+            if when.strftime("%Y-%m") == period and payment is not None:
+                events.append((when.isoformat(), payment))
+    return events
+
+
+def _month_payment(text, period):
+    # A date on its own line is the progress entry date. Read the declared
+    # payment month and amounts here, and use receipt evidence for the day.
+    lines = [source.layout.norm(line) for line in (text or "").splitlines() if line.strip()]
+    if len(lines) > 1 and PROGRESS_DATE.fullmatch(lines[-1]):
+        lines.pop()
+    match = MONTH_PAYMENT.fullmatch("".join(lines))
+    if not match:
+        return None
+    label = match["completed"] or match["stated"]
+    if label != "本月" and source.layout.month_column(label + "回款进度", int(period[:4]))[0] != period:
+        return None
+    detail = match["detail"]
+    if FORECAST.search(detail):
+        return None
+    total = Decimal(0)
+    for part in detail.split("+"):
+        amounts = AMOUNT_TOKEN.findall(part)
+        if len(amounts) != 1 or (value := source.number(amounts[0])) is None:
+            return None
+        total += value
+    return total
 
 
 def _receipt_rows(wb, sheet, row, col, period, payments):
@@ -59,24 +116,24 @@ def _receipt_rows(wb, sheet, row, col, period, payments):
 
 
 def _progress_receipts(wb, sheet, col, period):
-    rows, unresolved = [], False
+    rows, unresolved = [], []
+    note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile).get("note")
     for row in sheet.source_items:
-        value = sheet.value(row["row"], col)
-        numeric = source.number(value)
-        text = source.layout.norm(sheet.display(row["row"], col))
-        events = []
+        number = row["row"]
+        numeric = source.number(sheet.value(number, col))
+        text = sheet.display(number, col)
         if numeric is not None:
             events = [(None, numeric)]
         else:
-            for year, month, day, amount_text, unit in PAYMENT_EVENT.findall(text):
-                try:
-                    when = date(int(year or period[:4]), int(month), int(day))
-                except ValueError:
-                    continue
-                payment = source.number(amount_text + unit)
-                if when.strftime("%Y-%m") == period and payment is not None:
-                    events.append((when.isoformat(), payment))
-            unresolved |= not events and bool(re.search(COMPLETED_PAYMENT, text))
+            events = _dated_payments(text, period)
+            if not events and (payment := _month_payment(text, period)) is not None:
+                note = sheet.display(number, note_col) if note_col else None
+                days = {when for when, amount_ in _dated_payments(note, period, require_year=True) if amount_ == payment}
+                events = [(next(iter(days)) if len(days) == 1 else None, payment)]
+            if not events:
+                normalized = source.layout.norm(text)
+                if re.search(COMPLETED_PAYMENT, normalized) or COMPLETED_MONTH.search(normalized):
+                    unresolved.append(f"{source.get_column_letter(col)}{number}")
         rows.extend(_receipt_rows(wb, sheet, row, col, period, events))
     return rows, unresolved
 
@@ -109,16 +166,17 @@ def collection_periods(wb):
     year = int(next(iter(years)))
     periods = {}
     for sheet in sheets:
-        seen = set()
+        columns = {}
         for col in sheet.columns:
             period, label = source.layout.month_column(sheet.label(col), year)
-            if label != "回款进度":
-                continue
+            if label == "回款进度":
+                columns.setdefault(period, []).append(col)
+        for period, choices in columns.items():
             bucket = periods.setdefault(period, {"rows": [], "controls": [], "issues": [], "dated": False})
-            if period in seen:
+            if len(choices) != 1:
                 bucket["issues"].append(f"{sheet.name}有重复的月度回款进度列")
                 continue
-            seen.add(period)
+            [col] = choices
             totals = []
             for n, raw in sheet.rows.items():
                 if n <= sheet.header:
@@ -130,11 +188,17 @@ def collection_periods(wb):
                         totals.append((n, total))
             rows, unresolved = _progress_receipts(wb, sheet, col, period)
             calculated = amount(rows)
-            if not totals and not rows and not unresolved:
+            if unresolved:
+                cells = "、".join(unresolved[:5])
+                rest = f"等 {len(unresolved)} 处" if len(unresolved) > 5 else ""
+                bucket["issues"].append(f"{sheet.name}的 {cells}{rest} 有实际回款备注待核对")
+                continue
+            if not totals and not rows:
                 rows = _same_day_settlements(wb, sheet, period)
                 bucket["dated"] |= bool(rows)
             elif len(totals) != 1 or calculated != totals[0][1]:
                 bucket["issues"].append(f"{sheet.name}月度回款明细与原表合计尚未核对一致")
+                continue
             else:
                 n, total = totals[0]
                 bucket["controls"].append({"field": "received", "cell": f"{sheet.name} · {source.get_column_letter(col)}{n}",
@@ -147,34 +211,37 @@ def collection_periods(wb):
     return periods
 
 
-def collection_metrics(wb, period, end=None, *, allowed_rows=None):
+def collection_metrics(wb, period, end=None, *, allowed_rows=None, include_partial=False):
     data = collection_periods(wb).get(period)
-    if not data or not data["available"]:
-        issues = data["issues"] if data else []
+    issues = data["issues"] if data else []
+    rows = [r for r in data["rows"] if (not end or not r["date_value"] or r["date_value"] <= str(end))
+            and (allowed_rows is None or (r["sheet_id"], r["row"]) in allowed_rows)] if data else []
+    partial = bool(include_partial and issues and rows)
+    if not data or not (data["available"] or partial):
         return {"amount": None, "count": None, "rows": [], "available": False,
                 "status": "review" if issues else "unreported",
                 "note": "；".join(issues) if issues else "原表尚未登记该月实际到账明细"}
-    rows = [r for r in data["rows"] if (not end or not r["date_value"] or r["date_value"] <= str(end))
-            and (allowed_rows is None or (r["sheet_id"], r["row"]) in allowed_rows)]
-    return {**data, "rows": rows, "amount": amount(rows), "count": len(rows), "status": "ready",
+    note = "按原表已登记的实际到账统计" if data["dated"] else "按原表已核对的月度回款进度统计"
+    return {**data, "rows": rows, "amount": amount(rows), "count": len(rows), "status": "partial" if partial else "ready",
             "controls": data["controls"] if allowed_rows is None else [],
-            "note": "按原表已登记的实际到账统计" if data["dated"] else "按原表已核对的月度回款进度统计"}
+            "note": "；".join(issues) if partial else note}
 
 
 def collection_page(wb, period, page, size, *, allowed_rows, end='', full_access=False):
     if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period):
         raise bad_request("请选择有效回款月份")
-    result = collection_metrics(wb, period, end, allowed_rows=None if full_access else allowed_rows)
+    result = collection_metrics(wb, period, end, allowed_rows=None if full_access else allowed_rows, include_partial=True)
     rows = [r for r in result['rows'] if (r['sheet_id'], r['row']) in allowed_rows] if full_access else result['rows']
-    value = source.decimal_text(amount(rows)) if result["available"] else None
+    status = "review" if result["status"] == "partial" and not rows else result["status"]
+    value = source.decimal_text(amount(rows)) if status in {"ready", "partial"} else None
     summary = {"count": len(rows), "groups": len(rows), "review_count": 0,
                "amount": {"available": False}, "outstanding": {"available": False},
-               "received": {"value": value, "available": result["available"], "numeric_count": len(rows), "missing_count": 0,
+               "received": {"value": value, "available": value is not None, "numeric_count": len(rows), "missing_count": 0,
                             "label": "明确月度回款"}}
     page = min(page, max(1, (len(rows) + size - 1) // size))
     return {"sheet": {"id": "all", "name": f"{period} 月度回款明细", "profile": "monthly_receipts",
                        "summary": summary, "controls": result.get("controls", []),
-                       "receipt_status": result["status"], "receipt_note": result["note"],
-                       "warning": result["note"] if result["status"] == "review" else None},
+                       "receipt_status": status, "receipt_note": result["note"],
+                       "warning": result["note"] if status in {"review", "partial"} else None},
             "summary": summary, "items": [{k: v for k, v in r.items() if k != "_search"} for r in rows[(page-1)*size:page*size]],
             "total": len(rows), "page": page, "size": size, "years": [], "columns": []}

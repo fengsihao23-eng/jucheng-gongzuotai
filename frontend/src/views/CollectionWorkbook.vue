@@ -164,7 +164,7 @@
             :key="data.collection_mode"
             :data="data.items"
             row-key="id"
-            :empty-text="receipts && data.sheet.receipt_status === 'unreported' ? data.sheet.receipt_note : '这个期间没有符合条件的记录'"
+            :empty-text="receiptEmptyText"
             class="collection-table"
             @row-click="onRowClick"
             @row-contextmenu="collectionMenu"
@@ -177,7 +177,7 @@
               </template>
             </el-table-column>
             <el-table-column :label="receipts ? '到账日期' : '签订日期'" min-width="108">
-              <template #default="{ row }">{{ row.date || '—' }}</template>
+              <template #default="{ row }">{{ row.date || (receipts ? '未注明' : '—') }}</template>
             </el-table-column>
             <el-table-column v-if="!receipts" label="合同金额" min-width="120" align="right">
               <template #default="{ row }"><span class="jc-num">{{ cellAmount(row, 'amount') }}</span></template>
@@ -198,7 +198,10 @@
               </template>
             </el-table-column>
             <el-table-column v-if="receipts" label="来源" min-width="116" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.profile === 'sales' ? '2026年销售合同' : '2026年前合同' }}</template>
+              <template #default="{ row }">
+                <div>{{ row.profile === 'sales' ? '2026年销售合同' : '2026年前合同' }}</div>
+                <small v-if="row.receipt_cell" class="jc-muted">{{ row.receipt_cell }}</small>
+              </template>
             </el-table-column>
             <LatestFollowupColumns v-else :preview="false" />
             <el-table-column label="操作" :width="receipts ? 145 : 100" :fixed="receipts ? false : 'right'">
@@ -273,6 +276,7 @@ const receipts = computed(() => data.value?.collection_mode === 'receipts')
 const currentReceipts = computed(() => receipts.value && data.value.period.label.startsWith(data.value.current_receipts.period))
 const currentReceiptsHint = computed(() => {
   const summary = data.value.current_receipts
+  if (summary.status === 'partial') return `${summary.count} 笔已核对 · 部分待核对`
   if (summary.warning) return '原表待核对'
   if (summary.status === 'unreported') return '原表尚无到账记录'
   return `${summary.count} 笔实际回款`
@@ -282,9 +286,18 @@ const listTitle = computed(() => currentReceipts.value ? '当月回款清单' : 
 const listSubtitle = computed(() => {
   const report = data.value
   if (!receipts.value) return `共 ${report.total} 条 · 金额单位：元`
-  const details = report.sheet.warning ? '合计待核对' : report.sheet.receipt_status === 'unreported'
-    ? '等待原表到账记录' : `${report.total} 笔，合计 ${moneyText(report.summary.received.value)} 元`
+  const status = report.sheet.receipt_status
+  let details = `${report.total} 笔，合计 ${moneyText(report.summary.received.value)} 元`
+  if (status === 'partial') details = '已核对 ' + details
+  if (status === 'review') details = '合计待核对'
+  if (status === 'unreported') details = '等待原表到账记录'
   return `${report.period.label} · ${details}`
+})
+const receiptEmptyText = computed(() => {
+  const sheet = data.value?.sheet
+  if (receipts.value && sheet?.receipt_status === 'unreported') return sheet.receipt_note
+  if (receipts.value && sheet?.receipt_status === 'review') return '暂无已核对的实际回款记录'
+  return '这个期间没有符合条件的记录'
 })
 const quickCards = computed(() => data.value?.collection_cards || [])
 const periodOpen = ref(false), activePeriod = ref(null), periodData = ref(null), periodLoading = ref(false), periodError = ref('')
