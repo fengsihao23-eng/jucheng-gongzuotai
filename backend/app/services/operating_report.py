@@ -59,7 +59,7 @@ def _income(db, p, directory, project, end, add):
         op = project.operation
         for row in db.scalars(select(OpsDailyReceipt).where(
                 OpsDailyReceipt.project_id == op.id, OpsDailyReceipt.received_on <= end,
-                OpsDailyReceipt.source.in_(daily.receipt_sources(op)), daily.included_receipts(db, [op.id]))):
+                OpsDailyReceipt.source.in_(daily.receipt_sources(op)), daily.included_receipts(db, {op.id: op}))):
             add(row.received_on, "received", row.amount, "运营项目日收入",
                 f"daily:{row.source}:{row.sheet_id}:{row.fingerprint}", f"{row.sheet_name} · 第 {row.source_row} 行")
     else:

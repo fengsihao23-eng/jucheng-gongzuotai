@@ -55,6 +55,29 @@ def test_original_formats_keep_net_money_dates_and_project_boundaries():
         (1, date(2026, 10, 17), Decimal("-50.00")), (None, date(2026, 10, 17), Decimal("50.00"))]
 
 
+def test_bank_source_uses_english_c_end_and_unambiguous_sports_scope():
+    projects = [(1, "英语听说"), (2, "体育综合"), (3, "智慧校园"), (4, "一键报警")]
+    labels = [
+        ("", "英语听说 Ｃ 端收费"),
+        ("英语听说C端收费", ""),
+        ("", "英语听说考试设备采购"),
+        ("", "英语听说C端收费+英语听说B端款"),
+        ("", "非英语听说C端收费"),
+        ("", "体育"),
+        ("", "某校体育模拟测"),
+        ("", "某校体育设备采购"),
+        ("", "体育综合代收+智慧校园充值"),
+        ("", "一键报警三期-体育运动学校安装费"),
+    ]
+    rows, stats, issues = intake.report_rows("bank", [tab("bank", [
+        [i, "2026-10-17", "中行", "客户", i * 10, memo, project]
+        for i, (memo, project) in enumerate(labels, 1)
+    ])], projects)
+    assert [r.project_id for r in rows] == [1, 1, None, None, None, 2, 2, 2, None, 4]
+    assert stats["excluded"] == 3 and stats["unassigned"] == 1
+    assert len(issues) == 1 and issues[0]["row"] == rows[8].row
+
+
 def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client, login, monkeypatch):
     actor = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
     campus = OpsProject(name="智慧校园", owner_id=actor.id)

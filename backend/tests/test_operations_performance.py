@@ -128,9 +128,13 @@ def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, l
         (english, "bank", date(2026, 4, 5), "1000.00"),
     ]
     for index, (project, kind, day, value) in enumerate(receipts, 1):
+        label = "英语听说 C 端收费" if project == english and kind == "bank" else project.name
         db.add(OpsDailyReceipt(project_id=project.id, received_on=day, amount=Decimal(value),
                                source=kind, sheet_id=f"monthly-test-{project.id}", sheet_name="验收原表",
-                               source_row=index, fingerprint=str(index), project_label=project.name, memo=""))
+                               source_row=index, fingerprint=str(index), project_label=label, memo=""))
+    db.add(OpsDailyReceipt(project_id=english.id, received_on=date(2026, 4, 6), amount=Decimal("2600.00"),
+                           source="bank", sheet_id=f"monthly-test-{english.id}", sheet_name="验收原表",
+                           source_row=10, fingerprint="equipment", project_label="英语听说考场设备采购", memo=""))
     key = str(english.id)
     daily.dict_service.put(db, daily.EXCLUSIONS, key, [
         {"source": "bank", "sheet_id": f"monthly-test-{key}", "fingerprint": "8"},

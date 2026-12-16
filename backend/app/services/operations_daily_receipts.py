@@ -31,7 +31,8 @@ PROJECT_ALIASES = {
     "OA无纸化办公": ("oa无纸化", "无纸化办公", "oa办公系统"),
     "阳光饭堂": ("阳光饭堂", "阳光智慧饭堂"),
     "英语听说": ("英语听说", "英语听力口语", "英语口语听说"),
-    "体育综合": ("体育综合", "跳绳", "体测", "体质健康", "抽测服务", "模拟测服务"),
+    "体育综合": ("体育综合", "体育中考", "体育模拟测", "体育设备", "体育器材", "体育健康",
+               "跳绳", "体测", "体质健康", "抽测服务", "模拟测服务"),
     "学科运营": ("学科运营", "学科项目"),
 }
 TOTAL = re.compile(r"(?:本[日月年]|年[度终]|总|累计|收款|金额|收入|实收(?:金额)?)?(?:小计|合计|汇总|总计)(?:[：:])?")
@@ -71,6 +72,14 @@ def selected_tabs(source, tabs):
             (tab_year(source, tab.get("name")) or 0) >= 2024]
 
 
+def english_c_end(project, memo):
+    labels = (finance.header(project), finance.header(memo))
+    english = PROJECT_ALIASES["英语听说"]
+    if any(f"{alias}b端" in label for label in labels for alias in english):
+        return False
+    return any(label.startswith(f"{alias}c端") for label in labels for alias in english)
+
+
 def project_candidates(projects, explicit, memo):
     label = finance.header(explicit)
     if label:
@@ -78,8 +87,12 @@ def project_candidates(projects, explicit, memo):
         if exact:
             return exact
     text = finance.header(f"{explicit} {memo}")
+    sports_label = "体育" in (label, finance.header(memo)) or any(
+        re.match(r"体育\s*[-:：/]", normalized(value)) for value in (explicit, memo)
+    )
     return [key for key, name in projects
             if any(alias in text for alias in PROJECT_ALIASES.get(name, ())) or
+            (name == "体育综合" and sports_label) or
             (len(name) >= 4 and finance.header(name) in text)]
 
 
@@ -118,6 +131,7 @@ def merged_fields(tab, header, positions):
 
 def report_rows(source, tabs, projects):
     counts, parsed, issues, occurrences = Counter(), [], [], Counter()
+    project_names = dict(projects)
     for tab in tabs:
         tab_id, sheet_name = tab["id"], tab["name"]
         year = tab_year(source, sheet_name)
@@ -159,6 +173,10 @@ def report_rows(source, tabs, projects):
             ids = project_candidates(projects, project, memo)
             if len(ids) == 1 and not (amount > 0 and re.search(r"退款|退回|退还", text)):
                 project_id = ids[0]
+                if source == "bank" and project_names[project_id] == "英语听说" and not english_c_end(project, memo):
+                    # Retain the source fingerprint for reconciliation of historical rows.
+                    project_id = None
+                    counts["excluded"] += 1
             else:
                 project_id = None
                 counts["unassigned"] += 1

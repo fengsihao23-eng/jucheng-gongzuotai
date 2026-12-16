@@ -6,7 +6,7 @@ import logging
 from time import sleep
 import zlib
 
-from sqlalchemy import extract, func, select, text, true, tuple_
+from sqlalchemy import and_, extract, func, select, text, true, tuple_
 
 from app.core.audit import log_op
 from app.core.config import settings
@@ -193,18 +193,24 @@ def receipt_sources(project):
     return ("bank", xiyou.SOURCE if xiyou.enabled(project) else "qr")
 
 
-def included_receipts(db, project_ids):
-    """Scope reviewed exclusions to the exact source receipt and project."""
+def included_receipts(db, projects):
+    """Use the same reporting scope for daily details and monthly totals."""
     configured = dict_service.items(db, EXCLUSIONS)
     keys = [
         (project_id, row["source"], row["sheet_id"], row["fingerprint"])
-        for project_id in project_ids
+        for project_id in projects
         for row in configured.get(str(project_id), [])
     ]
-    if not keys:
-        return true()
     entry = OpsDailyReceipt
-    return tuple_(entry.project_id, entry.source, entry.sheet_id, entry.fingerprint).not_in(keys)
+    filters = [tuple_(entry.project_id, entry.source, entry.sheet_id, entry.fingerprint).not_in(keys)] if keys else []
+    english = [ident for ident, project in projects.items() if xiyou.enabled(project)]
+    if english:
+        bank_rows = db.execute(select(entry.id, entry.project_label, entry.memo)
+                               .where(entry.project_id.in_(english), entry.source == "bank"))
+        outside_scope = [ident for ident, label, memo in bank_rows if not receipts.english_c_end(label, memo)]
+        if outside_scope:
+            filters.append(entry.id.not_in(outside_scope))
+    return and_(true(), *filters)
 
 
 def monthly_performance(db, principal, project=None):
@@ -282,7 +288,7 @@ def view(db, principal, project, month, day, page, size):
     entry = OpsDailyReceipt
     kinds = receipt_sources(project)
     secondary = kinds[1]
-    scope = (entry.project_id == project.id, entry.source.in_(kinds), included_receipts(db, [project.id]))
+    scope = (entry.project_id == project.id, entry.source.in_(kinds), included_receipts(db, {project.id: project}))
     year, number = extract("year", entry.received_on), extract("month", entry.received_on)
     periods = db.execute(select(year, number).where(*scope).distinct().order_by(year.desc(), number.desc())).all()
     months = [f"{int(y):04d}-{int(m):02d}" for y, m in periods]

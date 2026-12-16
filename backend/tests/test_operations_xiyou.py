@@ -26,10 +26,10 @@ def order_file(rows, *, include_school=True):
     return {"file": ("线上订单.xlsx", output.getvalue())}
 
 
-def receipt(project, source, day, amount):
+def receipt(project, source, day, amount, *, project_label=None):
     return OpsDailyReceipt(project_id=project.id, received_on=day, amount=Decimal(amount),
                            source=source, sheet_id="test-" + str(project.id), sheet_name="源表", source_row=2,
-                           fingerprint=source + str(day), project_label=project.name, memo="")
+                           fingerprint=source + str(day), project_label=project_label or project.name, memo="")
 
 
 def test_xiyou_import_updates_daily_totals_and_respects_project_scope(db, client, login):
@@ -42,7 +42,7 @@ def test_xiyou_import_updates_daily_totals_and_respects_project_scope(db, client
     project_ids = (english.id, other.id)
     db.add_all((
         OpsMember(project_id=english.id, user_id=member.id, role="member"),
-        receipt(english, "bank", date(2026, 9, 10), "200"),
+        receipt(english, "bank", date(2026, 9, 10), "200", project_label="英语听说C端收费"),
         receipt(english, "qr", date(2026, 10, 1), "500"),
         receipt(other, "qr", date(2026, 9, 10), "300"),
     ))
