@@ -170,6 +170,38 @@ def test_monthly_performance_uses_project_daily_receipts_and_scope(db, client, l
         db.commit()
 
 
+def test_paused_online_income_is_zero_in_details_and_rollup(db, client, login, monkeypatch):
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-17")
+    admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    projects = [OpsProject(name=name, owner_id=admin.id) for name in ("阳光饭堂", "OA无纸化办公")]
+    db.add_all(projects)
+    db.flush()
+    for p in projects:
+        db.add(OpsDailyReceipt(project_id=p.id, received_on=date(2026, 12, 16), amount=Decimal("500.00"),
+                               source="bank", sheet_id=f"paused-{p.id}", sheet_name="2026",
+                               source_row=5, fingerprint="test", project_label=p.name, memo=""))
+    db.commit()
+    try:
+        headers = login("admin")
+        for p in projects:
+            endpoint = f"/api/v1/operations/{p.id}/income"
+            daily_view = data(client.get(endpoint + "/daily-receipts?month=2026-12&day=2026-12-16", headers=headers))
+            assert daily_view["source"]["paused"]
+            assert daily_view["totals"] == {"bank": "0.00", "qr": "0.00", "total": "0.00"}
+            assert not daily_view["details"]["items"]
+            monthly = data(client.get(endpoint + "/operations-performance", headers=headers))["report"]
+            assert monthly["summary"]["total"] == "0.00" and monthly["months"][-1] == 12
+        report = data(client.get(URL, headers=headers))["report"]
+        assert report["summary"]["total"] == "0.00"
+        assert {r["name"]: r["total"] for r in report["projects"]} == {"阳光饭堂": "0.00", "OA无纸化办公": "0.00"}
+        assert len(db.scalars(select(OpsDailyReceipt).where(OpsDailyReceipt.project_id.in_([p.id for p in projects]))).all()) == 2
+    finally:
+        ids = [p.id for p in projects]
+        db.execute(delete(OpsDailyReceipt).where(OpsDailyReceipt.project_id.in_(ids)))
+        db.execute(delete(OpsProject).where(OpsProject.id.in_(ids)))
+        db.commit()
+
+
 def test_latest_report_rejects_future_placeholders_with_values():
     with pytest.raises(BizError, match="超出文件名"):
         service.parse_report(workbook(4), file_info(3)["file_name"])

@@ -336,6 +336,34 @@ def test_december_same_day_receipt_and_explicit_next_year_plan(db, source_only, 
     assert page["current_receipts"]["amount"] is None and page["sheet"]["warning"] is None
 
 
+def test_same_day_partial_receipt_with_confirmed_note_counts_once(db, source_only, monkeypatch):
+    wb, p = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-17")
+    partial = sales_row(3, "项目部分到账", "验收客户", 196427.72, received=186606.33)
+    partial["cells"][7:10] = ["2026-12-16", 186606.33, 9821.39]
+    partial["cells"][13:15] = ["2026-12-16", "2026年12月16日回款186606.33元（95%款项）；剩余5%质保金未回款"]
+    earlier = sales_row(4, "进度列已经核对的回款", "验收客户", 50, received=50)
+    earlier["cells"][7:10] = ["2026-12-10", 50, 0]
+    earlier["cells"][11], earlier["cells"][13] = "12月10日已回款50元", "2026-12-10"
+    current = sales(partial, earlier)
+    current["rows"][0]["cells"][11] = "12月回款进度"
+    current["rows"].append({"row": 8, "cells": [None] * 11 + [50]})
+    wb.sheets = [current, older()]
+    db.commit()
+
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "186656.33"
+    assert page["total"] == 2 and not page["sheet"]["warning"]
+    assert {r["receipt_cell"]: r["received"] for r in page["items"]} == {"N3": "186606.33", "L4": "50.00"}
+
+    without_note = copy.deepcopy(current)
+    without_note["rows"][2]["cells"][14] = None
+    wb.sheets = [without_note, older()]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "50.00" and page["total"] == 1
+
+
 def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_rows(db, source_only, monkeypatch):
     from app.services import report_service, workbook_metrics
 

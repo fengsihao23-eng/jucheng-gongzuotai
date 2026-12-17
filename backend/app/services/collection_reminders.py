@@ -1,5 +1,7 @@
 """Daily/weekly feedback deadlines on stable workbook rows, queued with delivery rechecks."""
 from datetime import timedelta
+from decimal import Decimal
+from urllib.parse import urlencode
 
 from sqlalchemy import or_, select, text
 
@@ -15,6 +17,55 @@ from app.services.collection_service import can_request
 NOTICE = "workbook_collection_overdue"
 REF = "collection_reminder"
 PAYMENT_NOTICE = "workbook_payment_due"
+OWNER_NOTICE = "workbook_collection_followup"
+
+
+def planned_owners(db):
+    """Resolve the owner column for open contracts in the visible forecast periods."""
+    from app.services import collection_plans
+
+    wb = source.configured_source(db)
+    if not wb or not source.collection_sheets(wb):
+        return {}
+    owners, seen = {}, set()
+    for _, period, _ in collection_plans.periods():
+        for row in collection_plans.bucket(wb, period, db=db)["items"]:
+            if (row["id"] in seen or Decimal(row.get("outstanding") or "0") <= 0
+                    or Decimal(row.get("plan_group_amount") or "0") <= 0):
+                continue
+            seen.add(row["id"])
+            user_ids = access.owner_ids(db, row["owner"])
+            user = db.get(SysUser, next(iter(user_ids))) if user_ids else None
+            if followups._approved_user(user):
+                owners.setdefault(user.id, (user, []))[1].append(row)
+    return owners
+
+
+def scan_owner_followups(db):
+    from app.services import notify_service
+
+    slot = today().isoformat()
+    already_notified = set(db.scalars(select(SysNotify.user_id).where(
+        SysNotify.msg_type == OWNER_NOTICE, SysNotify.channel == "inapp", SysNotify.ref_id == slot
+    ).execution_options(include_removed_records=True)))
+    queued, ids = 0, []
+    for uid, (user, items) in planned_owners(db).items():
+        if uid in already_notified:
+            continue
+        content = "请跟进您负责的未收款项，并反馈最新进展。"
+        link = None
+        if build_principal(user).has_menu("collections"):
+            content = f"您负责的当月或次月预估回款中，有 {len(items)} 项合同仍有未收款。请跟进并反馈最新进展。"
+            query = {"basis": "unpaid", "collection_state": "open"}
+            labels = {row["owner"] for row in items}
+            if len(labels) == 1:
+                query["owner"] = next(iter(labels))
+            link = "/collections?" + urlencode(query)
+        notices = notify_service.send(db, [user], OWNER_NOTICE, "回款跟进提醒", content, link=link,
+                                      ref_type=OWNER_NOTICE, ref_id=slot, defer=True)
+        ids.extend(notice.id for notice in notices if notice.channel == "wecom_app")
+        queued += bool(notices)
+    return queued, ids
 
 
 def _deadline(db, rule):
@@ -180,6 +231,8 @@ def _active_item(db, rule):
 
 
 def eligible(db, notice):
+    if notice.msg_type == OWNER_NOTICE:
+        return notice.ref_id == today().isoformat() and notice.user_id in planned_owners(db)
     if notice.msg_type == PAYMENT_NOTICE:
         wb = source.configured_source(db)
         req = db.get(Followup, int(notice.ref_id)) if str(notice.ref_id).isdigit() else None

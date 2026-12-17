@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.core.data_sync import SYNC_MINUTES
 from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, conflict, forbidden
-from app.core.timeutil import month_range, utcnow
+from app.core.timeutil import month_range, today, utcnow
 from app.models import FinLedgerOnlineSource, OpsDailyReceipt, OpsProject, SysUser
 from app.services import contract_workbook_source as workbook, dict_service, operations_daily_receipts as receipts
 from app.services import finance_ledger_online, wecom_sync_catalog as catalog, wecom_sync_reader as reader
@@ -23,6 +23,7 @@ from app.services import operations_xiyou as xiyou
 JOB = "operations_daily_income_sync"
 CONFIG = "primary"
 EXCLUSIONS = "operations_income_exclusions"
+PAUSED_SOURCE_PROJECTS = frozenset(("阳光饭堂", "阳光饭堂运营", "oa无纸化办公"))
 ZERO = Decimal("0.00")
 LOG = logging.getLogger(__name__)
 
@@ -106,17 +107,20 @@ def prepare(db, sheets):
     projects = db.execute(select(OpsProject.id, OpsProject.name).where(OpsProject.status != "deleted")).all()
     names = dict(projects)
     xiyou_projects = {project_id for project_id, name in projects if name.strip() == xiyou.PROJECT}
+    paused = {project_id for project_id, name in projects if income_source_paused(name)}
     parsed, counts, issues, tabs = [], {}, [], {}
     for kind in receipts.TITLES:
         rows, stats, problems = receipts.report_rows(kind, sheets[kind], projects)
-        parsed.extend(row for row in rows if kind != "qr" or row.project_id not in xiyou_projects)
+        parsed.extend(row for row in rows if row.project_id not in paused and
+                      (kind != "qr" or row.project_id not in xiyou_projects))
         counts[kind] = stats
         issues.extend(problems)
         tabs[kind] = {tab["id"]: receipts.tab_year(kind, tab["name"]) for tab in sheets[kind]}
     # No changed row may replace a previously published receipt.
     posted = select(OpsDailyReceipt).where(OpsDailyReceipt.source.in_(receipts.TITLES))
     additions, changes = receipts.reconcile(parsed, (
-        row for row in db.scalars(posted) if row.source != "qr" or row.project_id not in xiyou_projects
+        row for row in db.scalars(posted) if row.project_id not in paused and
+        (row.source != "qr" or row.project_id not in xiyou_projects)
     ))
     issues.extend(changes)
     for issue in issues:
@@ -193,6 +197,10 @@ def receipt_sources(project):
     return ("bank", xiyou.SOURCE if xiyou.enabled(project) else "qr")
 
 
+def income_source_paused(name):
+    return "".join(receipts.normalized(name).split()).casefold() in PAUSED_SOURCE_PROJECTS
+
+
 def included_receipts(db, projects):
     """Use the same reporting scope for daily details and monthly totals."""
     configured = dict_service.items(db, EXCLUSIONS)
@@ -203,6 +211,9 @@ def included_receipts(db, projects):
     ]
     entry = OpsDailyReceipt
     filters = [tuple_(entry.project_id, entry.source, entry.sheet_id, entry.fingerprint).not_in(keys)] if keys else []
+    paused = [ident for ident, project in projects.items() if income_source_paused(project.name)]
+    if paused:
+        filters.append(entry.project_id.not_in(paused))
     english = [ident for ident, project in projects.items() if xiyou.enabled(project)]
     if english:
         bank_rows = db.execute(select(entry.id, entry.project_label, entry.memo)
@@ -221,6 +232,9 @@ def monthly_performance(db, principal, project=None):
     result = {"report": None, "source": {"title": "按项目日收入汇总"}}
     if not projects:
         return result
+    paused = {ident for ident, row in projects.items() if income_source_paused(row.name)}
+    if project is not None and project.id in paused:
+        result["source"]["title"] = "收入来源暂停，暂按 0 统计"
     entry = OpsDailyReceipt
     year = extract("year", entry.received_on)
     month = extract("month", entry.received_on)
@@ -237,16 +251,21 @@ def monthly_performance(db, principal, project=None):
             continue
         latest_year = int(yr)
         amounts[ident][int(mo)] += value
-    if not amounts:
+    if not amounts and not paused:
         return result
-    months = list(range(1, max(max(values) for values in amounts.values()) + 1))
+    ref = today()
+    latest_year = latest_year or ref.year
+    last_month = max((max(values) for values in amounts.values()), default=0)
+    if paused and latest_year == ref.year:
+        last_month = max(last_month, ref.month)
+    months = list(range(1, last_month + 1))
 
     def brief(name, values):
         return {"name": name, "amounts": [money(value) for value in values], "total": money(sum(values, ZERO))}
 
     totals = [sum((values.get(m, ZERO) for values in amounts.values()), ZERO) for m in months]
-    breakdown = [brief(row.name, [amounts[ident].get(m, ZERO) for m in months])
-                 for ident, row in projects.items() if ident in amounts]
+    breakdown = [brief(row.name, [amounts.get(ident, {}).get(m, ZERO) for m in months])
+                 for ident, row in projects.items() if ident in amounts or ident in paused]
     result["report"] = {"year": latest_year, "months": months,
                         "summary": breakdown[0] if project is not None else brief("运营项目合计", totals),
                         "projects": breakdown}
@@ -254,6 +273,8 @@ def monthly_performance(db, principal, project=None):
 
 
 def source_status(db, principal, project, secondary):
+    if income_source_paused(project.name):
+        return {"paused": True, "documents": []}
     source = config(db)
     state = source.get("summary") or {}
     checked, synced = source.get("checked_at"), source.get("synced_at")
@@ -292,6 +313,8 @@ def view(db, principal, project, month, day, page, size):
     year, number = extract("year", entry.received_on), extract("month", entry.received_on)
     periods = db.execute(select(year, number).where(*scope).distinct().order_by(year.desc(), number.desc())).all()
     months = [f"{int(y):04d}-{int(m):02d}" for y, m in periods]
+    if income_source_paused(project.name):
+        months = [today().strftime("%Y-%m")]
     month = month or (months[0] if months else "")
     empty = {"bank": "0.00", secondary: "0.00", "total": "0.00"}
     result = {"months": months, "month": month, "days": [], "totals": empty, "secondary_source": secondary,

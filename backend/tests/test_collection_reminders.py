@@ -1,13 +1,17 @@
 from datetime import datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import delete, select
 
 from app.core.timeutil import TZ
+from app.jobs import registry
 from app.models import SysNotify, SysUser, WorkbookCollectionProgress, WorkbookCollectionReminder
 from app.services import collection_reminders as reminders
-from tests.conftest import data
-from tests.test_business_workbook import source_only  # noqa: F401
+from tests.conftest import collection_menu, data
+from tests.test_business_workbook import sales_row, source_only  # noqa: F401
+from tests.test_contract_workbook import older, sales
 from tests.test_workbook_reports_and_execution import rich_workbook  # noqa: F401
 
 BASE = "/api/v1/business-workbook/collections"
@@ -69,3 +73,48 @@ def test_reminder_revision_permissions_and_paid_source_stop_delivery(client, log
     assert data(client.get(BASE + "/reminders/overdue", headers=login("admin")))["items"] == []
     notice = db.scalar(select(SysNotify).where(SysNotify.msg_type == reminders.NOTICE).limit(1))
     assert not reminders.eligible(db, notice)
+
+
+def test_owner_reminders_group_current_and_next_forecasts_at_tuesday_friday_ten(db, source_only, monkeypatch):
+    wb, _ = source_only
+    owner = db.scalar(select(SysUser).where(SysUser.wecom_userid == "xiekai"))
+    one = sales_row(3, "两月都有计划", "客户", 100)
+    two = sales_row(4, "次月计划", "客户", 60)
+    paid = sales_row(5, "已结清款", "客户", 180)
+    collective = sales_row(6, "公司统一处理", "客户", 70)
+    for item, name, outstanding in ((one, owner.name, 100), (two, owner.name, 60),
+                                    (paid, owner.name, 0), (collective, "公司整体", 70)):
+        item["cells"][3], item["cells"][9] = name, outstanding
+    one["cells"][10], one["cells"][12] = 30, 30
+    two["cells"][12] = 20
+    paid["cells"][10], collective["cells"][10] = 5, 10
+    tab = sales(one, two, paid, collective)
+    tab["rows"][0]["cells"][10:13] = ["12月预计可回款金额", "12月回款进度", "27年1月达回款条件，应回款金额"]
+    tab["rows"].append({"row": 8, "cells": [None] * 10 + [45, None, 50]})
+    wb.sheets = [tab, older()]
+    db.commit()
+    registry_jobs = registry.JOBS
+    from app.jobs import load_all
+    load_all()
+    cron = registry_jobs["collection_owner_followup_reminders"].cron
+    trigger = CronTrigger(timezone=TZ, **cron)
+    friday = datetime(2026, 12, 18, 10, tzinfo=TZ)
+    assert trigger.get_next_fire_time(None, datetime(2026, 12, 17, 11, tzinfo=TZ)) == friday
+    assert trigger.get_next_fire_time(friday, friday) == datetime(2026, 12, 22, 10, tzinfo=TZ)
+
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-18")
+    try:
+        with collection_menu(db, owner):
+            count, ids = reminders.scan_owner_followups(db)
+            assert count == 1 and len(ids) == 1
+            assert reminders.scan_owner_followups(db) == (0, [])
+            notice = db.get(SysNotify, ids[0])
+            assert notice.user_id == owner.id and notice.ref_id == "2026-12-18"
+            assert "2 项合同" in notice.content and "已结清款" not in notice.content
+            assert parse_qs(urlsplit(notice.link).query)["owner"] == [owner.name]
+            assert reminders.eligible(db, notice)
+            monkeypatch.setenv("FAKE_TODAY", "2026-12-19")
+            assert not reminders.eligible(db, notice)
+    finally:
+        db.execute(delete(SysNotify).where(SysNotify.msg_type == reminders.OWNER_NOTICE))
+        db.commit()

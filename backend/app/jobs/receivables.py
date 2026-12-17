@@ -2,7 +2,9 @@ import logging
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.response import BizError
+from app.core.timeutil import today
 from app.jobs.registry import data_sync_job, job
 from app.models import FinReceivablesSourceRow
 from app.services import dict_service, receivables_service as ledger, receivables_sync as sync
@@ -16,6 +18,20 @@ def collection_feedback_reminders(db, params):
     result = scan(db)
     db.commit()
     return result
+
+
+@job("collection_owner_followup_reminders", "预估回款负责人跟进提醒",
+     {"day_of_week": "tue,fri", "hour": 10, "minute": 0}, "每周二、周五 10:00（北京时间）提醒未收项目负责人",
+     idempotency=lambda _: f"collection_owner_followup:{today().isoformat()}")
+def collection_owner_followup_reminders(db, params):
+    from app.services import collection_reminders, notify_service
+
+    if settings.source_mode("wecom") != "live" or today().weekday() not in (1, 4):
+        return {"rows": 0, "message": "当前未到正式端负责人提醒日"}
+    count, notices = collection_reminders.scan_owner_followups(db)
+    db.commit()
+    notify_service.deliver_committed(notices)
+    return {"rows": count, "message": f"已生成 {count} 位负责人回款跟进提醒"}
 
 
 @data_sync_job("receivables_source_sync", "开票与收款固定来源同步", 30)

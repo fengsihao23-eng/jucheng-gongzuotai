@@ -3,12 +3,13 @@
     <header class="jc-row between wrap">
       <div>
         <h3>项目日收入</h3>
-        <p v-if="source?.synced_at" class="jc-small jc-muted"><template v-if="xiyouImport">银行收款</template>更新于 {{ datetime(source.synced_at) }}<template v-if="source.enabled"> · 每 {{ source.poll_minutes / 60 }} 小时检查</template></p>
+        <p v-if="source?.paused" class="jc-small jc-muted">收入来源暂停，暂按 0 统计</p>
+        <p v-else-if="source?.synced_at" class="jc-small jc-muted"><template v-if="xiyouImport">银行收款</template>更新于 {{ datetime(source.synced_at) }}<template v-if="source.enabled"> · 每 {{ source.poll_minutes / 60 }} 小时检查</template></p>
         <p v-if="xiyouImport" class="jc-small jc-muted">{{ xiyouImport.uploaded_at ? '西柚订单上传于 ' + datetime(xiyouImport.uploaded_at) : '西柚订单待上传' }}</p>
       </div>
       <div class="jc-row wrap daily-controls">
         <XiyouOrderUpload v-if="xiyouImport?.can_upload" :project-id="projectId" @saved="reloadAfterUpload" />
-        <el-button v-if="source" @click="sourcesOpen = true">数据来源<span v-if="source.review?.count"> · {{ source.review.count }} 项待核对</span></el-button>
+        <el-button v-if="source && !source.paused" @click="sourcesOpen = true">数据来源<span v-if="source.review?.count"> · {{ source.review.count }} 项待核对</span></el-button>
         <el-select v-if="data?.months.length" :model-value="data.month" aria-label="查看收款月份" class="daily-month" @change="selectMonth">
           <el-option v-for="period in data.months" :key="period" :label="monthLabel(period)" :value="period" />
         </el-select>
@@ -16,7 +17,7 @@
     </header>
 
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon />
-    <template v-if="data?.count">
+    <template v-if="data?.count || source?.paused">
       <div class="daily-metrics">
         <div class="daily-metric primary"><span>本月实收</span><strong>{{ money(data.totals.total) }}</strong><small>{{ data.count }} 笔 · {{ data.days.length }} 天有收款</small></div>
         <div class="daily-metric"><span>银行收款</span><strong>{{ money(data.totals.bank) }}</strong></div>
@@ -25,10 +26,10 @@
           <el-button v-if="xiyouImport" class="daily-school-action" link type="primary" @click="schoolsOpen = true">按学校查看</el-button>
         </div>
       </div>
-      <section class="daily-chart">
+      <section v-if="data.count" class="daily-chart">
         <Chart :option="chart" height="208px" @click="pickChartDay" />
       </section>
-      <el-table :data="data.days" stripe aria-label="按日汇总">
+      <el-table v-if="data.count" :data="data.days" stripe aria-label="按日汇总">
         <el-table-column label="收款日期" prop="date" min-width="122" />
         <el-table-column label="银行收款" min-width="125" align="right">
           <template #default="{ row }">{{ money(row.bank) }}</template>

@@ -133,12 +133,12 @@ def _progress_receipts(wb, sheet, col, period):
             if not events:
                 normalized = source.layout.norm(text)
                 if re.search(COMPLETED_PAYMENT, normalized) or COMPLETED_MONTH.search(normalized):
-                    unresolved.append(f"{source.get_column_letter(col)}{number}")
+                    unresolved.append(number)
         rows.extend(_receipt_rows(wb, sheet, row, col, period, events))
     return rows, unresolved
 
 
-def _same_day_settlements(wb, sheet, period):
+def _same_day_receipts(wb, sheet, period):
     trailing = source.layout.contract_trailing_columns(sheet.source, sheet.profile)
     col = trailing.get("paid_on")
     if col is None:
@@ -147,18 +147,22 @@ def _same_day_settlements(wb, sheet, period):
     for row in sheet.source_items:
         record = sheet.rows[row["row"]]["record"]
         paid_on = record.get("paid_on")
-        received = record.get("received")
-        # The date may be the last instalment. Only a fully settled contract
-        # signed and paid that day can use the cumulative amount as one receipt.
-        if (paid_on and paid_on.startswith(period + "-") and paid_on == record.get("sign_date")
-                and received and received == record.get("amount") and record.get("outstanding") == "0.00"
-                and record.get("receipt_events") == [{"date": paid_on, "amount": received}]):
-            rows.extend(_receipt_rows(wb, sheet, row, col, period, [(paid_on, Decimal(received))]))
+        received, outstanding, total = (record.get(key) for key in ("received", "outstanding", "amount"))
+        if not (paid_on and paid_on.startswith(period + "-") and paid_on == record.get("sign_date")
+                and received and outstanding is not None and total):
+            continue
+        payment, balance = Decimal(received), Decimal(outstanding)
+        event = {"date": paid_on, "amount": received}
+        if payment <= 0 or balance < 0 or payment + balance != Decimal(total) or record.get("receipt_events") != [event]:
+            continue
+        if balance and source.layout.receipt_events(received, None, sheet.display(row["row"], trailing["note"])) != [event]:
+            continue
+        rows.extend(_receipt_rows(wb, sheet, row, col, period, [(paid_on, payment)]))
     return rows
 
 
 def collection_periods(wb):
-    """Read reconciled monthly progress and same-day settlements from the pinned source."""
+    """Read reconciled monthly progress and corroborated same-day receipts from the pinned source."""
     sheets = source.collection_sheets(wb)
     years = {m[1] for s in sheets if s.profile == "sales" and (m := re.search(r"(20\d{2})年", s.name))}
     if len(years) != 1:
@@ -188,21 +192,22 @@ def collection_periods(wb):
                         totals.append((n, total))
             rows, unresolved = _progress_receipts(wb, sheet, col, period)
             calculated = amount(rows)
+            progress_rows = {row["row"] for row in rows}.union(unresolved)
+            dated = [row for row in _same_day_receipts(wb, sheet, period) if row["row"] not in progress_rows]
             if unresolved:
-                cells = "、".join(unresolved[:5])
+                cells = "、".join(f"{source.get_column_letter(col)}{number}" for number in unresolved[:5])
                 rest = f"等 {len(unresolved)} 处" if len(unresolved) > 5 else ""
                 bucket["issues"].append(f"{sheet.name}的 {cells}{rest} 有实际回款备注待核对")
-                continue
-            if not totals and not rows:
-                rows = _same_day_settlements(wb, sheet, period)
-                bucket["dated"] |= bool(rows)
-            elif len(totals) != 1 or calculated != totals[0][1]:
-                bucket["issues"].append(f"{sheet.name}月度回款明细与原表合计尚未核对一致")
-                continue
-            else:
+                rows = []
+            elif len(totals) == 1 and calculated == totals[0][1]:
                 n, total = totals[0]
                 bucket["controls"].append({"field": "received", "cell": f"{sheet.name} · {source.get_column_letter(col)}{n}",
                     "source": str(total), "calculated": str(calculated), "difference": "0.00", "matches": True})
+            elif totals or rows:
+                bucket["issues"].append(f"{sheet.name}月度回款明细与原表合计尚未核对一致")
+                rows = []
+            bucket["dated"] |= bool(dated)
+            rows.extend(dated)
             removed = getattr(wb, "_removed_receipt_keys", frozenset())
             bucket["rows"].extend(row for row in rows
                                   if row["row"] not in sheet.removed_rows and row["deletion_key"] not in removed)
