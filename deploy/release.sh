@@ -40,6 +40,7 @@ lines = [line for line in p.read_text().splitlines() if not line.startswith('APP
 p.write_text('\n'.join(lines) + '\nAPP_REVISION=' + sys.argv[1] + '\n')
 p.chmod(0o600)
 PY
+docker compose --profile build build office-preview
 docker compose build api
 docker compose up -d --no-deps api
 docker compose exec -T nginx nginx -t

@@ -24,9 +24,10 @@ from app.core.storage import file_brief, save_bytes
 from app.models import SysFile, SysUser
 from app.services import xiaoju_business_catalog as catalog
 from app.services import xiaoju_business_state as state
+from app.services import xiaoju_drafts as drafts
 from app.services.xiaoju_tools import redact, safe_value
 
-WRITE_TERMS = ("登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
+WRITE_TERMS = ("填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
                "重算", "发送", "通知", "删除", "撤销", "取消", "运行", "执行", "改成", "调整", "安排", "派单", "布置", "发布", "反馈进展",
                "记一下", "开一张", "确认开票", "开具发票", "核销", "红冲", "更正", "入账", "同步", "拉取", "解除", "通过审核", "退回", "催交",
                "设为", "改为", "标为", "完成任务", "完成节点", "保存", "回复")
@@ -289,7 +290,7 @@ def invoke(op, request, user_id, *, confirmed=False):
 def preview_file(file_id, user_id, page=1, sheet=0):
     from app.services.xiaoju_preview import preview
     meta, target = state.attachment(file_id, user_id)
-    result = preview(meta["filename"], target.read_bytes(), page=page, sheet=sheet, agent=True)
+    result = preview(meta["filename"], target.read_bytes(), page=page, sheet=sheet, agent=True, user_id=user_id)
     if result["kind"] == "table":
         names = result.pop("sheets")
         result["sheet_count"] = len(names)
@@ -305,7 +306,10 @@ def preview_file(file_id, user_id, page=1, sheet=0):
         result["sheets"] = [{"name": names[sheet], "total_rows": result.pop("total"), "rows": rows}]
     if result.get("more"):
         result["next_page"] = page + 1
-    if result.get("kind") in {"slides", "document"}:
+    if result.get("layout"):
+        text = result.pop("text")
+        result["parts"] = [text[i:i + 1500] for i in range(0, len(text), 1500)]
+    elif result.get("kind") in {"slides", "document"}:
         blocks = result.pop("blocks")
         result["parts"] = [b.get("text") or "\t".join(b.get("cells", [])) for b in blocks]
     result["scope"] = "仅为当前页。核对完整数据请按页继续读取，或交由对应业务模块处理。"
@@ -352,7 +356,9 @@ def _concrete_targets(op, request, user_id):
                     target["项目负责人"] = ops.user(db, project.owner_id).name
                 return request, target
             return request, {"运营项目": project.name, "记录类型": "新增一条项目进度"}
-    task_actions = {"operations.operation_feedback": "can_feedback", "operations.review_operation_task": "can_review",
+    if op.id in drafts.FEEDBACK:
+        return request, drafts.feedback_target(op, request, user_id)
+    task_actions = {"operations.review_operation_task": "can_review",
                     "operations.submit_operation_delay_reason": "can_explain_delay", "operations.review_operation_delay": "can_review_delay"}
     if op.id in task_actions:
         data, _ = invoke(current_operation("operations.operation_task", user_id),
@@ -481,6 +487,16 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
 def action_view(record):
     view = {key: record.get(key) for key in ("id", "task_id", "operation_id", "title", "page", "state", "request", "before",
                                              "created_at", "expires_at", "result_id", "error", "data_mode", "targets")}
+    if view["state"] == "pending" and record["expires_at"] < time.time():
+        view["state"] = "expired"
+    view["version"] = record.get("version", 0)
+    view["fields"] = record.get("fields", [])
+    view["can_reopen"] = drafts.can_reopen(view)
+    view["verified"] = record.get("verified")
+    view["next_action"] = record.get("next_action", "")
+    view["continue_workflow"] = bool(view["next_action"])
+    if view.get("targets") and view["targets"].get("任务入口"):
+        view["page"] = view["targets"]["任务入口"]
     view["attachments"] = [state.file_view(state.read("files", file_id, record["user_id"]))
                            for values in record.get("request", {}).get("files", {}).values()
                            for file_id in (values if isinstance(values, list) else [values])]
@@ -516,13 +532,73 @@ def read_result(result_id, user_id, full=False):
     return result
 
 
-def confirm(action_id, user_id, approve=True):
+def _validate_version(record, version):
+    if record.get("version", 0) != version:
+        raise conflict("确认卡已在其他窗口更新，请核对最新内容后再操作")
+
+
+def _fingerprint(record, request):
+    return digest({"user": record["user_id"], "workflow": record["workflow_id"],
+                   "operation": record["operation_id"], "request": request})[:32]
+
+
+def revise(action_id, user_id, version, changes, *, reopen=False):
+    """修改只保存到当前确认单。处理对象、任务版本和幂等记录均在服务端核验。"""
+    with state.locked("action:" + action_id):
+        record = state.read("actions", action_id, user_id)
+        op = current_operation(record["operation_id"], user_id)
+        _validate_version(record, version)
+        if (record["actor_signature"] != actor_signature(user_id) or record["source_signature"] != source_signature()
+                or (record.get("connection_id") and record["connection_id"] != op.connection_id)):
+            raise forbidden("账号权限或来源已变化，请重新发起任务")
+        if record["state"] == "pending" and record["expires_at"] < time.time():
+            record["state"] = "expired"
+        if reopen:
+            if not drafts.can_reopen(record) or changes:
+                raise conflict("这张确认卡不能重新准备，请核对原业务记录")
+        elif record["state"] != "pending" or not changes:
+            raise conflict("当前确认卡不可修改或尚未填写改动")
+        request = drafts.apply_edits(op, record["request"], changes)
+        request = validate(op, request, user_id)
+        if op.id in drafts.FEEDBACK:
+            try:
+                targets = drafts.feedback_target(op, request, user_id, refresh=reopen, strict=not reopen)
+            except BizError as exc:
+                if exc.http_status == 409:
+                    record.update(state="stale", error=exc.message)
+                    state.write("actions", record)
+                raise
+        else:
+            request, targets = _concrete_targets(op, request, user_id)
+        drafts.check_form(op, request)
+        key = _fingerprint(record, request)
+        with state.locked("workflow:" + str(user_id) + ":" + record["workflow_id"]):
+            if state.path("receipts", key).exists():
+                saved = state.read("receipts", key, user_id)
+                if saved.get("action_id") != action_id or saved.get("result_id"):
+                    raise conflict("同一流程已有相同的操作，请核对已有回执")
+            state.write("receipts", {"id": key, "user_id": user_id, "action_id": action_id})
+            previous = record["fingerprint"]
+            if reopen:
+                record.update(before=_snapshot(op, request, user_id), expires_at=time.time() + 1800)
+            record.update(request=request, targets=targets, version=version + 1, fingerprint=key, error=None,
+                          state="pending", fields=drafts.fields_for(op, request))
+            state.write("actions", record)
+        with SessionLocal() as db:
+            log_op(db, user_id, "xiaoju.action.reopen" if reopen else "xiaoju.action.edit", "assistant_action", action_id,
+                   before={"fingerprint": previous}, after={"fingerprint": key, "fields": sorted(changes), "version": version + 1})
+            db.commit()
+        return action_view(record)
+
+
+def confirm(action_id, user_id, approve=True, version=0):
     with state.locked("action:" + action_id):
         record = state.read("actions", action_id, user_id)
         op = current_operation(record["operation_id"], user_id)
         if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，不能执行之前的业务单")
         if record["state"] == "executed":
             return {"action": action_view(record), "result": read_result(record["result_id"], user_id), "reused": True}
+        _validate_version(record, version)
         if record["state"] != "pending": raise conflict("该执行单已处理，不能重复执行")
         if record["expires_at"] < time.time():
             record["state"] = "expired"; state.write("actions", record)
@@ -540,7 +616,21 @@ def confirm(action_id, user_id, approve=True):
             record["state"] = "stale"; state.write("actions", record)
             raise conflict("企业微信应用已变化，请重新准备执行单")
         request = validate(op, record["request"], user_id)
-        if record.get("before"):
+        if op.id in drafts.FEEDBACK:
+            try:
+                targets = drafts.feedback_target(op, request, user_id, strict=True)
+                if any((record.get("targets") or {}).get(k, targets[k]) != targets[k] for k in ("项目", "任务", "负责人")):
+                    raise conflict("任务信息已变化，请重新核对")
+            except BizError as exc:
+                if exc.http_status == 409:
+                    record.update(state="stale", error=exc.message)
+                    state.write("actions", record)
+                raise
+        drafts.check_form(op, request)
+        if (op.id == "service.set_status" and request["body"]["status"] == 4
+                and ((record.get("before") or {}).get("data") or {}).get("status", 0) < 3):
+            raise bad_request("工单须先解决后再归因")
+        if record.get("before") and op.id not in drafts.FEEDBACK:
             previous = record["before"]
             target = current_operation(previous["operation_id"], user_id)
             actual, _ = invoke(target, {"path": previous["path"], "query": {}, "body": None, "files": {}}, user_id)
@@ -550,8 +640,14 @@ def confirm(action_id, user_id, approve=True):
         record["state"] = "executing"; state.write("actions", record)
         try:
             data, message = invoke(op, request, user_id, confirmed=True) if op.id == "wecom_console.call" else invoke(op, request, user_id)
+            if op.id in drafts.FEEDBACK:
+                record["verified"] = drafts.verified_feedback(op, request, data)
+                if not record["verified"]:
+                    raise conflict("提交已返回，但还不能核实新反馈。请先打开任务检查，不要重复提交")
+                message = "已回读并核对《" + record["verified"]["任务"] + "》的新反馈。"
             receipt = save_result(op, user_id, record["task_id"], record["workflow_id"], data, message)
-            record.update(state="executed" if receipt["ok"] else "failed", result_id=receipt["id"])
+            record.update(state="executed" if receipt["ok"] else "failed", result_id=receipt["id"],
+                          error=None if receipt["ok"] else receipt["message"])
             state.write("actions", record)
             state.write("receipts", {"id": record["fingerprint"], "user_id": user_id, "result_id": receipt["id"], "action_id": record["id"]})
             return {"action": action_view(record), "result": result_view(receipt)}
@@ -571,12 +667,19 @@ def _draft(op):
 
 
 class BusinessExecutor:
-    def __init__(self, user_id, task_id="", workflow_id="", intent="", read_only=False):
+    def __init__(self, user_id, task_id="", workflow_id="", intent="", read_only=False, *, confirm_writes=False):
         self.user_id, self.task_id = user_id, task_id
         self.workflow_id = workflow_id or task_id or uuid.uuid4().hex
         self.intent, self.read_only = intent, read_only
+        self.confirm_writes = confirm_writes
         self.results, self.actions = [], []
         self.confirmation_pending = False
+
+    def brief(self, op):
+        info = op.brief()
+        if self.confirm_writes and op.effect == "execute" and not _draft(op):
+            info.update(effect="confirm", needs_confirmation=True)
+        return info
 
     def discover(self, query="", area="", *, limit=70, offset=0, browse=False):
         p = principal(self.user_id)
@@ -636,17 +739,17 @@ class BusinessExecutor:
         listed.sort(key=lambda op: (-score(op), op.module, op.id))
         return {"ok": True, "total_operations": len(ops), "total_matches": len(listed),
                 "areas": [{"area": catalog.MODULES[k][0], "key": k, "page": catalog.MODULES[k][1], "operations": n} for k, n in counts.items()],
-                "operations": [op.brief() for op in listed[offset:offset+limit]], "more": len(listed) > offset + limit,
+                "operations": [self.brief(op) for op in listed[offset:offset+limit]], "more": len(listed) > offset + limit,
                 "instruction": "先 describe_business_operation 读取字段，再执行。没有出现在目录中的权限不可绕过；可缩小 area 或 query 查询其他功能。"}
 
     def describe(self, operation_id):
         op = current_operation(operation_id, self.user_id)
         from app.services import wecom_cli_service
         schema = wecom_cli_service.describe(op, self.user_id) if op.source == "wecom_cli" else op.schema
-        return {"ok": True, **op.brief(), "request_schema": schema,
+        return {"ok": True, **self.brief(op), "request_schema": schema,
                 "description": inspect_doc(op), "instructions": "文件字段使用已上传附件 id；body 按接口结构传值，不能额外包一层 body。先查选项和记录，不能猜测人员/项目/记录编号。"}
 
-    def execute(self, operation_id, request=None):
+    def execute(self, operation_id, request=None, *, next_action=""):
         if self.confirmation_pending:
             return {"ok": False, "requires_confirmation": True, "message": "请先等待用户处理当前执行单，再继续依赖它的业务步骤"}
         op = current_operation(operation_id, self.user_id)
@@ -655,6 +758,8 @@ class BusinessExecutor:
         if self.read_only and effect != "query": raise forbidden("本次任务只允许查询，不能修改记录或重新生成业务数据")
         if effect == "execute" and not _draft(op) and not write_requested(self.intent):
             raise forbidden("用户尚未要求这项记录变更，请先说明目标和拟修改内容")
+        if effect == "execute" and self.confirm_writes and not _draft(op):
+            effect = "confirm"
         request, targets = _concrete_targets(op, request, self.user_id) if effect == "confirm" else (request, None)
         fingerprint = digest({"user": self.user_id, "workflow": self.workflow_id, "operation": op.id, "request": request})[:32]
         with state.locked("workflow:" + str(self.user_id) + ":" + self.workflow_id):
@@ -669,7 +774,12 @@ class BusinessExecutor:
                     self.results.append(result); return result
                 if saved.get("action_id"):
                     existing = state.read("actions", saved["action_id"], self.user_id)
-                    if existing["state"] == "pending":
+                    if existing["state"] == "executed" and existing.get("result_id"):
+                        result = read_result(existing["result_id"], self.user_id)
+                        result["reused"] = True
+                        self.results.append(result)
+                        return result
+                    if existing["state"] == "pending" and existing["expires_at"] >= time.time():
                         self.actions.append(action_view(existing)); self.confirmation_pending = True
                         return {"ok": True, "requires_confirmation": True, "action": action_view(existing), "message": "执行单已准备好，等待本人确认，尚未写入"}
                     raise conflict("这项业务步骤已取消或失效，请重新发起明确的业务任务")
@@ -680,7 +790,8 @@ class BusinessExecutor:
                           "source_signature": source_signature(), "data_mode": operation_data_mode(op),
                           "connection_id": op.connection_id,
                           "wecom_identity": _wecom_identity() if op.module in {"wecom_console", "wecom_approval"} else None,
-                          "targets": targets,
+                          "targets": targets, "version": 0, "fields": drafts.fields_for(op, request),
+                          "next_action": next_action.strip()[:160],
                           "state": "pending", "created_at": time.time(), "expires_at": time.time() + 1800}
                 state.write("actions", record)
                 state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "action_id": record["id"]})

@@ -79,7 +79,7 @@ scp -q "$ROOT/deploy/app.env" "$SERVER:$REMOTE_DIR/backend/.env"
 say "5/6 构建并启动容器（首次约 3-8 分钟）"
 # 先回收旧构建缓存与悬空镜像：每次部署都会产生新层，累积起来足以写满根分区
 "${SSH[@]}" "docker builder prune -f --filter until=168h >/dev/null 2>&1 || true; docker image prune -f >/dev/null 2>&1 || true"
-"${SSH[@]}" "cd '$REMOTE_DIR/deploy' && docker compose --profile build build xiaoju-workspace && docker compose up -d --build --remove-orphans && docker compose exec -T nginx nginx -t && docker compose exec -T nginx nginx -s reload"
+"${SSH[@]}" "cd '$REMOTE_DIR/deploy' && docker compose --profile build build xiaoju-workspace office-preview && docker compose up -d --build --remove-orphans && docker compose exec -T nginx nginx -t && docker compose exec -T nginx nginx -s reload"
 
 say "6/6 等待服务健康"
 HEALTH_CMD='curl -fsS -m 5 -k -H "Host: juchengcc.com" https://127.0.0.1/health 2>/dev/null || wget -qO- --no-check-certificate --header="Host: juchengcc.com" https://127.0.0.1/health 2>/dev/null'

@@ -69,7 +69,8 @@
         </div>
 
         <template v-for="(m, i) in messages" :key="i">
-          <div v-if="m.role === 'user'" class="dr-turn user">
+          <p v-if="m.role === 'user' && m.text === x.continuation" class="resume-note">已确认上一步，继续办理</p>
+          <div v-else-if="m.role === 'user'" class="dr-turn user">
             <div class="dr-bubble">{{ m.text }}</div>
             <FileCards v-if="m.attachments?.length" :files="m.attachments.map(uploadFile)" right />
           </div>
@@ -121,7 +122,7 @@
           @remove="removeAttachment"
           @options="saveConversationOptions"
         />
-        <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
+        <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
       </footer>
       <PreviewPane v-if="panelOpen && visible" overlay @focus-input="focusInput" />
     </div>
@@ -278,6 +279,7 @@ onBeforeUnmount(() => dispose())
 </script>
 
 <style scoped>
+.resume-note { font-size: 12px; text-align: center; color: var(--jc-ink-3); margin: 10px 0 20px; }
 .dr-shell { position: relative; display: flex; flex-direction: column; height: 100%; background: #fff; color: var(--jc-ink); }
 .dr-hd {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

@@ -22,7 +22,7 @@
     <ArtifactDeck v-if="task.artifacts?.length" :artifacts="task.artifacts" :compact="compact" />
 
     <div v-if="task.business_actions?.length || task.business_results?.length || task.business_errors?.length" class="biz">
-      <BusinessActionCard v-for="a in task.business_actions || []" :key="a.id" :action="a" :disabled="x.busy" @decision="(result, approved) => x.handleDecision(result, approved, task.id)" />
+      <BusinessActionCard v-for="a in (task.business_actions || []).filter(item => !item.task_id || item.task_id === task.id || item.state === 'pending')" :key="a.id" :action="a" :disabled="x.busy" @decision="(result, approved) => x.handleDecision(result, approved, task.id)" />
       <details v-if="task.business_results?.length" class="receipts">
         <summary>
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h8v11l-2-1.2-2 1.2-2-1.2-2 1.2z M6 6h4M6 8.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>

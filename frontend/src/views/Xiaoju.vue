@@ -114,7 +114,8 @@
 
               <!-- 消息流 -->
               <template v-for="(m, i) in messages" :key="i">
-                <div v-if="m.role === 'user'" class="turn user">
+                <p v-if="m.role === 'user' && m.text === x.continuation" class="resume-note">已确认上一步，继续办理</p>
+                <div v-else-if="m.role === 'user'" class="turn user">
                   <div class="bubble">{{ m.text }}</div>
                   <FileCards v-if="m.attachments?.length" :files="m.attachments.map(uploadFile)" right />
                 </div>
@@ -212,7 +213,7 @@
     </main>
 
     <input ref="credentialInput" type="file" accept=".env,.json,.txt" hidden @change="importCredentialFile" />
-    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
+    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
     <BusinessMenu v-model="businessMenu" :from="backTo" @pick="fillBusinessPrompt" />
 
     <el-dialog v-model="bindVisible" title="绑定企业微信个人连接" width="min(400px, 92vw)" :close-on-click-modal="false" @closed="closeBind">
@@ -415,6 +416,7 @@ watch(() => auth.profile?.id, (id, old) => { if (old && id !== old) { dispose();
 </script>
 
 <style scoped>
+.resume-note { font-size: 12px; text-align: center; color: var(--jc-ink-3); margin: 10px 0 20px; }
 .xj { --side-w: 246px; --jc-ink: #1c2536; --jc-ink-2: #455165; --jc-ink-3: #697586; --jc-line: #dfe3ea; --jc-line-2: #eaedf2; --jc-surface-2: #f4f6f9; display: flex; height: 100vh; height: 100dvh; overflow: hidden; background: #fff; color: var(--jc-ink); -webkit-font-smoothing: antialiased; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .xj :focus-visible:not(input):not(textarea) { outline: 2px solid var(--jc-brand); outline-offset: 3px; }

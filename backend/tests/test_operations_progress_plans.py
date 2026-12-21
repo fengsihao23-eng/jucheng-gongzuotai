@@ -34,7 +34,9 @@ def test_project_progress_becomes_work_for_the_owner_and_joins_monthly_outcomes(
             live[late]["deadline_status"], live[late]["delay_status"]) == (
         "场地数据未齐", project["owner_id"], "project_plan", "overdue", "needs_reason")
     assert not live[pending]["last_feedback_at"]
-    assert report(client, login, live[late], "xiekai").status_code == 403
+    # 团队成员可反馈，团队外人员不能借负责人计划进入该项目。
+    assert data(client.get(f"{BASE}/tasks/{late}", headers=login("xiekai")))["can_feedback"]
+    assert report(client, login, live[late], "caofang").status_code in {403, 404}
     late_task = data(report(client, login, live[late], "wujun", status="done", content="场地信息复核完成",
                             incomplete_reason="校方晚一天提供数据", next_step=""))
     assert (late_task["deadline_status"], late_task["delay_status"]) == ("late_done", "pending")

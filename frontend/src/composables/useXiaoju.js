@@ -10,6 +10,7 @@ import { useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
 export function useXiaoju() {
+  const continuation = '请核对我刚确认的业务回执，以我最后修改的内容为准，只继续办理原任务剩余步骤，不重复提交已完成的操作。'
   const assistant = useAssistant()
   const auth = useAuth()
   const router = useRouter()
@@ -412,19 +413,24 @@ export function useXiaoju() {
   async function handleDecision(decision, approved, id = execution.value?.id) {
     if (decision?.result) refreshBusiness([{ ...decision.result, reused: decision.reused }])
     if (!id) return
+    const current = id === execution.value?.id ? execution.value : taskCache[id]
+    if (decision?.action && current) {
+      current.business_actions = current.business_actions.map(a => a.id === decision.action.id ? decision.action : a)
+    }
     try {
       const updated = await api.get('/assistant/tasks/' + id, null, { silent: true })
       if (updated.session_id !== sessionId.value) return
       if (id === execution.value?.id) execution.value = updated
-      else { taskCache[id] = updated; return }
+      else taskCache[id] = updated
+      const message = messages.value.find(m => m.role === 'assistant' && m.task_id === id)
+      if (message) message.text = updated.message
+    } catch { ElMessage.warning('暂时无法刷新执行回执，请重新打开小聚查看'); return }
+    // 已完成的单步任务直接展示回执。多步任务以最终确认的版本和实际回执继续。
+    if (approved && decision?.result?.ok && !decision.reused && decision.action?.continue_workflow &&
+        id === execution.value?.id && !input.value && !attachments.value.length && !busy.value) {
+      await ask(continuation, true)
     }
-    catch { ElMessage.warning('暂时无法刷新执行回执，请重新打开小聚查看'); return }
-    if (decision?.result) messages.value.push({ role: 'assistant', text: decision.result.ok ? `${decision.action.title}：已按确认单执行，业务回执已生成。` : `${decision.action.title}：${decision.result.message || '未完成，请查看回执。'}` })
-    else if (decision) messages.value.push({ role: 'assistant', text: '已取消这项操作。' })
-    if (approved && decision?.result?.ok && messages.value.some((item) => item.role === 'user')) {
-      await ask('我已在界面确认执行单，请先核对已执行回执，继续完成刚才任务的剩余步骤；已完成的操作不要重复提交。', true)
-    }
-    scrollDown()
+    if (!decision?.edited && id === execution.value?.id) scrollDown()
   }
   function openAuthorization(url) {
     if (['https://work.weixin.qq.com/', 'https://www.ningmengyun.com/'].includes(url)) window.open(url, '_blank', 'noopener,noreferrer')
@@ -459,7 +465,7 @@ export function useXiaoju() {
     input.value = ''
     attachments.value = []
   }
-  function navigate(path) { router.push(path) }
+  function navigate(path) { assistant.closeDrawer(); router.push(path) }
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); ElMessage.success('已复制') }
     catch { ElMessage.warning('浏览器无法复制，请手动选择内容或下载配置文件') }
@@ -568,6 +574,7 @@ export function useXiaoju() {
   }
   return {
     ...files,
+    continuation,
     restoring,
     prompts,
     catalog,

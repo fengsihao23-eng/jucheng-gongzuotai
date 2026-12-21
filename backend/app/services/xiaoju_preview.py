@@ -16,10 +16,11 @@ MAX_SIZE = 50 * 1024 * 1024
 TEXT = {"txt", "md", "markdown", "json", "py", "sql", "js", "ts", "css", "html", "xml", "yaml", "yml", "log", "sh"}
 RASTER = {"png", "jpg", "jpeg", "webp", "gif", "bmp"}
 TABLE = {"xlsx", "xls", "csv", "tsv"}
-SUPPORTED = TEXT | TABLE | RASTER | {"pdf", "docx", "pptx"}
+OFFICE = {"doc", "docx", "ppt", "pptx"}
+SUPPORTED = TEXT | TABLE | RASTER | OFFICE | {"pdf"}
 
 
-def preview(filename, content, *, page=1, sheet=0, agent=False):
+def preview(filename, content, *, page=1, sheet=0, agent=False, user_id=0, thumbnails=False):
     from app.core.response import bad_request, BizError
     ext = Path(filename).suffix.lower()[1:]
     if ext not in SUPPORTED:
@@ -31,8 +32,19 @@ def preview(filename, content, *, page=1, sheet=0, agent=False):
     if not SLOTS.acquire(timeout=2):
         raise BizError(42901, "当前预览较多，请稍后重试")
     try:
+        original_size = len(content)
+        if ext in OFFICE:
+            from app.services.xiaoju_office_render import office_pdf, RenderUnavailable
+            try:
+                content = office_pdf(ext, content, user_id)
+                ext = "office-slides" if ext.startswith("ppt") else "office-document"
+            except RenderUnavailable:
+                if ext in {"doc", "ppt"}:
+                    raise bad_request("排版暂时不可用，请稍后重试") from None
+                # 原件仍可提取文字时显式标明简版，不把它当作排版成功。
         result = subprocess.run(
-            [sys.executable, "-I", str(Path(__file__).resolve()), ext, str(page), str(sheet), str(int(agent))],
+            [sys.executable, "-I", str(Path(__file__).resolve()), ext, str(page), str(sheet),
+             str(int(agent)), str(int(thumbnails))],
             input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", timeout=15,
             env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1"},
         )
@@ -41,18 +53,20 @@ def preview(filename, content, *, page=1, sheet=0, agent=False):
         data = json.loads(result.stdout)
         if "error" in data:
             raise bad_request(data["error"])
-        return {"filename": filename, "size": len(content), **data}
+        return {"filename": filename, "size": original_size, **data}
     except (subprocess.TimeoutExpired, OSError, ValueError):
         raise bad_request("预览超时或文件过于复杂，可以下载原件查看") from None
     finally:
         SLOTS.release()
 
 
-def excerpt(filename, content, *, page, sheet, row=None):
+def excerpt(filename, content, *, page, sheet, row=None, user_id=0, layout=False):
     """仅在发送引用时从原文件重读。引用行号对应界面页码，不受筛选、排序影响。"""
     from app.core.response import bad_request
     ext = Path(filename).suffix.lower()[1:]
-    item = preview(filename, content, page=page, sheet=sheet, agent=ext in RASTER | {"pdf"})
+    item = preview(filename, content, page=page, sheet=sheet, user_id=user_id, agent=ext in RASTER | OFFICE | {"pdf"})
+    if layout and not item.get("layout"):
+        raise bad_request("原版式暂不可用，请重新预览并核对页码后再引用")
     reference = {"filename": filename, "page": page, "kind": item["kind"]}
     if item["kind"] == "table":
         # 模型每页行数小于界面，引用使用物理行号而非界面页码。
@@ -177,7 +191,7 @@ def _document(content, page, agent):
         if len(blocks) > start + limit:
             break
     return dict(kind="document", blocks=blocks[start:start + limit], more=len(blocks) > start + limit,
-                clipped=clipped, note="正文与表格按内容分段，图片和排版请查看原件")
+                clipped=clipped, layout=False, note="排版未完成，暂时仅显示文字和表格，分段与原页码不同。")
 
 
 def _slides(content, page):
@@ -198,10 +212,41 @@ def _slides(content, page):
 
     blocks.extend(islice(visit(slide.shapes), 101))
     return dict(kind="slides", pages=len(deck.slides), blocks=blocks[:100], clipped=len(blocks) > 100,
-                note="逐页显示幻灯片文字与表格，图形和版式请查看原件")
+                layout=False, note="排版未完成，暂时仅显示幻灯片文字和表格。")
 
 
-def _render(ext, content, page, sheet, agent):
+def _office_page(content, page, kind, agent, thumbnails):
+    import pymupdf
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        if doc.needs_pass or page > len(doc):
+            raise Unavailable("该文档已加密或页码超出范围")
+        item = doc[page - 1]
+        rect = item.rect
+        text = item.get_text(sort=True).strip()
+        limit = 6000 if agent else 24000
+        result = dict(kind=kind, layout=True, pages=len(doc), text=text[:limit], text_clipped=len(text) > limit,
+                      width=round(rect.width, 2), height=round(rect.height, 2))
+        if agent:
+            result["clipped"] = result["text_clipped"]
+            result["note"] = "只提取本页文字层，不能据此推断未识别的图片内容。"
+            return result
+
+        def raster(target, longest, quality):
+            scale = min(6, longest / max(target.rect.width, target.rect.height))
+            pixmap = target.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, alpha=False)
+            return base64.b64encode(pixmap.tobytes("jpg", jpg_quality=quality)).decode()
+
+        result["image"] = raster(item, 2600, 95)
+        if thumbnails and len(doc) > 1:
+            start = ((page - 1) // 6) * 6
+            result["thumbnails"] = [{"page": i + 1, "image": raster(doc[i], 176, 80)}
+                                    for i in range(start, min(start + 6, len(doc)))]
+        return result
+
+
+def _render(ext, content, page, sheet, agent, thumbnails=False):
+    if ext in {"office-document", "office-slides"}:
+        return _office_page(content, page, ext.removeprefix("office-"), agent, thumbnails)
     if ext in {"docx", "xlsx", "pptx"}:
         _check_office(content)
     if ext in TABLE:
@@ -256,7 +301,9 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024**2,) * 2)
     try:
         index = int(sys.argv[2])
-        result = _render(sys.argv[1], sys.stdin.buffer.read(MAX_SIZE + 1), index, int(sys.argv[3]), bool(int(sys.argv[4])))
+        limit = 96 * 1024**2 if sys.argv[1].startswith("office-") else MAX_SIZE
+        result = _render(sys.argv[1], sys.stdin.buffer.read(limit + 1), index, int(sys.argv[3]),
+                         bool(int(sys.argv[4])), bool(int(sys.argv[5])))
         if index > result.get("pages", index):
             raise Unavailable("页码超出范围")
         result["page"] = index

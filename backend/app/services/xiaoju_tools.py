@@ -37,11 +37,22 @@ def spec(name, description, properties=None, required=None):
 
 
 TOOL_SPECS = [
+    spec("prepare_task_feedback", "根据运营项目名称和任务名称直接查找有权反馈的真实任务，核对进展并准备可编辑确认卡。未确认绝不提交。用户已指定反馈原文时逐字保留，不用补造原因、完成情况或百分比。", {
+        "next_action": {"type": "string", "maxLength": 160, "description": "用户原始要求中必须等本步确认后才能办理的下一步，单步任务留空。"},
+        "project_name": {"type": "string", "minLength": 1, "maxLength": 128},
+        "task_title": {"type": "string", "minLength": 1, "maxLength": 160},
+        "content": {"type": "string", "minLength": 1, "maxLength": 6000},
+        "next_step": {"type": "string", "maxLength": 6000},
+        "incomplete_reason": {"type": "string", "maxLength": 6000},
+        "status": {"type": "string", "enum": ["todo", "doing", "blocked", "done"]},
+        "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+    }, ["project_name", "task_title", "content"]),
     spec("list_business_capabilities", "查找当前账号能真实执行的全部业务功能。财务、合同商机、项目、市场、人事、客服、标书、知识库、系统管理均可；按 query/area 缩小范围。", {
         "query": {"type": "string", "default": ""}, "area": {"type": "string", "default": ""}}),
     spec("describe_business_operation", "读取业务功能的完整参数、文件字段、默认值和是否需要确认。执行前先读取，不能猜测字段或记录编号。", {
         "operation_id": {"type": "string"}}, ["operation_id"]),
-    spec("execute_business_operation", "真实调用当前工作台业务服务。查询、报表和可撤回登记直接执行；重要操作先产生具体执行单，尚未写入，必须等待用户点击确认。", {
+    spec("execute_business_operation", "真实调用当前工作台业务服务。查询和报表直接执行。新增、修改和发送等业务写入先准备确认卡，等待用户核对后执行。", {
+        "next_action": {"type": "string", "maxLength": 160, "description": "用户原始要求中必须等本步确认后才能办理的下一步，单步任务留空。"},
         "operation_id": {"type": "string"}, "request": {"type": "object", "properties": {
             "path": {"type": "object", "additionalProperties": True}, "query": {"type": "object", "additionalProperties": True},
             "body": {"anyOf": [{"type": "object", "additionalProperties": True}, {"type": "array", "items": {}}, {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "null"}]},
@@ -191,8 +202,21 @@ class XiaoJuTools:
     def business(self):
         if self._business is None:
             from app.services.xiaoju_business import BusinessExecutor
-            self._business = BusinessExecutor(self.user_id, self.task_id, self.workflow_id, self.intent, not self.allow_writes)
+            self._business = BusinessExecutor(self.user_id, self.task_id, self.workflow_id, self.intent, not self.allow_writes, confirm_writes=True)
         return self._business
+
+    def prepare_task_feedback(self, project_name, task_title, content, next_step=None, incomplete_reason=None,
+                              status=None, progress=None, next_action=""):
+        from app.services.xiaoju_drafts import find_feedback_task
+        found = find_feedback_task(self.user_id, project_name, task_title)
+        if not found["ok"]:
+            return found
+        task = found["task"]
+        body = {"content": content, "status": status or task["status"], "expected_revision": task["revision"]}
+        for key, value in (("next_step", next_step), ("incomplete_reason", incomplete_reason), ("progress", progress)):
+            if value is not None:
+                body[key] = value
+        return self.execute_business_operation("operations.operation_feedback", {"path": {"task_id": task["id"]}, "body": body}, next_action)
 
     def list_business_capabilities(self, query="", area=""):
         return self.business.discover(query, area)
@@ -200,8 +224,8 @@ class XiaoJuTools:
     def describe_business_operation(self, operation_id):
         return self.business.describe(operation_id)
 
-    def execute_business_operation(self, operation_id, request=None):
-        result = self.business.execute(operation_id, request)
+    def execute_business_operation(self, operation_id, request=None, next_action=""):
+        result = self.business.execute(operation_id, request, next_action=redact(next_action or "")[:160])
         self.business_errors = [item for item in self.business_errors if item.get("operation_id") != operation_id]
         return result
 
@@ -249,7 +273,7 @@ class XiaoJuTools:
                     return {"ok": False, "message": "当前账号无法查看和使用工作台，请联系管理员单独配置权限"}
                 if self._credential_version != password_version(user.password_hash):
                     return {"ok": False, "message": "账号密码已更新，请重新发起任务"}
-                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "render_chart_artifact", "render_table_artifact", "create_office_document"}:
+                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact", "render_table_artifact", "create_office_document"}:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
             if name in {"render_chart_artifact", "render_table_artifact", "create_office_document"} and self.unverified_currency(args):
                 return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}

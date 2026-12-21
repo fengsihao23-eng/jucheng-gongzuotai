@@ -9,14 +9,18 @@
 | 文件 | 可用操作 |
 | --- | --- |
 | XLSX、XLS、CSV、TSV | 选择工作表、翻页、筛选本页、复制、点击行号引用。每页 80 行，最多展示 80 列，XLSX 读取已保存的值 |
-| DOCX | 按文档顺序显示正文、标题和表格 |
-| PPTX | 按幻灯片顺序查看文字和表格 |
+| DOC、DOCX | 按页面查看正文、页眉页脚、图片、表格、图表与多栏排版 |
+| PPT、PPTX | 保留幻灯片宽高比、背景、图表、内嵌图片、形状和隐藏页 |
 | PDF | 翻页和缩放。小聚可提取文字层，扫描页需要另行识别 |
 | PNG、JPG、JPEG | 查看和缩放图片。预览本身不执行文字识别 |
 | TXT、Markdown | 分段阅读。Markdown 可以切换排版与原文 |
 | 工作区内的代码、HTML 和 JSON | 按纯文本预览，不运行代码或网页 |
 
-Word 和演示文稿的图片、图形、版式以原件为准。单文件上限 50 MB，解压后的 Office 内容超过 128 MB、复杂度过高、加密或无法识别的文件可下载原件核对。每页有内容截取提示，局部结果不能代替全表统计。
+Word 和演示文稿由服务端的 LibreOffice 排版为静态页面。点击缩略图、输入页码或按左右方向键翻页，可切换整页与适宽、放大拖动、复制文字和引用当前页提问。缩略图每组六页。模型按同一页面读取文字层，无法从文字层确认的图片内容须另行识别。
+
+缺少原字体时使用替代字体，换行、个别图形和分页可能与 Microsoft Office 有差异。静态预览不播放动画、音视频或加载外链。新版格式在无法排版时会明确提示文字简版，不能用简版的分段代替原页码。
+
+单文件上限 50 MB，解压后的 Office 内容超过 128 MB、复杂度过高、加密或无法识别的文件可下载原件核对。每页有内容截取提示，局部结果不能代替全表统计。
 
 ## 引用与导出
 
@@ -29,3 +33,12 @@ Word 和演示文稿的图片、图形、版式以原件为准。单文件上限
 预览接口为 `POST /api/v1/assistant/files/preview`。上传件按账号验证，工作文件走原会话读取逻辑，业务文件同时检查回执归属、回执文件清单和原件访问授权。预览按页处理，不调用外部文档预览服务。账号权限、连接或工作文件改变后应重新查询。没有数据库结构变更。
 
 后端在独立的 `TEST_DB` 运行 `tests/test_assistant.py` 和 `tests/test_xiaoju*.py`。前端在本地测试站点运行 `acceptance/xiaoju-replies.mjs` 与 `acceptance/xiaoju-preview.mjs`。后者要求 `/health` 返回 test，配置 WEB 指向本地前端。可指定 XLSX 和 PDF 测试多工作表及多页 PDF，指定 SESSION_ID 复查同一演示账号的模型制表结果。RUN_REFERENCE=1 会提交合成表格单行问题到已配置的模型。
+
+
+## 部署和回归
+
+在 deploy 目录执行 \`docker compose --profile build build office-preview\`，为宿主机准备 \`jucheng-office-preview:1.0.0\`。可用 OFFICE_APT_MIRROR 指定 Debian 镜像源。该镜像按需运行，不开放端口、不挂载业务目录，进程使用非特权账号、只读根文件系统与断网临时目录。API 需要与小聚工作区相同的 Docker 访问能力。
+
+每次先验证原件访问权限，再按账号和内容摘要复用转换结果。临时 PDF 在 API 容器内复用 20 分钟，新转换时清理过期和超出 384 MB 总量的缓存。原件或身份发生变化时不会直接引用旧缓存。
+
+在 backend 目录执行 \`python -m tests.office_layout_samples /tmp\` 生成合成样本。在本地隔离测试站点运行 \`SAMPLES=/tmp WEB=http://127.0.0.1:15185 node acceptance/xiaoju-office-actions.mjs\`。RUN_ACTION=1 会在测试库创建模拟任务并实际确认反馈，RUN_CHAIN=1 额外核对后续 Word 纪要。

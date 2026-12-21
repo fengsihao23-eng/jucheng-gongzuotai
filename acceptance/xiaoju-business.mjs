@@ -49,7 +49,7 @@ async function finish(page, taskId) {
   assert.ok(terminal.has(task.state), '任务应在执行时限内结束')
   fs.writeFileSync(path.join(OUT, `${taskId}.json`), JSON.stringify(task, null, 2))
   console.log('TASK', taskId, task.state, task.steps.length, 'steps', task.message.slice(0, 120))
-  await page.waitForFunction(([id, state]) => { const card = document.querySelector('.execution-card'); return card?.dataset.taskId === id && card?.dataset.taskState === state }, [taskId, task.state], { timeout: 15000 })
+  await page.waitForFunction(([id, state]) => { return [...document.querySelectorAll('.execution-card')].some(card => card.dataset.taskId === id && card.dataset.taskState === state) }, [taskId, task.state], { timeout: 15000 })
   return task
 }
 async function ask(page, text) {
@@ -60,20 +60,32 @@ async function ask(page, text) {
   assert.equal(created.code, 0, created.message)
   return finish(page, created.data.id)
 }
+async function approveCard(page, task) {
+  assert.equal(task.state, 'awaiting_confirmation')
+  const action = task.business_actions.find(a => a.state === 'pending')
+  assert.ok(action)
+  const next = action.continue_workflow && page.waitForResponse(r => r.url().endsWith('/assistant/tasks') && r.request().method() === 'POST')
+  const decision = page.waitForResponse(r => r.url().endsWith('/actions/' + action.id + '/confirm'))
+  await page.locator('.business-action.pending').getByRole('button', { name: '确认执行', exact: true }).click()
+  assert.equal((await (await decision).json()).data.action.state, 'executed')
+  return finish(page, next ? (await (await next).json()).data.id : task.id)
+}
 function actual(task) { return (task.business_results || []).filter((item) => item.ok && item.result_id) }
 
 try {
   const page = await pageFor()
-  const first = await ask(page, `帮我登记客服工单：客户为小聚端到端-${marker}，问题是教学楼录播主机无法联网，来源渠道电话。登记后查询这张工单，返回工单号。`)
+  const ticketDraft = await ask(page, `帮我登记客服工单：客户为小聚端到端-${marker}，问题是教学楼录播主机无法联网，来源渠道电话。登记后查询这张工单，返回工单号。`)
+  const first = await approveCard(page, ticketDraft)
   check('Pi 实际调用工单业务，生成数据库回执', first.state === 'succeeded' && actual(first).some((r) => r.operation_id === 'service.register' || r.operation_id === 'mcp.cs.ticket_register'))
   const tickets = await request(`/service/tickets?keyword=${encodeURIComponent('小聚端到端-' + marker)}`, page.headers)
   check('工单确实写入且只有一张', tickets.total === 1)
   const ticket = tickets.items[0]
   check('聊天展示业务执行回执', await page.getByLabel('业务执行回执').count() > 0)
+  await page.locator('.receipts summary').first().click()
   await page.getByRole('button', { name: '查看完整结果' }).first().click()
   await page.locator('.result-details').waitFor()
   await page.screenshot({ path: path.join(OUT, 'ticket-created.png'), animations: 'disabled' })
-  const follow = await ask(page, '把刚才这张工单状态改成排查中，更新后核对状态。')
+  const follow = await approveCard(page, await ask(page, '把刚才这张工单状态改成排查中，更新后核对状态。'))
   const updated = await request(`/service/tickets/${ticket.id}`, page.headers)
   check('连续对话使用前文编号，更新同一工单', follow.state === 'succeeded' && updated.status === 2 && follow.workflow_id === first.workflow_id)
 
@@ -95,7 +107,7 @@ try {
   let contracts = await request(`/contracts?keyword=${number}`, page.headers)
   check('点击确认前数据库未写入', contracts.total === 0)
   const confirmationCard = page.getByLabel('业务操作确认单').filter({ hasText: '合同' }).first()
-  await confirmationCard.getByRole('button', { name: /等待你确认/ }).click()
+  check('确认卡默认展开', await confirmationCard.getByRole('button', { name: /等待你确认/ }).getAttribute('aria-expanded') === 'true')
   check('展开确认单展示实际金额与目标内容', (await confirmationCard.innerText()).includes('12000'))
   await page.screenshot({ path: path.join(OUT, 'contract-confirmation.png'), animations: 'disabled' })
   const continuationResponse = page.waitForResponse((r) => r.url().endsWith('/assistant/tasks') && r.request().method() === 'POST')
@@ -112,7 +124,7 @@ try {
   await page.locator('input[type=file][accept*=".xlsx"]').setInputFiles({ name: '客户清单.csv', mimeType: 'text/csv', buffer: Buffer.from('客户,金额\n南山学校,1200\n海珠学校,2400\n') })
   await page.getByText('客户清单.csv', { exact: true }).waitFor()
   const preview = await ask(page, '读取我上传的附件，预览 CSV 里的客户和金额，不做导入。')
-  check('上传的业务文件能由 Pi 实际读取', actual(preview).some((r) => r.operation_id === 'attachments.preview' && r.data.rows.length === 2))
+  check('上传的业务文件能由 Pi 实际读取', actual(preview).some((r) => r.operation_id === 'attachments.preview' && r.data.sheets?.[0]?.rows?.length === 3))
 
   const staff = await pageFor('zengli', 390)
   const own = await ask(staff, '查询我提交的待办审批，按实际结果回答。')

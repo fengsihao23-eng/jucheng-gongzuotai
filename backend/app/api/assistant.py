@@ -56,6 +56,8 @@ class PreviewBody(BaseModel):
     page: int = Field(default=1, ge=1, le=10000)
     sheet: int = Field(default=0, ge=0, lt=1000)
     row: int | None = Field(default=None, ge=1, le=800000)
+    thumbnails: bool = False
+    layout: bool = False
 
 
 class ChatBody(BaseModel):
@@ -99,7 +101,7 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
         if ref.source == "upload" and ref.id not in body.attachment_ids:
             raise bad_request("请重新选择要引用的附件")
         filename, content = _preview_content(ref, request, p, db)
-        reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row)
+        reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout)
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
                      session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference))
@@ -235,7 +237,7 @@ def business_capabilities(query: str = Query("", max_length=200), area: str = Qu
                           offset: int = Query(0, ge=0), limit: int = Query(70, ge=1, le=100),
                           p: Principal = Depends(get_principal)):
     from app.services.xiaoju_business import BusinessExecutor
-    return ok(BusinessExecutor(p.id).discover(query, area, offset=offset, limit=limit, browse=True))
+    return ok(BusinessExecutor(p.id, confirm_writes=True).discover(query, area, offset=offset, limit=limit, browse=True))
 
 
 @router.post("/business/files")
@@ -262,7 +264,7 @@ def preview_assistant_file(body: PreviewBody, request: Request, p: Principal = D
                            db: Session = Depends(get_db)):
     from app.services.xiaoju_preview import preview
     filename, content = _preview_content(body, request, p, db)
-    return ok(preview(filename, content, page=body.page, sheet=body.sheet),
+    return ok(preview(filename, content, page=body.page, sheet=body.sheet, user_id=p.id, thumbnails=body.thumbnails),
               headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
@@ -313,13 +315,30 @@ def business_action(action_id: str, p: Principal = Depends(get_principal)):
 
 class ActionDecision(BaseModel):
     approve: bool
+    version: int = Field(default=0, ge=0)
+
+
+class ActionEdits(BaseModel):
+    model_config = {"extra": "forbid"}
+    version: int = Field(ge=0)
+    changes: dict[str, str | int | list[int] | None] = Field(default_factory=dict, max_length=100)
+    reopen: bool = False
+
+
+@router.patch("/business/actions/{action_id}")
+def revise_business_action(action_id: str, body: ActionEdits, p: Principal = Depends(get_principal)):
+    from app.services.xiaoju_business import revise
+    from app.services.xiaoju_service import record_confirmation
+    action = revise(action_id, p.id, body.version, body.changes, reopen=body.reopen)
+    record_confirmation(action, None, p.id)
+    return ok(action)
 
 
 @router.post("/business/actions/{action_id}/confirm")
 def confirm_business_action(action_id: str, body: ActionDecision, p: Principal = Depends(get_principal)):
     from app.services.xiaoju_business import confirm
     from app.services.xiaoju_service import record_confirmation
-    result = confirm(action_id, p.id, body.approve)
+    result = confirm(action_id, p.id, body.approve, body.version)
     record_confirmation(result["action"], result["result"], p.id)
     return ok(result)
 

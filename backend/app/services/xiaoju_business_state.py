@@ -14,7 +14,7 @@ from app.core.response import bad_request, forbidden, not_found
 from app.services.xiaoju_tools import private_bytes, private_write
 
 MAX_FILE = 50 * 1024 * 1024
-FILE_TYPES = {".xlsx", ".xls", ".csv", ".tsv", ".docx", ".pptx", ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg"}
+FILE_TYPES = {".xlsx", ".xls", ".csv", ".tsv", ".doc", ".docx", ".ppt", ".pptx", ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg"}
 
 
 def root():

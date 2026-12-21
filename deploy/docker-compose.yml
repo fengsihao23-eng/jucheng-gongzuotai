@@ -38,6 +38,13 @@ services:
       - ../frontend/dist:/usr/share/nginx/html:ro
       - ./certs:/etc/nginx/certs:ro
     depends_on: [api]
+  office-preview:
+    image: jucheng-office-preview:1.0.0
+    build:
+      context: ../backend/office_preview
+      args:
+        APT_MIRROR: ${OFFICE_APT_MIRROR:-}
+    profiles: [build]
   xiaoju-workspace:
     image: jucheng-xiaoju-workspace:1.3.0
     build:

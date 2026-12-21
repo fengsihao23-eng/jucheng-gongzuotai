@@ -87,4 +87,5 @@ def feedback_payload(model, *, group_count=None, payload_label="反馈内容"):
         finally:
             await form.close()
 
+    parse.feedback_model = model  # 小聚用同一份表单定义做提交前校验。
     return parse

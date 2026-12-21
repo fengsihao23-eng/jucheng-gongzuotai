@@ -40,6 +40,8 @@
       <p v-if="!x.sessionFiles.length && !x.sessionArtifacts.length" class="hint">上传的附件、生成的文件和图表会显示在这里。</p>
     </div>
 
+    <OfficePages v-else-if="result?.layout" :key="file.key" :page="result" :filename="file.filename"
+      :loading="busy" :thumbs="thumbs" @turn="p => load(p, 0, true)" @ask="askAbout" />
     <template v-else>
       <div v-if="result" class="toolbar">
         <template v-if="result.kind === 'table'">
@@ -64,7 +66,7 @@
           <button v-if="isReply && file.task.artifacts?.length" type="button" class="text-btn" @click="x.downloadReport(file.task, 'xlsx')">导出 Excel</button>
         </template>
       </div>
-      <div v-if="busy" class="status" role="status"><el-icon class="is-loading"><Loading /></el-icon> 正在打开文件…</div>
+      <div v-if="busy" class="status" role="status"><el-icon class="is-loading"><Loading /></el-icon> {{ isOffice ? '正在排版文档，首次打开可能需要几秒…' : '正在打开文件…' }}</div>
       <div v-else-if="error" class="status" role="alert">
         <el-icon :size="34"><Document /></el-icon><span>{{ error }}</span>
         <div><button type="button" class="text-btn" @click="load(page, sheet)">重试</button>
@@ -101,6 +103,7 @@
       <div v-if="result" class="caption">
         <span v-if="result.kind === 'table'">{{ result.rows.length ? '第 ' + (result.start + 1) + '–' + (result.start + result.rows.length) + ' 行' : '0 行' }}{{ result.total != null ? ' / 共 ' + result.total + ' 行' : '' }} · 点击行号可引用</span>
         <span v-if="result.note">{{ result.note }}</span>
+        <button v-if="result.layout === false" type="button" class="text-btn" @click="load(1)">重新排版</button>
         <strong v-if="result.clipped">部分内容超出预览范围，请下载原件核对。</strong>
       </div>
       <footer v-if="result">
@@ -120,6 +123,8 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Download, Close, CopyDocument, FullScreen, Loading, Document, Plus, Minus, TopRight, TrendCharts, Grid } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import OfficePages from './OfficePages.vue'
 import api from '@/api/client'
 import FileCards from './FileCards.vue'
 import ReplyContent from './ReplyContent.vue'
@@ -131,6 +136,8 @@ const emit = defineEmits(['focus-input'])
 const x = inject('xiaoju')
 const panel = ref(), close = ref(), width = ref(47)
 const file = computed(() => x.selectedFile)
+const isOffice = computed(() => ['DOC', 'DOCX', 'PPT', 'PPTX'].includes(fileType(file.value?.filename)))
+const thumbs = shallowRef([])
 const isReply = computed(() => file.value?.source === 'reply')
 const result = shallowRef(null), busy = ref(false), error = ref(''), page = ref(1), sheet = ref(0)
 const zoom = ref(100), raw = ref(false), filter = ref(''), currentRow = ref(0), search = ref(''), fetching = ref(false)
@@ -159,10 +166,13 @@ function resize(e) {
 
 watch(filter, () => { currentRow.value = 0 })
 let controller
-async function load(p = 1, s = 0) {
+async function load(p = 1, s = 0, turning = false) {
   controller?.abort()
   const f = file.value
-  result.value = null
+  if (!turning) {
+    result.value = null
+    thumbs.value = []
+  }
   error.value = filter.value = ''
   page.value = p
   sheet.value = s
@@ -179,10 +189,18 @@ async function load(p = 1, s = 0) {
   try {
     const data = await api.post('/assistant/files/preview', {
       source: f.source, id: f.id, path: f.path || '', file_id: f.file_id, page: p, sheet: s,
-    }, { signal: request.signal, silent: true })
-    if (!request.signal.aborted) result.value = data
+      thumbnails: isOffice.value && !thumbs.value.some(t => t.page === p),
+    }, { signal: request.signal, silent: true, timeout: 75000 })
+    if (request.signal.aborted) return
+    if (turning && !data.layout) throw new Error('暂时无法加载该页，请重试。')
+    if (data.thumbnails) thumbs.value = data.thumbnails
+    result.value = data
   } catch (err) {
-    if (!request.signal.aborted) error.value = err.message || '暂时无法预览，请下载原件。'
+    if (request.signal.aborted) return
+    if (turning && result.value) {
+      page.value = result.value.page
+      ElMessage.warning(err.message || '暂时无法加载该页，请重试。')
+    } else error.value = err.message || '暂时无法预览，可以重试或下载原件。'
   } finally {
     if (!request.signal.aborted) busy.value = false
   }
@@ -231,10 +249,10 @@ function askAbout(manual) {
     location = '的工作表「' + data.sheets[sheet.value] + '」'
     if (currentRow.value) location += '第 ' + currentRow.value + ' 行'
     else if (page.value > 1) location += '第 ' + (data.start + 1) + ' 行起'
-  } else if (['pdf', 'slides'].includes(data.kind)) location = '第 ' + page.value + ' 页'
+  } else if (data.layout || ['pdf', 'slides'].includes(data.kind)) location = '第 ' + page.value + ' 页'
   else if (page.value > 1 || data.more) location = '第 ' + page.value + ' 段'
   x.referenceFile(file.value, location, manual ? '' : '请提取关键结论、数字和待办，标注每项依据的出处。', {
-    page: page.value, sheet: sheet.value, row: currentRow.value || undefined,
+    page: page.value, sheet: sheet.value, row: currentRow.value || undefined, layout: data.layout,
   })
   if (props.overlay || window.innerWidth < 1050) x.closePreview()
   nextTick(() => emit('focus-input'))

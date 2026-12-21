@@ -409,6 +409,14 @@ def operations():
             for part in params.values(): part["additionalProperties"] = False
             schema = {**params, "body": resolve(content.get(content_type, {}).get("schema", {}), components),
                       "body_required": data.get("requestBody", {}).get("required", False), "content_type": content_type}
+            # 多个反馈接口通过 Depends 接收 JSON 或带附件的表单，默认 OpenAPI 可能没有 body。
+            for dep in route.dependant.dependencies:
+                model = getattr(dep.call, "feedback_model", None)
+                if model is not None:
+                    from app.api.feedback_payload import attachment_request_schema
+                    body = attachment_request_schema(model)["requestBody"]["content"]["application/json"]["schema"]
+                    schema.update(body=body, body_required=True, content_type="application/json")
+                    break
             if op_id == "wecom_console.call":
                 # The model cannot grant its own approval. The executor injects it after the user's click.
                 schema["body"]["properties"].pop("confirm", None)
@@ -433,6 +441,9 @@ def operations():
                          param.default if param.default is not inspect.Parameter.empty else ...)
                   for name, param in inspect.signature(impl).parameters.items() if name not in {"db", "p"}}
         params_model = create_model("Xiaoju_" + code.replace(".", "_"), **fields)
+        if code == "ops.task_feedback":
+            from app.schemas.operations import FeedbackIn
+            params_model = create_model("OpsFeedbackConfirmation", __base__=FeedbackIn, task_id=(int, ...))
         module = mcp_modules[code.split(".")[0]]
         effect = "confirm" if code in {"fin.bank_flow_sync", "crm.contract_register", "proj.milestone_update", "ops.task_create", "ops.task_feedback", "ops.task_review"} else "query" if code in {"oa.pending_approvals", "board.compare", "kb.search", "ops.project_status"} else "execute"
         op_id = "mcp." + code

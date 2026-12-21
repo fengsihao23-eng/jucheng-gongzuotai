@@ -62,7 +62,11 @@ def test_sheet_pagination_and_agent_access(account):
     assert "start" not in receipt["data"]
 
 
-def test_pdf_slides_and_image():
+def test_pdf_slides_and_image(monkeypatch):
+    from app.services import xiaoju_office_render as renderer
+    def unavailable(*_):
+        raise renderer.RenderUnavailable()
+    monkeypatch.setattr(renderer, "office_pdf", unavailable)
     import pymupdf
     from pptx import Presentation
     from PIL import Image
@@ -92,7 +96,11 @@ def test_bad_files_do_not_leak_parsing_details():
     assert preview("金额.csv", '学校,"甲,乙"\nA,100'.encode("gb18030"))["rows"][0][1] == "甲,乙"
 
 
-def test_office_output_and_workspace_access(account, login, client, tmp_path):
+def test_office_output_and_workspace_access(account, login, client, tmp_path, monkeypatch):
+    from app.services import xiaoju_office_render as renderer
+    def unavailable(*_):
+        raise renderer.RenderUnavailable()
+    monkeypatch.setattr(renderer, "office_pdf", unavailable)
     from openpyxl import load_workbook
     sid = sessions.create(account)["id"]
     tools = xiaoju_tools.XiaoJuTools(account, session_id=sid)
@@ -115,7 +123,9 @@ def test_office_output_and_workspace_access(account, login, client, tmp_path):
     for path in ("link.txt", "../secret.txt", "/secret.txt"):
         assert client.post(PREVIEW, json={**query, "path": path}, headers=login("admin")).status_code in {403, 404}
     name, content = office.build("汇报", "docx", "## 本月\n\n**核实**金额", tools.artifacts)
-    blocks = preview(name, content)["blocks"]
+    simplified = preview(name, content)
+    assert simplified["layout"] is False and "排版" in simplified["note"]
+    blocks = simplified["blocks"]
     assert blocks[0]["text"] == "汇报" and blocks[-1]["cells"][1] == "=1+2"
 
 

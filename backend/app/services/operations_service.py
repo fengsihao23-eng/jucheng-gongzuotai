@@ -615,12 +615,8 @@ def effective_task_progress(task, reported=None):
     return min(99, max(task.progress if reported is None else reported, node_progress))
 
 
-def feedback(db, p, task_id, body, *, uploads=None):
-    task = get_task(db, p, task_id, lock=True)
-    project = get_project(db, p, task.project_id, lock=True)
-    active(project)
-    if not can_feedback(db, p, project, task):
-        raise forbidden("当前账号没有这条运营任务的反馈权限")
+def validate_feedback(task, body):
+    """确认卡与最终写入复用同一套进度、版本及节点约束。"""
     if body.expected_revision is not None and task.revision != body.expected_revision:
         raise conflict("任务在反馈期间已更新，请核对最新进展后再提交")
     if task.status == "done":
@@ -637,6 +633,16 @@ def feedback(db, p, task_id, body, *, uploads=None):
         raise bad_request("请先确认所有阶段节点完成，再提交任务完成结果")
     if body.status != "done" and body.progress == 100:
         raise bad_request("进度 100% 时请选择已完成，并确认所有节点")
+    return requested, nodes
+
+
+def feedback(db, p, task_id, body, *, uploads=None):
+    task = get_task(db, p, task_id, lock=True)
+    project = get_project(db, p, task.project_id, lock=True)
+    active(project)
+    if not can_feedback(db, p, project, task):
+        raise forbidden("当前账号没有这条运营任务的反馈权限")
+    requested, nodes = validate_feedback(task, body)
     before = snapshot(task, TASK_FIELDS)
     completed = []
     for node_id in requested:
