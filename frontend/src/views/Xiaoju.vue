@@ -308,7 +308,9 @@ async function pingModel() {
   if (pinging.value) return
   pinging.value = true
   try {
-    const res = await api.post('/assistant/ping', { model: selectedModel.value || null }, { silent: true })
+    const model = selectedModel.value || null
+    const res = await api.post('/assistant/ping', { model }, { silent: true })
+    if (model !== (selectedModel.value || null)) return
     pingState.value = res
     if (res.reachable) ElMessage.success(`${shortModelName(res.model)} 连通正常（${res.latency_ms}ms）`)
     else ElMessage.warning(`模型暂未连通：${res.error || '请检查网关或账号状态'}`)

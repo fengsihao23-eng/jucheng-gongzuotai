@@ -147,3 +147,21 @@ def test_cancel_is_idempotent_and_steering_stops(idle, client, login):
     assert client.post(url + "/steer", headers=headers, json={"message": "补充一句"}).status_code == 400
     messages = data(client.get(API + "/sessions/" + initial["session_id"], headers=headers))["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("body,ok", [
+    ({"content": [{"type": "text", "text": "OK"}]}, True),
+    ({"choices": [{"message": {"content": "OK"}}]}, True),
+    ({"content": [{"type": "text", "text": "  "}]}, False),
+    ({"content": [{"type": "thinking"}]}, False),
+    ({"error": {"message": "provider refused"}, "content": "error"}, False),
+    ({}, False),
+])
+def test_ping_requires_actual_reply(monkeypatch, body, ok):
+    import httpx
+    monkeypatch.setattr(settings, "llm_model", "review-test")
+    monkeypatch.setattr(settings, "assistant_models", "review-test")
+    monkeypatch.setattr(settings, "llm_base_url", "http://127.0.0.1:1/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "local-example")
+    monkeypatch.setattr(httpx.Client, "post", lambda *a, **kw: httpx.Response(200, json=body))
+    assert service.ping_model()["reachable"] is ok

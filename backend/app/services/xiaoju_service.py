@@ -113,36 +113,31 @@ def ping_model(model_id: str | None = None) -> dict:
     use_anthropic = raw_base.endswith("/messages") or "ai.ctaigw.cn" in raw_base.lower()
     started = time.monotonic()
     try:
-        with httpx.Client(timeout=18) as client:
-            if use_anthropic:
-                url = raw_base if raw_base.endswith("/messages") else f"{raw_base}/messages"
-                resp = client.post(
-                    url,
-                    headers={"x-api-key": settings.llm_api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
-                    json={"model": target, "max_tokens": 256, "messages": [{"role": "user", "content": f"请简短回复：连通正常（{target}）。"}]},
-                )
-            else:
-                url = raw_base if raw_base.endswith("/chat/completions") else f"{raw_base}/chat/completions"
-                resp = client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"},
-                    json={"model": target, "max_tokens": 128, "messages": [{"role": "user", "content": f"请简短回复：连通正常（{target}）。"}]},
-                )
+        endpoint = "/messages" if use_anthropic else "/chat/completions"
+        url = raw_base if raw_base.endswith(endpoint) else raw_base + endpoint
+        headers = ({"x-api-key": settings.llm_api_key, "anthropic-version": "2023-06-01"} if use_anthropic
+                   else {"Authorization": f"Bearer {settings.llm_api_key}"})
+        # 推理型模型也需有足够的输出预算。网关返回 200 不代表模型已回复。
+        with httpx.Client(timeout=25) as client:
+            resp = client.post(url, headers=headers, json={
+                "model": target, "max_tokens": 1024, "messages": [{"role": "user", "content": "只回复 OK 两个字母。"}]})
         latency_ms = max(1, int((time.monotonic() - started) * 1000))
         body = resp.json() if "json" in resp.headers.get("content-type", "").lower() else {}
-        if resp.status_code >= 400:
-            err = (body.get("error") or {}).get("message") if isinstance(body, dict) else None
-            return {"reachable": False, "model": target, "latency_ms": latency_ms, "reply": "", "error": redact(str(err or f"HTTP {resp.status_code}"))[:240]}
-        reply = ""
-        if isinstance(body, dict):
-            if isinstance(body.get("content"), list):
-                reply = "\n".join(b.get("text", "") for b in body["content"] if isinstance(b, dict) and b.get("type") == "text").strip()
-            if not reply and isinstance(body.get("choices"), list) and body["choices"]:
-                reply = str((body["choices"][0].get("message") or {}).get("content") or "").strip()
-        return {"reachable": True, "model": body.get("model") or target, "latency_ms": latency_ms, "reply": redact(reply)[:200], "error": None}
-    except Exception as exc:  # noqa: BLE001
+        if not isinstance(body, dict) or resp.status_code >= 400 or body.get("error"):
+            return {"reachable": False, "model": target, "latency_ms": latency_ms, "reply": "",
+                    "error": f"模型网关请求未成功（HTTP {resp.status_code}）"}
+        content = body.get("content")
+        if not content and isinstance(body.get("choices"), list) and body["choices"]:
+            content = (body["choices"][0].get("message") or {}).get("content")
+        if isinstance(content, list):
+            content = "\n".join(b["text"] for b in content if isinstance(b, dict) and
+                                b.get("type") == "text" and isinstance(b.get("text"), str))
+        reply = content.strip() if isinstance(content, str) else ""
+        return {"reachable": bool(reply), "model": target, "latency_ms": latency_ms, "reply": redact(reply)[:200],
+                "error": None if reply else "网关已响应，但模型没有返回可用文字，请重试或切换模型"}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return {"reachable": False, "model": target, "latency_ms": max(1, int((time.monotonic() - started) * 1000)),
-                "reply": "", "error": redact(str(exc))[:240]}
+                "reply": "", "error": "未收到有效的模型响应，请稍后重试"}
 
 
 def task_root():
