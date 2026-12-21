@@ -2,6 +2,7 @@
 from typing import Literal
 
 from datetime import date
+from decimal import Decimal
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
@@ -171,6 +172,41 @@ class ContractReportQueryIn(BaseModel):
     year: str = Field(default='', max_length=16)
     start: str = Field(default='', max_length=16)
     end: str = Field(default='', max_length=16)
+
+
+class ReceiptPaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    date: date
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+
+
+class ReceiptReviewIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    revision: str = Field(min_length=1, max_length=64)
+    expected_review_id: int | None = Field(default=None, gt=0)
+    action: Literal["confirm", "exclude", "detail", "reopen"]
+    reason: str = Field(min_length=1, max_length=500)
+    payments: list[ReceiptPaymentIn] = Field(default_factory=list, max_length=20)
+
+
+@router.get("/collections/receipt-review")
+def collection_receipt_review(period: str, p: Principal = Depends(require_menu("collections")),
+                              db: Session = Depends(get_db)):
+    from app.services.collection_receipt_review import listing
+
+    wb = svc.active_source(db, p, "collections")
+    if wb is None:
+        raise not_found("回款来源")
+    return ok(listing(db, wb, p, period), headers=HEADERS)
+
+
+@router.post("/collections/receipt-review/{issue_key}")
+def save_collection_receipt_review(issue_key: str, period: str, body: ReceiptReviewIn,
+                                   request: Request, p: Principal = Depends(require_menu("collections")),
+                                   db: Session = Depends(get_db)):
+    from app.services.collection_receipt_review import save
+
+    return ok(save(db, p, period, issue_key, body, ip=client_ip(request)), headers=HEADERS)
 
 
 class CollectionRequestIn(BaseModel):

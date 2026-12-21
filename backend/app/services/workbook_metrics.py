@@ -8,8 +8,10 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy.orm import object_session
+
 from app.core.response import bad_request
-from app.services import business_workbook as source
+from app.services import business_workbook as source, collection_receipt_review as review
 
 
 def between(rows, start, end):
@@ -47,10 +49,21 @@ MONTH_PAYMENT = re.compile(
     rf"(?:已完成(?P<completed>{REPORT_MONTH})回款|"
     rf"(?P<stated>{REPORT_MONTH})(?:回款已完成|已完成回款|已回款|已收款|已到账|计划外回款)):?(?P<detail>.+)"
 )
-COMPLETED_MONTH = re.compile(rf"已完成(?:{REPORT_MONTH})回款|(?:{REPORT_MONTH})(?:回款已完成|计划外回款)")
 SPORADIC_PROGRESS = re.compile(r"(?:属于?|已计入|计入)?小额零星回款:?(" + MONEY + r")")
-FORECAST = re.compile(r"预计|计划回款|拟回款|尚未|未到账|待付|待到账")
+FORECAST = re.compile(r"预计|预估|计划(?:回款|到账|收款)|拟(?:回款|到账)|尚未|暂未|还没|未(?:实际)?(?:收到|收款|回款|到账|入账|到帐)|待(?:付|到账|收款)|(?:如果|若)已|到账后|款未到|未打款")
 PROGRESS_DATE = re.compile(r"(?:20\d{2}[-/])?\d{1,2}[-/]\d{1,2}")
+
+ACTUAL_RECEIPT = re.compile(
+    COMPLETED_PAYMENT + rf"|已完成(?:{REPORT_MONTH})?回款|收到|收讫|到账|到帐|入账|进账|到款|款已到|已打款|打款成功|已收(?!票)|实收|"
+    r"零星(?:回|收)款|回款已完成|计划外回款"
+)
+PROGRESS_SEPARATOR = r"[;；。\n、]|(?<!\d)[,，]|[,，](?!\d{3}(?!\d))"
+CLUE_DATE = re.compile(
+    r"(?<!\d)(?:(?:(20\d{2})年)?(\d{1,2})月(\d{1,2})(?:日|号)|"
+    r"(?:(20\d{2})[-/])?(\d{1,2})[-/](\d{1,2}))(?!\d)"
+)
+CLUE_MONEY = re.compile(r"(?<![\d,./+-])(?:" + MONEY + r"|¥[0-9][0-9,]*(?:\.\d+)?)")
+
 
 
 def _dated_payments(text, period, *, require_year=False, allow_bare_return=False):
@@ -100,7 +113,7 @@ def _month_payment(text, period):
     return total
 
 
-def _receipt_rows(wb, sheet, row, col, period, payments):
+def _receipt_rows(wb, sheet, row, col, period, payments, *, evidence=None):
     number = row["row"]
     text = sheet.display(number, col)
     identity = source.workbook_identity(sheet.rows.get(row["group_row"]))
@@ -111,39 +124,111 @@ def _receipt_rows(wb, sheet, row, col, period, payments):
         receipt_key = (source.workbook_deletion_key(wb.id, sheet.id, "\n".join(
             (identity, period, *signature, str(occurrences[signature])))) if identity else None)
         value = source.decimal_text(payment)
-        yield {**row, "id": f"{sheet.id}:{number}:{col}:{index}", "date": when, "date_value": when,
+        kind, detail = (evidence or {}).get((when, payment), ("source", None))
+        yield {**row, "id": f"{sheet.id}:{number}:{col}:{period}:{index}:{kind}", "date": when, "date_value": when,
                "amount": value, "received": value, "outstanding": None, "progress": text,
-               "receipt_cell": f"{source.get_column_letter(col)}{number}", "deletion_key": receipt_key, "issues": []}
+               "receipt_cell": f"{source.get_column_letter(col)}{number}", "deletion_key": receipt_key,
+               "receipt_evidence": kind, "receipt_evidence_label": detail, "issues": []}
 
 
-def _progress_receipts(wb, sheet, col, period, corroborated):
-    rows, unresolved = [], []
-    note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile).get("note")
-    for row in sheet.source_items:
-        number = row["row"]
-        numeric = source.number(sheet.value(number, col))
-        text = sheet.display(number, col)
-        sporadic = SPORADIC_PROGRESS.match(source.layout.norm(text))
-        if numeric is not None:
-            events = [(None, numeric)]
+def _progress_evidence(text, period, confirmed, note):
+    """Read explicit receipts, then test alternate wording against independent records."""
+    clue_events, clues = [], []
+    # Keep an adjacent amount label with its dated receipt, e.g. “已入账，实收金额…”.
+    remark = re.sub(r"[,，][ \t]*(?=(?:实收(?:金额)?|到账金额|入账金额|回款金额|收款金额|金额)[：:\s¥￥]*\d)", "", text or "")
+    for clause in re.split(PROGRESS_SEPARATOR, remark):
+        part = source.layout.norm(clause)
+        if FORECAST.search(part):
+            continue
+        if paid := _dated_payments(clause, period):
+            clue_events.extend(paid)
+            continue
+        if not ACTUAL_RECEIPT.search(part):
+            continue
+        when, date_status = _clue_date(part, period)
+        if date_status == "other":
+            continue
+        remaining = CLUE_DATE.sub("", part)
+        amounts = [source.number(value) for value in CLUE_MONEY.findall(remaining)]
+        # A bare number can be a shorthand amount or reference. Ask for
+        # confirmation rather than borrowing a different amount by date alone.
+        if date_status == "ambiguous" or len(amounts) > 1 or (not amounts and re.search(r"[\d元万圆¥￥]", remaining)):
+            clues.append((None, None))
         else:
-            events = _dated_payments(text, period)
-            if not events and (payment := _month_payment(text, period)) is not None:
-                note = sheet.display(number, note_col) if note_col else None
-                days = {when for when, amount_ in _dated_payments(note, period, require_year=True) if amount_ == payment}
-                days.update(r["date"] for r in corroborated.get(number, []) if Decimal(r["amount"]) == payment)
-                events = [(next(iter(days)) if len(days) == 1 else None, payment)]
-            if not events and sporadic:
-                payment = source.number(sporadic[1])
-                matches = [r for r in corroborated.get(number, []) if Decimal(r["amount"]) == payment]
-                if len(matches) == 1:
-                    events = [(matches[0]["date"], payment)]
-            if not events:
-                normalized = source.layout.norm(text)
-                if sporadic or re.search(COMPLETED_PAYMENT, normalized) or COMPLETED_MONTH.search(normalized):
-                    unresolved.append(number)
-        rows.extend(_receipt_rows(wb, sheet, row, col, period, events))
-    return rows, unresolved
+            value = amounts[0] if amounts else None
+            clues.append((when, value if value and value > 0 else None))
+
+    if not clue_events:
+        if (value := _month_payment(text, period)) is not None:
+            supporting = {when for when, amount_ in _dated_payments(note, period, require_year=True) if amount_ == value}
+            supporting.update(row["date"] for row in confirmed if Decimal(row["amount"]) == value and row["date"])
+            clue_events = [(next(iter(supporting)) if len(supporting) == 1 else None, value)]
+            clues = []
+    if not clue_events and len(clues) == 1 and (sporadic := SPORADIC_PROGRESS.match(source.layout.norm(text))):
+        value = source.number(sporadic[1])
+        supporting = [row for row in confirmed if Decimal(row["amount"]) == value]
+        if len(supporting) == 1:
+            clue_events, clues = [(supporting[0]["date"], value)], []
+    unique = list(dict.fromkeys(clue_events))
+    if len(unique) != len(clue_events):
+        clues.append((None, None))
+    return unique, clues
+
+
+def _clue_date(clause, period):
+    dates = list(CLUE_DATE.finditer(clause))
+    if not dates:
+        declared = re.search(r"(?:(20\d{2})年)?(\d{1,2})月", clause)
+        if declared and (int(declared[2]) != int(period[5:]) or (declared[1] and declared[1] != period[:4])):
+            return None, "other"
+        return None, "missing"
+    if len(dates) != 1:
+        return None, "ambiguous"
+    year, month, day, iso_year, iso_month, iso_day = dates[0].groups()
+    try:
+        when = date(int(year or iso_year or period[:4]), int(month or iso_month), int(day or iso_day))
+    except ValueError:
+        return None, "ambiguous"
+    return when.isoformat(), "exact" if when.strftime("%Y-%m") == period else "other"
+
+
+def _matching_receipt(first, second):
+    return (Decimal(first["amount"]) == Decimal(second["amount"])
+            and (not first["date"] or not second["date"] or first["date"] == second["date"]))
+
+
+def _uncovered(rows, confirmed):
+    remaining = list(confirmed)
+    unmatched = []
+    for row in rows:
+        matches = [i for i, other in enumerate(remaining) if _matching_receipt(row, other)]
+        if matches:
+            index = next((i for i in matches if remaining[i]["date"] == row["date"]), matches[0])
+            remaining.pop(index)
+        else:
+            unmatched.append(row)
+    return unmatched
+
+
+def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
+    number = row["row"]
+    text = sheet.display(number, col)
+    numeric = source.number(sheet.value(number, col))
+    if numeric is not None:
+        events, clues = [(None, numeric)], []
+    else:
+        events, clues = _progress_evidence(text, period, confirmed, sheet.display(number, note_col))
+    matches = review.match(events + clues, bank_rows)
+    payments, evidence = [], {}
+    for index, (clue, bank) in enumerate(zip(events + clues, matches)):
+        if bank:
+            when, value, label = bank
+            payments.append((when, value))
+            evidence[when, value] = ("bank", label)
+        elif index < len(events):
+            payments.append(clue)
+    unresolved = [clue for clue, match in zip(clues, matches[len(events):]) if match is None]
+    return list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence)), unresolved
 
 
 def _corroborated_receipts(wb, sheet, col, period):
@@ -182,94 +267,209 @@ def _corroborated_receipts(wb, sheet, col, period):
     return rows
 
 
-def collection_periods(wb):
-    """Read reconciled monthly progress and independently corroborated receipts."""
+def _receipt_totals(sheet, col):
+    values = []
+    for number, raw in sheet.rows.items():
+        if number > sheet.header and not raw.get("record") and not raw.get("parent") and (
+            sheet.value(number, sheet.fields["name"]) in (None, "")
+        ):
+            total = source.number(sheet.value(number, col))
+            if total is not None:
+                values.append((number, total))
+    return values
+
+
+def _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions):
+    number = row["row"]
+    letters = source.get_column_letter(col)
+    cell = f"{letters}{number}"
+    text = sheet.display(number, col)
+    evidence = [text, row["received"], row["outstanding"], row.get("paid_on"),
+                [(r["date"], r["amount"], r["receipt_evidence"]) for r in progress],
+                [(r["date"], r["amount"]) for r in confirmed]]
+    identity = source.workbook_identity(sheet.rows.get(number))
+    raw = sheet.rows[number]
+    if raw.get("parent") or not identity:
+        # Continuations may share a contract identity with other source cells.
+        identity = f"{identity}:{number}"
+    verified = [{"date": r["date"], "amount": r["amount"]} for r in confirmed]
+    suggestions = [(r["date"], Decimal(r["amount"])) for r in _uncovered(progress, confirmed)]
+    covered = {(r["date"], Decimal(r["amount"])) for r in confirmed}
+    suggestions.extend(clue for clue in unresolved if clue[1] is not None and clue not in covered)
+    suggested = [{"date": when, "amount": source.decimal_text(payment)} for when, payment in dict.fromkeys(suggestions)]
+    return review.issue("remark", sheet, period, [cell], evidence, decisions, identity=identity, row=number,
+                        name=row["name"], customer=row["customer"], text=text, verified=verified, suggested=suggested,
+                        reason="实际回款备注需要补充依据" if unresolved else "这笔明细缺少可独立核实的到账依据",
+                        actions=["confirm", "exclude"])
+
+
+def _reviewed_progress(wb, sheet, row, col, period, progress, confirmed, decision):
+    unverified = {r["id"] for r in _uncovered(progress, confirmed)}
+    verified = [r for r in progress if r["id"] not in unverified]
+    if decision.action == "exclude":
+        return verified
+    payments = [(p["date"], Decimal(p["amount"])) for p in decision.payments]
+    evidence = {signature: ("manual", None) for signature in payments}
+    return verified + list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence))
+
+
+def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
+    totals = _receipt_totals(sheet, col)
+    independent = _corroborated_receipts(wb, sheet, col, period)
+    note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile)["note"]
+    groups = []
+    for row in sheet.source_items:
+        name = source.layout.norm(row["name"])
+        bank = bank_rows.get((period, name), []) if names[name] == 1 else []
+        original = independent.get(row["row"], [])
+        progress, unresolved = _read_progress(wb, sheet, row, col, period, original, bank, note_col)
+        matched = [r for r in progress if r["receipt_evidence"] == "bank"]
+        confirmed = matched + _uncovered(original, matched)
+        groups.append((row, progress, unresolved, confirmed))
+
+    prelim = sum((amount(progress) for _, progress, _, _ in groups), Decimal(0))
+    uncertain = any(unresolved for _, _, unresolved, _ in groups) or len(totals) != 1 or prelim != totals[0][1]
+    rows, issues = [], []
+    for row, progress, unresolved, confirmed in groups:
+        if row["row"] not in sheet.removed_rows and (unresolved or (uncertain and _uncovered(progress, confirmed))):
+            item = _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions)
+            issues.append((item, unresolved))
+            if saved := item["decision"]:
+                progress = _reviewed_progress(wb, sheet, row, col, period, progress, confirmed, saved)
+                manual = [r for r in progress if r["receipt_evidence"] == "manual"]
+                confirmed = confirmed + _uncovered(manual, confirmed)
+        rows.append((progress, confirmed))
+
+    calculated = sum((amount(progress) for progress, _ in rows), Decimal(0))
+    ties = len(totals) == 1 and calculated == totals[0][1]
+    review_items = [item for item, unresolved in issues if unresolved or not ties or item["decision"]]
+    has_pending = any(item["decision"] is None for item in review_items)
+    needs_control = not ties and bool(totals or calculated)
+    control = None
+    if len(totals) == 1:
+        n, total = totals[0]
+        control = {"field": "received", "cell": f"{sheet.name} · {source.get_column_letter(col)}{n}",
+                   "source": source.decimal_text(total), "calculated": source.decimal_text(calculated),
+                   "difference": source.decimal_text(calculated - total), "matches": ties and not has_pending}
+
+    control_reviewed = False
+    if needs_control:
+        totals_text = [source.decimal_text(total) for _, total in totals]
+        signatures = sorted((r["name"] or "", r["customer"] or "", r["date"] or "", r["amount"])
+                            for pair in rows for r in pair[0] + _uncovered(pair[1], pair[0]))
+        values = [totals_text, source.decimal_text(calculated), signatures]
+        letters = source.get_column_letter(col)
+        cells = [f"{letters}{n}" for n, _ in totals] or [letters]
+        issue = review.issue("control", sheet, period, cells, values, decisions, control=control,
+                             reason="原表合计与逐笔金额有差额" if control else "原表缺少唯一的月度回款合计",
+                             actions=["detail"] if not has_pending and (signatures or review_items) else [])
+        control_reviewed = bool(issue["decision"] and not has_pending)
+        if not control_reviewed:
+            issue["decision"] = None
+        review_items.append(issue)
+
+    ready = not has_pending and (ties or control_reviewed or not needs_control)
+    accepted = []
+    for progress, confirmed in rows:
+        accepted.extend(progress + _uncovered(confirmed, progress) if ready else confirmed)
+    dated = any(_uncovered(confirmed, progress) for progress, confirmed in rows)
+    return accepted, review_items, control, ready, dated or control_reviewed
+
+
+def collection_periods(wb, *, period=None):
+    """Compare the monthly progress, bank journal and reviews against the exact source snapshot."""
     sheets = source.collection_sheets(wb)
-    years = {m[1] for s in sheets if s.profile == "sales" and (m := re.search(r"(20\d{2})年", s.name))}
+    years = {m[1] for sheet in sheets if sheet.profile == "sales" and (m := re.search(r"(20\d{2})年", sheet.name))}
     if len(years) != 1:
         return {}
     year = int(next(iter(years)))
-    periods = {}
+    columns = {}
     for sheet in sheets:
-        columns = {}
         for col in sheet.columns:
-            period, label = source.layout.month_column(sheet.label(col), year)
-            if label == "回款进度":
-                columns.setdefault(period, []).append(col)
-        for period, choices in columns.items():
-            bucket = periods.setdefault(period, {"rows": [], "controls": [], "issues": [], "dated": False})
+            month, label = source.layout.month_column(sheet.label(col), year)
+            if label == "回款进度" and (period is None or period == month):
+                columns.setdefault(month, {}).setdefault(sheet, []).append(col)
+    decisions, bank_rows = review.inputs(object_session(wb), wb, columns)
+    names = Counter(source.layout.norm(row["name"]) for sheet in sheets for row in sheet.source_items)
+    removed = getattr(wb, "_removed_receipt_keys", frozenset())
+    periods = {}
+    for month, sheet_columns in columns.items():
+        bucket = {"rows": [], "controls": [], "review_items": [], "available": False, "dated": False}
+        ready = True
+        for sheet, choices in sheet_columns.items():
             if len(choices) != 1:
-                bucket["issues"].append(f"{sheet.name}有重复的月度回款进度列")
+                cells = [source.get_column_letter(col) for col in choices]
+                bucket["review_items"].append(review.issue("layout", sheet, month, cells, cells, decisions,
+                                                           reason="原表存在重复的月度回款进度列", actions=[]))
+                ready = False
                 continue
-            [col] = choices
-            totals = []
-            for n, raw in sheet.rows.items():
-                if n <= sheet.header:
-                    continue
-                value = sheet.value(n, col)
-                if not raw.get("record") and not raw.get("parent") and sheet.value(n, sheet.fields["name"]) in (None, ""):
-                    total = source.number(value)
-                    if total is not None:
-                        totals.append((n, total))
-            corroborated = _corroborated_receipts(wb, sheet, col, period)
-            rows, unresolved = _progress_receipts(wb, sheet, col, period, corroborated)
-            calculated = amount(rows)
-            progress_rows = {row["row"] for row in rows}.union(unresolved)
-            if unresolved:
-                cells = "、".join(f"{source.get_column_letter(col)}{number}" for number in unresolved[:5])
-                rest = f"等 {len(unresolved)} 处" if len(unresolved) > 5 else ""
-                bucket["issues"].append(f"{sheet.name}的 {cells}{rest} 有实际回款备注待核对")
-            if len(totals) == 1:
-                n, total = totals[0]
-                bucket["controls"].append({"field": "received", "cell": f"{sheet.name} · {source.get_column_letter(col)}{n}",
-                    "source": source.decimal_text(total), "calculated": source.decimal_text(calculated),
-                    "difference": source.decimal_text(calculated - total), "matches": calculated == total and not unresolved})
-            mismatched = bool(totals or rows) and not (len(totals) == 1 and calculated == totals[0][1])
-            if mismatched and len(totals) != 1:
-                bucket["issues"].append(f"「{sheet.name}」未找到唯一的月度回款合计")
-            if unresolved or mismatched:
-                rows = []
-                progress_rows = set()
-            dated = [row for number, receipts in corroborated.items() if number not in progress_rows for row in receipts]
-            bucket["dated"] |= bool(dated)
-            rows.extend(dated)
-            removed = getattr(wb, "_removed_receipt_keys", frozenset())
-            bucket["rows"].extend(row for row in rows
-                                  if row["row"] not in sheet.removed_rows and row["deletion_key"] not in removed)
-    for bucket in periods.values():
-        bucket["available"] = (not bucket["issues"] and all(c["matches"] for c in bucket["controls"])
-                               and bool(bucket["controls"] or bucket["dated"]))
+            rows, issues, control, sheet_ready, dated = _collection_month(wb, sheet, choices[0], month,
+                                                                          bank_rows, names, decisions)
+            if control:
+                bucket["controls"].append(control)
+            bucket["review_items"].extend(issues)
+            bucket["dated"] |= dated
+            ready &= sheet_ready
+            bucket["rows"].extend(r for r in rows if r["row"] not in sheet.removed_rows and r["deletion_key"] not in removed)
+        bucket["available"] = ready and bool(bucket["controls"] or bucket["dated"] or bucket["rows"])
+        periods[month] = bucket
     return periods
 
 
-def collection_metrics(wb, period, end=None, *, allowed_rows=None, include_partial=False):
-    data = collection_periods(wb).get(period)
-    issues = list(data["issues"]) if data else []
-    if data:
-        for control in data["controls"]:
-            gap = abs(Decimal(control["difference"]))
-            if gap and allowed_rows is None:
-                issues.append(f'{control["cell"]} 原表合计 {Decimal(control["source"]):,.2f} 元，'
-                              f'逐笔合计 {Decimal(control["calculated"]):,.2f} 元，相差 {gap:,.2f} 元')
-            elif gap:
-                issues.append(f'{control["cell"]} 的月度回款合计待核对')
+def _receipt_issues(data, allowed_rows):
+    messages = []
+    remarks = {}
+    permitted_sheets = None if allowed_rows is None else {sid for sid, _ in allowed_rows}
+    for issue in data["review_items"]:
+        if issue["decision"] is not None or (permitted_sheets is not None and issue["sheet_id"] not in permitted_sheets):
+            continue
+        sheet = issue["sheet_name"]
+        if issue["kind"] == "remark":
+            if allowed_rows is None or (issue["sheet_id"], issue["row"]) in allowed_rows:
+                remarks.setdefault(sheet, []).extend(issue["cells"])
+        elif (control := issue.get("control")) and allowed_rows is None:
+            difference = abs(Decimal(control["difference"]))
+            messages.append(f'{control["cell"]} 原表合计 {Decimal(control["source"]):,.2f} 元，'
+                            f'逐笔合计 {Decimal(control["calculated"]):,.2f} 元，相差 {difference:,.2f} 元')
+        elif control:
+            messages.append(f'{control["cell"]} 的月度回款合计待核对')
+        else:
+            messages.append(f"「{sheet}」{issue['reason']}")
+    for sheet, cells in remarks.items():
+        where = "、".join(cells[:5])
+        more = f"等 {len(cells)} 处" if len(cells) > 5 else ""
+        messages.append(f"{sheet}的 {where}{more} 有实际回款备注待核对")
+    return messages
+
+
+def collection_metrics(wb, period, end=None, *, allowed_rows=None, include_partial=False, data=None):
+    if data is None:
+        data = collection_periods(wb, period=period).get(period)
+    issues = _receipt_issues(data, allowed_rows) if data else []
     rows = [r for r in data["rows"] if (not end or not r["date_value"] or r["date_value"] <= str(end))
             and (allowed_rows is None or (r["sheet_id"], r["row"]) in allowed_rows)] if data else []
-    partial = bool(include_partial and issues and rows)
+    partial = bool(include_partial and data and not data["available"] and rows)
     if not data or not (data["available"] or partial):
         return {"amount": None, "count": None, "rows": [], "available": False,
                 "status": "review" if issues else "unreported",
                 "note": "；".join(issues) if issues else "原表尚未登记该月实际到账明细"}
-    note = "按原表已登记的实际到账统计" if data["dated"] else "按原表已核对的月度回款进度统计"
-    return {**data, "rows": rows, "amount": amount(rows), "count": len(rows), "status": "partial" if partial else "ready",
-            "controls": data["controls"] if allowed_rows is None else [],
-            "note": "；".join(issues) if partial else note}
+    note = "按已核实的实际到账明细统计"
+    if partial:
+        note = "；".join(issues) if issues else "原表仍有部分内容待核对"
+    return {"rows": rows, "available": data["available"], "amount": amount(rows), "count": len(rows),
+            "status": "partial" if partial else "ready", "controls": data["controls"] if allowed_rows is None else [],
+            "note": note}
 
 
-def collection_page(wb, period, page, size, *, allowed_rows, end='', full_access=False):
-    if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period):
+def validate_collection_period(period):
+    if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period or ""):
         raise bad_request("请选择有效回款月份")
-    result = collection_metrics(wb, period, end, allowed_rows=None if full_access else allowed_rows, include_partial=True)
+
+
+def collection_page(wb, period, page, size, *, allowed_rows, end='', full_access=False, data=None):
+    validate_collection_period(period)
+    result = collection_metrics(wb, period, end, allowed_rows=None if full_access else allowed_rows,
+                                include_partial=True, data=data)
     rows = [r for r in result['rows'] if (r['sheet_id'], r['row']) in allowed_rows] if full_access else result['rows']
     status = "review" if result["status"] == "partial" and not rows else result["status"]
     value = source.decimal_text(amount(rows)) if status in {"ready", "partial"} else None

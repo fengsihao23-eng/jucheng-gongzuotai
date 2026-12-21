@@ -6,6 +6,9 @@
       <WecomAuthorizationAction v-if="canManageSource" :source="data?.source" compact />
       <el-button v-if="canManageSource && data.source.url" tag="a" :href="data.source.url" target="_blank" rel="noopener noreferrer">打开企微原表</el-button>
       <el-button v-if="canManageSource" :loading="syncing" @click="syncNow">检查表格更新</el-button>
+      <el-button v-if="data?.receipt_review" aria-haspopup="dialog" @click="showReceiptReview">
+        回款核对{{ data.receipt_review.pending ? ` · ${data.receipt_review.pending} 项待处理` : '' }}
+      </el-button>
       <el-button :loading="loading" @click="load()">刷新页面</el-button>
     </PageHeader>
 
@@ -157,7 +160,11 @@
       />
 
       <section id="collection-list" ref="list" class="collection-results" aria-label="回款情况明细" tabindex="-1">
-        <el-alert v-if="data.sheet.warning" :title="data.sheet.warning" type="warning" :closable="false" show-icon class="mb-16" />
+        <el-alert v-if="data.sheet.warning" :title="data.sheet.warning" type="warning" :closable="false" show-icon class="mb-16">
+          <el-button v-if="data.receipt_review" link type="primary" aria-haspopup="dialog" @click="showReceiptReview">
+            查看并处理核对项
+          </el-button>
+        </el-alert>
         <Panel :title="listTitle" :sub="listSubtitle" :loading="loading" :padding="false">
           <template v-if="receipts" #extra><el-button link type="primary" @click="showUnpaid">查看未收合同</el-button></template>
           <el-table
@@ -201,6 +208,8 @@
               <template #default="{ row }">
                 <div>{{ row.profile === 'sales' ? '2026年销售合同' : '2026年前合同' }}</div>
                 <small v-if="row.receipt_cell" class="jc-muted">{{ row.receipt_cell }}</small>
+                <div v-if="row.receipt_evidence === 'bank'" class="jc-small jc-muted" :title="row.receipt_evidence_label">银行明细匹配</div>
+                <div v-else-if="row.receipt_evidence === 'manual'" class="jc-small jc-muted">人工确认</div>
               </template>
             </el-table-column>
             <LatestFollowupColumns v-else :preview="false" />
@@ -224,6 +233,7 @@
     <el-skeleton v-else-if="loading" :rows="8" animated />
 
   </div>
+  <CollectionReceiptReview v-if="reviewMonth" :period="reviewMonth" @close="reviewMonth = ''" @saved="load({ quiet: true })" />
   <CollectionExecution v-if="feedbackTarget" :target="feedbackTarget" :model-value="true"
     @update:model-value="feedbackTarget = null" />
 </template>
@@ -245,6 +255,7 @@ import { datetime } from '@/utils/format'
 
 const LegacyCollections = defineAsyncComponent(() => import('./Collections.vue'))
 const CollectionExecution = defineAsyncComponent(() => import('./CollectionExecution.vue'))
+const CollectionReceiptReview = defineAsyncComponent(() => import('@/components/CollectionReceiptReview.vue'))
 const route = useRoute(), router = useRouter(), auth = useAuth()
 const collectionRemoval = (row, revision) =>
   revision && auth.canDelete('contracts:write', 'collections:request', 'receivables:correct') &&
@@ -261,7 +272,7 @@ const receiptMenu = rowDeletion(row => row.deletion_key && auth.canDelete('contr
   }))
 const collectionMenu = (row, column, event) => (receipts.value ? receiptMenu : contractMenu)(row, column, event)
 const data = ref(null), error = ref(''), loading = ref(false), syncing = ref(false), list = ref(null)
-const feedbackTarget = ref(null)
+const feedbackTarget = ref(null), reviewMonth = ref('')
 const periodSection = ref(null)
 const followupStates = { pending: '待回复', replied: '已回复', cancelled: '已撤回' }
 const defaults = { keyword: '', customer: '', owner: '', collection_state: '', sheet: 'all' }
@@ -276,7 +287,11 @@ const receipts = computed(() => data.value?.collection_mode === 'receipts')
 const currentReceipts = computed(() => receipts.value && data.value.period.label.startsWith(data.value.current_receipts.period))
 const currentReceiptsHint = computed(() => {
   const summary = data.value.current_receipts
-  if (summary.status === 'partial') return `${summary.count} 笔已核对 · 部分待核对`
+  if (summary.status === 'partial') {
+    const review = data.value.receipt_review
+    const note = review?.period === summary.period && review.only_subtotals ? '原表合计有差额' : '部分待核对'
+    return `${summary.count} 笔已核对 · ${note}`
+  }
   if (summary.warning) return '原表待核对'
   if (summary.status === 'unreported') return '原表尚无到账记录'
   return `${summary.count} 笔实际回款`
@@ -429,6 +444,7 @@ function applyFilters() {
   const receiptPeriod = { basis: query('basis'), period: query('period'), end: query('end') }
   return navigate({ ...receiptPeriod, ...draft })
 }
+function showReceiptReview() { reviewMonth.value = data.value.receipt_review.period }
 function showReceipts() { periodOpen.value = false; return navigate({ ...draft, collection_state: '' }, { scroll: true }) }
 function showUnpaid() { periodOpen.value = false; return navigate({ ...draft, basis: 'unpaid' }, { scroll: true }) }
 function changePage(page) { return navigate({ ...applied(), page: String(page) }, { scroll: true }) }

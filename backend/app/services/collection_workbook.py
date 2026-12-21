@@ -5,7 +5,7 @@ import re
 
 from app.core.response import bad_request, not_found
 from app.core.timeutil import month_range, today, week_range
-from app.services import business_record_access as access
+from app.services import business_record_access as access, collection_receipt_review as review
 from app.services import business_workbook as source, collection_followups as followups, performance_details, workbook_metrics as metrics, collection_amounts
 
 STATES = {'open': '待回款', 'cleared': '未收为零', 'unspecified': '未收未填写', 'review': '待核对'}
@@ -103,12 +103,21 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
     common = {'active': True, 'source': source.source_info(wb, p), 'sheets': briefs,
               'years': years, 'filter_options': options, 'quick_stats': quick, 'current_year': today().year,
               'can_request_followup': followups.can_request(p)}
+    if basis == "monthly":
+        metrics.validate_collection_period(period)
+    if unpaid_only or basis == "monthly":
+        month = period if basis == "monthly" else current_period
+        receipt_data = metrics.collection_periods(wb, period=month).get(month)
+        visible_rows = None if full_access else {(r['sheet_id'], r['row']) for r in all_rows}
+        common["receipt_review"] = review.summary(month, receipt_data, visible_rows)
     if unpaid_only:
         from app.services.collection_plans import cards
         common['overall_summary'] = collection_amounts.summary(sheets[0], base)
         common['collection_cards'] = cards(wb, db=db, p=p)
         allowed = {(r['sheet_id'], r['row']) for r in base}
-        monthly = metrics.collection_page(wb, current_period, 1, 1, allowed_rows=allowed, end=str(today()), full_access=full_access)
+        current_data = receipt_data if month == current_period else metrics.collection_periods(wb, period=current_period).get(current_period)
+        monthly = metrics.collection_page(wb, current_period, 1, 1, allowed_rows=allowed, end=str(today()),
+                                          full_access=full_access, data=current_data)
         common['current_receipts'] = {'period': current_period, 'amount': monthly['summary']['received']['value'],
                                       'count': monthly['total'], 'warning': monthly['sheet']['warning'],
                                       'status': monthly['sheet']['receipt_status']}
@@ -119,7 +128,8 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
 
     if basis == 'monthly':
         allowed = {(r['sheet_id'], r['row']) for r in base}
-        result = metrics.collection_page(wb, period, page, size, allowed_rows=allowed, end=end, full_access=full_access)
+        result = metrics.collection_page(wb, period, page, size, allowed_rows=allowed, end=end,
+                                         full_access=full_access, data=receipt_data)
         # Monthly receipt amounts are a separate measure from contract totals.
         result['items'] = performance_details.decorate(db, p, wb, result['items'], view='collections')
         _add_followups(db, wb, p, result['items'])

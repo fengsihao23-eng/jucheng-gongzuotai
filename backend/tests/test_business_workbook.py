@@ -593,3 +593,125 @@ def test_portal_and_mcp_obey_same_source_permissions(db, source_only):
         with pytest.raises(BizError) as error:
             fn(db, other)
         assert error.value.code == 40301
+
+def test_monthly_receipt_review_uses_bank_evidence_then_keeps_confirmed_decisions(db, source_only, client, login, monkeypatch):
+    from app.models import FinLedgerEntry, FinLedgerImport, FinLedgerOnlineSource, WorkbookCollectionReceiptReview
+    from tests.conftest import collection_menu
+
+    wb, principal = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-21")
+    bank = FinLedgerOnlineSource(kind="bank_receipt", title="收款记录明细表", docid="monthly-proof",
+                                 legacy_filename="weekly.xlsx", reader_id=principal.id, binding_id="x",
+                                 config={}, enabled=True, source_version="20")
+    batch = FinLedgerImport(token="monthly-proof", owner_id=principal.id, filename="weekly.xlsx", draft={})
+    db.add_all([bank, batch])
+    db.flush()
+
+    matched = sales_row(3, "银行唯一合同", "银行甲", 1000)
+    rejected = sales_row(4, "银行多笔合同", "银行乙", 1000)
+    other = sales_row(5, "纯预估合同", "银行丙", 1000)
+    proposal = sales_row(6, "预填核对合同", "银行丁", 1000)
+    employee = db.scalar(select(SysUser).where(SysUser.wecom_userid == "zhangzhenhua"))
+    rejected["cells"][3] = employee.name
+    matched["cells"][11] = "2026-12-18 首期款已入账，实收 0.02 万元"
+    rejected["cells"][11] = "12/18 到款 50 元"
+    other["cells"][11] = "预计 12/18 入账 100 元"
+    proposal["cells"][11] = "实收已登记，金额依凭证"
+    raw = sales(matched, rejected, other, proposal)
+    raw["rows"][0]["cells"][11] = "12月回款进度"
+    raw["rows"].append({"row": 9, "cells": [None] * 11 + [259]})
+    wb.sheets = [raw, older()]
+
+    for n, (contract, value) in enumerate([
+        (matched, 200), (matched, 200), (rejected, 50), (rejected, 50), (other, 100)
+    ], 20):
+        db.add(FinLedgerEntry(import_id=batch.id, source_sheet="2026", source_row=n, kind="bank_receipt",
+                              identity=f"review-{n}", signature="review", ledger_date=date(2026, 12, 18),
+                              period="2026-12", search_text="", inflow=value, values={"project": contract["cells"][1]},
+                              online_source_id=bank.id))
+    # The bank sync reported a correction at row 20. Its previous posted value
+    # cannot collide with the uniquely verified bank entry at row 21.
+    bank.summary = {"counts": {"corrections": 1}, "issues": [{"sheet": "2026", "row": 20}]}
+    db.commit()
+
+    admin = login("admin")
+    endpoint = f"{BASE}/collections/receipt-review"
+    month = {"period": "2026-12"}
+    queue = data(client.get(endpoint, params=month, headers=admin))
+    assert queue["pending"] == 3 and queue["can_manage"]
+    assert {item["kind"] for item in queue["items"]} == {"remark", "control"}
+    assert {item["name"] for item in queue["items"] if item["kind"] == "remark"} == {"银行多笔合同", "预填核对合同"}
+    control = next(item for item in queue["items"] if item["kind"] == "control")
+    assert not control["actions"]
+    incoming = data(client.get(f"{BASE}/collections", params={"basis": "current"}, headers=admin))
+    [receipt] = incoming["items"]
+    assert (receipt["name"], receipt["received"], receipt["date"], receipt["receipt_evidence"]) == (
+        "银行唯一合同", "200.00", "2026-12-18", "bank")
+    assert "第 21 行" in receipt["receipt_evidence_label"]
+
+    def save(item, action, reason="对照银行凭证确认", payments=None, auth=admin, revision=None):
+        return client.post(f"{endpoint}/{item['key']}", params=month, headers=auth,
+                           json={"revision": revision or queue["revision"], "expected_review_id": item["version"],
+                                 "action": action, "reason": reason, "payments": payments or []})
+
+    first = next(item for item in queue["items"] if item.get("name") == "银行多笔合同")
+    with collection_menu(db, employee):
+        scoped = data(client.get(endpoint, params=month, headers=login("zhangzhenhua")))
+        assert [item["name"] for item in scoped["items"]] == ["银行多笔合同"]
+        assert not scoped["can_manage"] and scoped["source_url"] is None
+        assert save(first, "exclude", auth=login("zhangzhenhua")).status_code == 403
+
+    assert save(control, "detail").status_code == 400
+    assert save(first, "confirm", payments=[{"date": "2026-11-18", "amount": "50.00"}]).status_code == 400
+    queue = data(save(first, "confirm", payments=[{"date": "2026-12-18", "amount": "50.00"}]))
+    assert save(first, "exclude").status_code == 409
+    other_item = next(item for item in queue["items"] if item.get("name") == "预填核对合同")
+    queue = data(save(other_item, "exclude", "凭证显示为预估"))
+    assert queue["pending"] == 1 and queue["handled"] == 2
+    control = next(item for item in queue["items"] if item["kind"] == "control")
+    assert Decimal(control["control"]["difference"]) == Decimal("-9")
+    queue = data(save(control, "detail", "逐笔核实，共 250 元"))
+    assert queue["pending"] == 0 and queue["handled"] == 3
+    assert next(item["decision"] for item in queue["items"] if item["kind"] == "control")["author"] == principal.user.name
+    report = svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+    assert report["current_receipts"]["amount"] == "250.00"
+    assert report["current_receipts"]["status"] == "ready" and not report["sheet"]["warning"]
+    assert [r["receipt_evidence"] for r in report["items"]] == ["bank", "manual"]
+    assert wb.sheets == [raw, older()]
+    assert db.scalar(select(func.count()).select_from(WorkbookCollectionReceiptReview)) == 3
+
+    wb.revision = "2"
+    db.commit()
+    new_queue = data(client.get(endpoint, params=month, headers=admin))
+    control = next(item for item in new_queue["items"] if item["kind"] == "control")
+    assert new_queue["handled"] == 3 and save(control, "reopen", revision="1").status_code == 409
+    queue = data(save(control, "reopen", revision="2"))
+    current = next(item for item in queue["items"] if item["kind"] == "control")
+    assert queue["pending"] == 1 and current["decision"] is None and current["version"] > control["version"]
+    queue = data(save(current, "detail", revision="2"))
+
+    changed = copy.deepcopy(raw)
+    changed["rows"][3]["cells"][11] = "12/18 入账 70 元"
+    wb.sheets, wb.revision = [changed, older()], "3"
+    db.commit()
+    queue = data(client.get(endpoint, params=month, headers=admin))
+    assert queue["pending"] == 2 and queue["handled"] == 1
+    latest = svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+    assert latest["current_receipts"]["amount"] == "200.00"
+    assert latest["current_receipts"]["status"] == "partial"
+
+    db.execute(delete(FinLedgerEntry).where(FinLedgerEntry.import_id == batch.id))
+    db.delete(batch)
+    db.delete(bank)
+    db.commit()
+
+
+def test_unfamiliar_completion_needs_unique_bank_confirmation():
+    from app.services.workbook_metrics import _progress_evidence
+
+    parse = lambda remark: _progress_evidence(remark, "2026-12", [], None)
+    assert parse("2026/12/18 已入账 2 万元") == ([], [("2026-12-18", Decimal(20000))])
+    assert parse("12月18号预估到账200元，后续尚未收到") == ([], [])
+    assert parse("12/18 已实收 900") == ([], [(None, None)])
+    assert parse("11/18 已入账 200 元") == ([], [])
+    assert parse("12月32日收讫 200 元") == ([], [(None, None)])
