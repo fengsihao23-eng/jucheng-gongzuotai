@@ -70,3 +70,9 @@ class ReportTests(TestCase):
         invalid["series"][0]["data"][0] = float("nan")
         with self.assertRaises(BizError):
             build("报告", "xlsx", "", [invalid])
+
+    def test_quote_and_code_are_formatted_without_markup(self):
+        _, data = build("工作纪要", "docx", "> **原文**\n>\n> 反馈编号 `A88`", [])
+        doc = Document(BytesIO(data))
+        self.assertEqual([p.text for p in doc.paragraphs], ["工作纪要", "原文", "反馈编号 A88"])
+        self.assertTrue(doc.paragraphs[-1].paragraph_format.left_indent)

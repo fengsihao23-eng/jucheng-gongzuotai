@@ -79,6 +79,7 @@ try {
   await page.locator('.ct').filter({ hasText: '选择任务' }).click()
   await page.locator('.choices button').first().waitFor()
   check(await input.inputValue() === '', '切换对话不串草稿')
+  await page.locator('.el-message').first().waitFor({ state: 'hidden' })
   await page.screenshot({ path: out + '/choice.png' })
   await page.locator('.choices button').last().click()
   await page.getByLabel('反馈内容').waitFor()

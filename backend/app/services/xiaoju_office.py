@@ -186,7 +186,9 @@ def _docx(title, text, artifacts, out):
         fmt.font.color.rgb = RGBColor.from_string("243047" if style == "Normal" else NAVY)
     doc.styles["Normal"].font.size = Pt(11)
     doc.sections[0].footer.paragraphs[0].text = "聚成数智    /    小聚"
-    doc.add_heading(_clean(title), 0)
+    title_p = doc.add_heading(_clean(title), 0)
+    if len(title) > 16:
+        title_p.runs[0].font.size = Pt(20 if len(title) <= 23 else 17)
 
     def table(rows, *, markdown=False):
         count = max(map(len, rows), default=0)
@@ -238,10 +240,22 @@ def _docx(title, text, artifacts, out):
             if heading[2] != title:
                 doc.add_heading(heading[2].replace("**", ""), min(3, len(heading[1])))
             continue
+        quoted = line == ">" or line.startswith("> ")
+        if quoted:
+            line = line[1:].strip()
+            if not line:
+                continue
         bullet = line.startswith(("- ", "* "))
         paragraph = doc.add_paragraph(style="List Bullet" if bullet else None)
-        for index, chunk in enumerate((line[2:] if bullet else line).split("**")):
-            paragraph.add_run(chunk).bold = bool(index % 2)
+        if quoted:
+            paragraph.paragraph_format.left_indent = Pt(14)
+            paragraph.paragraph_format.space_after = Pt(4)
+        content = line[2:] if bullet else line
+        for index, chunk in enumerate(content.split("**")):
+            run = paragraph.add_run(re.sub(r"`([^`]+)`", lambda match: match[1], chunk))
+            run.bold = bool(index % 2)
+            if quoted:
+                run.font.color.rgb = RGBColor.from_string("455A76")
     for index, (art, header, rows) in enumerate(_grids(artifacts), 1):
         doc.add_heading(_clean(art["title"]), 1)
         if art.get("subtitle"):

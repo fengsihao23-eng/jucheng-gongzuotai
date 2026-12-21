@@ -46,6 +46,7 @@ const state = computed(() => props.task.state || 'running')
 const ok = computed(() => state.value === 'succeeded')
 const steps = computed(() => props.task.steps || [])
 const title = computed(() => {
+  if (state.value === 'waiting_input' && props.task.selection?.matches?.length) return '等待选择任务'
   if (props.live) {
     const cur = [...steps.value].reverse().find((s) => s.state === 'running')
     return cur ? cur.label : props.labels[state.value] || '正在处理'
