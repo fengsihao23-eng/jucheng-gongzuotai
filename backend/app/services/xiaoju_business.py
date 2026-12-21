@@ -24,7 +24,7 @@ from app.core.storage import file_brief, save_bytes
 from app.models import SysFile, SysUser
 from app.services import xiaoju_business_catalog as catalog
 from app.services import xiaoju_business_state as state
-from app.services import xiaoju_drafts as drafts
+from app.services import xiaoju_drafts as drafts, xiaoju_assignment as assignment
 from app.services.xiaoju_tools import redact, safe_value
 
 WRITE_TERMS = ("填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
@@ -341,6 +341,8 @@ def _snapshot(op, request, user_id):
 
 def _concrete_targets(op, request, user_id):
     """Freeze outbound recipients so later joiners are never added after approval."""
+    if op.id in assignment.CREATES:
+        return request, assignment.target(op.id, request, user_id)
     if op.id in {"operations.record_project_progress", "operations.record_project_progress_entries"}:
         from app.services import operations_service as ops
         p = principal(user_id)
@@ -444,6 +446,12 @@ def _wecom_links(data):
 
 
 def operation_data_mode(op):
+    if op.id == "technical_orders.monthly_orders":
+        return settings.source_mode("wecom")
+    if op.id in {"notify.my_notifications", "notify.my_approvals", "market.key_monthly_tasks", "technical_orders.engineer_monthly_orders",
+                 "market.create_key_task", "market.key_task_detail", "projects.create_project_task",
+                 "projects.project_task_detail", "market.board", "market.key_project_detail"}:
+        return "local"
     if op.source == "wecom_cli" or op.module in {"wecom_console", "wecom_approval", "wecom_external", "business_workbook"}:
         return "live"
     if op.module in {"imports", "kb", "operations", "receivables", "auth", "wecom_personal"}:
@@ -479,6 +487,12 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
               "data": encode(safe_value(data)), "actor_signature": actor_signature(user_id),
               "data_mode": operation_data_mode(op),
               "data_source": op.source, "created_at": time.time()}
+    if op.id == "technical_orders.monthly_orders" and isinstance(data, dict) and data.get("source_mode") in ("mock", "live"):
+        record["data_mode"] = data["source_mode"]
+    if op.id == "notify.my_approvals" and isinstance(data, dict) and data.get("items"):
+        origins = {row.get("received_via") for row in data["items"]}
+        if origins == {"mock"}:
+            record["data_mode"] = "mock"
     if action is not None:
         record.update(action_id=action["id"], action_version=action.get("version", 0),
                       action_fingerprint=action["fingerprint"], verified=encode(safe_value(action.get("verified"))))
@@ -689,6 +703,15 @@ def confirm(action_id, user_id, approve=True, version=0):
             record["state"] = "stale"; state.write("actions", record)
             raise conflict("企业微信应用已变化，请重新准备执行单")
         request = validate(op, record["request"], user_id)
+        if op.id in assignment.CREATES:
+            try:
+                targets = assignment.target(op.id, request, user_id)
+                if targets != record.get("targets"):
+                    raise conflict("项目、任务或负责人信息已变化，请重新核对派单。")
+            except BizError as exc:
+                record.update(state="stale", error=exc.message)
+                state.write("actions", record)
+                raise
         if op.id in drafts.FEEDBACK:
             try:
                 targets = drafts.feedback_target(op, request, user_id, strict=True)

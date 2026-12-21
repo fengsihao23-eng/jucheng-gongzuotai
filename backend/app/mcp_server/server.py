@@ -294,7 +294,7 @@ def t_pending_approvals(db, p, type: str = "submitted", template: str | None = N
         f = (r.detail or {}).get("fields", {})
         amount = f.get("合同金额") or f.get("报销金额") or f.get("预计金额")
         items.append({"sp_no": r.sp_no, "type": r.sp_name, "status": st.get(r.status), "register": ds.get(r.dispatch_status),
-                      "target": r.dispatch_target, "amount": amount, "apply_time": r.apply_time,
+                      "target": r.dispatch_target, "amount": amount, "apply_time": r.apply_time, "received_via": r.received_via,
                       "subject": f.get("合同名称") or f.get("报销事由") or f.get("商机名称")})
     pending_alloc = []
     if type == "todo":

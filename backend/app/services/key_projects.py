@@ -454,8 +454,29 @@ def task_data(db, p, row, item, *, history=False, manageable=None):
     return result
 
 
-def save_task(db, p, code, body, task_id=None, *, notice_ids=None, is_key=True, uploads=None):
+def same_assignments(db, row, title, owner_id):
+    import unicodedata
+    def normalized(value):
+        clean = "".join(unicodedata.normalize("NFKC", value).casefold().split())
+        return clean.removesuffix("任务") or clean
+
+    needle = normalized(title)
+    query = select(BizProjectMilestone).where(
+        BizProjectMilestone.project_id == row.id, BizProjectMilestone.owner_id == owner_id,
+        BizProjectMilestone.status != 3).order_by(BizProjectMilestone.id)
+    return [item for item in db.scalars(query) if normalized(item.node_name) == needle]
+
+
+def require_new_assignment(db, row, body):
+    if any(item.plan_date == body.due_on for item in same_assignments(db, row, body.title, body.owner_id)):
+        raise conflict("该项目同一负责人已有同名、同截止日期的未完成任务，未重复派发。请先核对已有任务。")
+
+
+def save_task(db, p, code, body, task_id=None, *, notice_ids=None, is_key=True, uploads=None, check_duplicate=False):
     row = project(db, p, code, lock=True, is_key=is_key)
+    if task_id is None and check_duplicate and can_manage(db, p, row):
+        # 项目行锁覆盖查重和新增，两个确认单并发提交时仍以实际落库记录为准。
+        require_new_assignment(db, row, body)
     item = _save_task(db, p, row, body, task_id, notice_ids=notice_ids)
     if uploads is not None:
         uploads.save(db, p, item)

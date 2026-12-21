@@ -41,6 +41,7 @@ SYSTEM = """你是「小聚」，广东聚成数智统一工作台里的完整�
 每次回答经营数据都重新查询业务接口，不复用历史对话中的数字或已保存的历史报告。注明统计期间及本次接口返回的来源更新时间；原表未更新或读取失败时如实说明，不将已有快照称为实时数据。
 用户要求逐笔回款汇报或汇总每条合同进展时，使用 business_workbook.collection_progress_brief。指定项目时传 project_name。按 next_page 继续读取，说明实收、未收余额、负责人反馈、未收原因及下一步；材料过长可分批列示并标明覆盖范围。单项过程可查 business_workbook.collection_item_execution。
 填写项目进度使用 operations.record_project_progress_entries，按事项记录进度、问题、下一步工作及计划完成日期；有下一步和日期就建立归项目负责人的计划，不用项目目标日期代替。已有事项继续用 operations.operation_feedback 更新，不重复登记；只有用户明确完成并核对所有节点时才写完成。
+重点项目和一般项目安排任务前核实本项目内同一负责人是否已有同名任务。发现重名时先说明现有任务及截止日期，不得改名或换负责人重复创建。缺少必要的准备日期或截止日期时先询问，不虚构日期。
 运营项目中用户提供项目名、任务名和具体反馈时，优先直接调用 prepare_task_feedback。只把用户指定的原文填入 content，不要把测试要求、对话或问候写进业务内容。进度、下一步、状态和原因没有明确给出时省略，不编造。逾期原因可以在卡片里补充。多个候选要先让用户选定，不得猜编号。
 查询和报表直接执行。新增、修改、审核、通知等业务写入要准备确认卡，必须停下等待本人确认。跨流程按依赖顺序办理，先查对象和权限，再生成当前步骤的确认卡。如果用户明确要求后续动作（例如先反馈再生成报告、再安排任务），在准备确认卡时通过 next_action 明确填写下一步，单步任务不填。用户改过的最终字段、回执优先于旧指令。每个后续写入都要单独确认，不得把上一步的确认当成整批授权。
 涉及审批或审核，只能按用户明确给出的决定和意见准备，不替人作决定。密码、登录令牌和扫码授权必须由用户在专用入口完成，不在对话中收集。用专用业务接口办常规事项；只有管理员明确要求调用指定企微官方接口时才使用 wecom_console，并按执行单确认。
@@ -359,6 +360,43 @@ def steer(task_id, user_id, message):
     return result
 
 
+def _direct_answer(message, history, principal, account, tools):
+    """可按业务口径直接核算的问题，使用本轮授权查询保留完整回执。"""
+    from app.services import xiaoju_access as access
+    if access.account_question(message):
+        return access.account_answer(account)
+    if access.monthly_question(message):
+        response = access.monthly_answer(principal, tools.business)
+        if tools.business.results:
+            tools.links.append({"label": "查看回款情况", "path": "/collections"})
+        return response
+    if "反馈" in message and "运营项目" in message:
+        from app.services.xiaoju_drafts import explicit_feedback
+        draft = explicit_feedback(message)
+        if draft:
+            result = tools.execute("prepare_task_feedback", draft)
+            if result.get("requires_confirmation"):
+                return _decision_status(result["action"])[1]
+            return ("waiting_input", result.get("message") or "没有匹配到可反馈的任务，请核对项目名称和任务名称。")
+    if "工单" in message or history and "工单" in history[-1]["content"]:
+        from app.services import xiaoju_ticket_answers
+        response = xiaoju_ticket_answers.answer(message, history, principal, tools.business)
+        if response is not None:
+            return response
+    if "任务" in message:
+        from app.services import xiaoju_task_answers, xiaoju_assignment
+        response = xiaoju_task_answers.answer(message, history, principal, tools.business)
+        if response is not None:
+            return response
+        response = xiaoju_assignment.existing_answer(message, principal, tools)
+        if response is not None:
+            return response
+    if "检查" in message or "经营" in message:
+        from app.services import xiaoju_management_review
+        return xiaoju_management_review.answer(message, history, principal, tools)
+    return None
+
+
 def _run(root, task_id, message, context, user_id, history=None, attachment_ids=None, workflow_id=None, current_page="", previous=None, reference=None):
     from app.services import xiaoju_sessions as sessions, xiaoju_workspace as workspace
     process = None
@@ -399,17 +437,31 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             return
         conversation = sessions.load(user_id, session_id)
         simple = not previous and not reference and not attachment_ids and initial.get("action") == "prompt"
-        if simple and (access.account_question(message) or access.monthly_question(message)):
-            response = (access.account_answer(account) if access.account_question(message)
-                        else access.monthly_answer(principal, tools.business))
+        response = _direct_answer(message, history, principal, account, tools) if simple else None
+        if response is not None:
+            state, response = response if isinstance(response, tuple) else ("succeeded", response)
+            sessions.load(user_id, session_id)
+            generated = workspace.list_files(user_id, session_id) if tools.documents else []
             def answer(task):
-                if task["state"] == "running" and not task.get("cancel_requested"):
-                    task.update(state="succeeded", message=response)
-                    _sync_business(task, tools)
-                    if tools._business and tools.business.results:
-                        task["links"] = [{"label": "查看回款情况", "path": "/collections"}]
+                if task.get("cancel_requested"):
+                    task.update(state="cancelled", message="本次查询已停止")
+                    return
+                if task["state"] != "running":
+                    return
+                task.update(state=state, message=response, artifacts=list(tools.artifacts),
+                            links=tools.links, workspace_files=generated)
+                _sync_business(task, tools)
+                if task["business_actions"]:
+                    task["state"], task["message"] = _decision_status(task["business_actions"][-1])
+                elif tools.selection:
+                    task.update(state="waiting_input", selection=tools.selection,
+                                message="找到多个相近任务，请选定一项。选定后会先显示反馈确认卡。")
+                task["metrics"] = {"latency_ms": max(1, int((time.monotonic() - run_started) * 1000)),
+                                   "tool_count": len(task["business_results"]), "artifact_count": len(tools.artifacts)}
             _change(root, task_id, answer)
             return
+        if tools._business and not (tools.business.results or tools.business.actions):
+            tools._business = None
         session_dir = sessions.folder(user_id, session_id)
         session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         clean_env = {key: os.environ[key] for key in ("PATH", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ}

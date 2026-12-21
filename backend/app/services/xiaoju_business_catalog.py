@@ -103,6 +103,7 @@ LABELS = {
     "edit_competitor_project": "修改对手项目基本信息",
     "append_competitor_update": "追加竞争对手项目动态",
     "monthly_orders": "查询项目工单月度汇总、接单与完成时间",
+    "key_monthly_tasks": "按负责人查询重点项目月度任务与完成情况",
     "key_project_options": "查询重点项目负责人选项", "create_key_project": "新建重点项目与准备完成计划",
     "key_project_detail": "读取重点项目任务、阶段节点、进展风险与开票回款", "edit_key_project": "调整重点项目资料与准备完成日期",
     "create_key_task": "安排重点项目任务与阶段节点", "key_task_detail": "读取重点项目任务进展与过程记录",
@@ -751,7 +752,8 @@ class _AccountCatalog:
             if not (page or self.non_key_team):
                 return None
             return replace(op, page=page or pages.get("history_projects", "/"))
-        if op.id in {"market.key_task_detail", "market.key_task_feedback", "market.create_key_task", "market.edit_key_task"}:
+        if op.id in {"market.key_task_detail", "market.key_task_feedback", "market.create_key_task", "market.edit_key_task",
+                     "market.key_monthly_tasks"}:
             page = pages.get("market") or (pages.get("projects") if p.has_menu("projects") else None)
             return replace(op, page=page) if page else None
         if "scope" not in op.schema["query"]["properties"] or op.module != "market":

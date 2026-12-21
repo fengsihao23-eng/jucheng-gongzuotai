@@ -15,6 +15,7 @@ from app.services import operations_service as ops
 
 FEEDBACK = {"operations.operation_feedback", "mcp.ops.task_feedback"}
 LABELS = {
+    "preparation_on": "准备日期", "requirements": "任务要求",
     "content": "内容", "title": "标题", "description": "说明", "next_step": "下一步", "next_plan": "下一步计划",
     "next_due_date": "计划完成日期", "next_due_on": "下次跟进日期", "due_date": "截止日期", "due_on": "完成日期",
     "progress": "进展", "problems": "遇到的问题", "incomplete_reason": "未完成原因", "comment": "意见",
@@ -43,6 +44,8 @@ def find_feedback_task(user_id, project_name, task_title, task_id=None):
     with SessionLocal() as db:
         projects = {row.id: _normalized(row.name) for row in db.scalars(ops.visible_projects(p))}
         exact = {i for i, name in projects.items() if name == project}
+        if not exact and project.endswith("项目"):
+            exact = {i for i, name in projects.items() if name == project.removesuffix("项目")}
         matches = exact or {i for i, name in projects.items() if project in name}
         rows = ops.tasks(db, p, project_id=next(iter(matches)) if len(matches) == 1 else None) if matches else []
     rows = [t for t in rows if t["project_id"] in matches and title in _task_name(t["title"])]
@@ -274,3 +277,44 @@ def can_reopen(record):
         return False
     return record["state"] in {"expired", "stale"} or (
         record["state"] == "failed" and "受阻或逾期任务请填写未完成原因" in (record.get("error") or ""))
+
+
+# 仅提取用户明确分隔的项目、任务与反馈原文。多步指令和含状态变更的请求交给正常工具流程。
+_FEEDBACK_REQUEST = re.compile(
+    r"(?:请|麻烦)?(?:帮我)?在运营项目(?:里|中)?[，, ]*(?:找到|查找)?"
+    r"(?P<project>[^。；，,\n]{1,128}?)(?:里面|下面|里|下|中)的"
+    r"(?P<task>[^。；，,\n]{1,140}?)(?:任务)?[。，, ]*(?:填写|写|添加|登记)(?:一[个条份])?反馈"
+    r"(?:[，, ]*(?:内容(?:是|为)?|只写|写入|写)[：: ]*|[：: ]+)(?P<text>[^\n]{1,3000})")
+
+
+def explicit_feedback(message):
+    parts = re.split(r"\n+", message.strip(), maxsplit=1)
+    if len(parts) > 1:
+        # 如果第二段还要求办理其他事项，不能在准备第一张卡片时忽略这些要求。
+        clauses = [part.strip() for part in re.split(r"[，,。！!\n]+", parts[1]) if part.strip()]
+        if not clauses or any(len(part) > 40 or not re.search(r"查找|定位|核对|确认|修改|编辑|暂不提交|先别提交", part)
+                              for part in clauses):
+            return None
+    match = _FEEDBACK_REQUEST.fullmatch(parts[0])
+    if not match:
+        return None
+    body = match["text"].strip()
+    if not body or re.search(r"写入后|提交后|确认后|生成|导出|发给|通知|同步|%|进度改|标记为|删除|再帮我|状态改|附件|未完成原因|取消|不要填写|不要写", message):
+        return None
+    # 聊天中的试用询问不属于反馈。引号内的内容则逐字保留。
+    body = re.sub(r"[。！!][ ]*(?:看看|看下)你(?:能不能|能否|可不可以)(?:做到|办到|完成)[。？?！!]*$", "", body)
+    if re.search(r"[「“\"]", body):
+        if not re.fullmatch(r'[「“"][^」”"]+[」”"][。]?', body):
+            return None
+        body = body.removesuffix("。")[1:-1]
+        next_step = None
+    else:
+        chunks = re.split(r"(?<=[。！!；;])\s*下一步(?:安排)?[：: ]*", body, maxsplit=1)
+        body = chunks[0].strip()
+        next_step = chunks[1].strip().removesuffix("。") if len(chunks) > 1 else None
+        if re.search(r"确认|你|帮我|可以吗|请先|下[一1]步|[？?]", body + (next_step or "")):
+            return None
+    if not body or next_step == "":
+        return None
+    return {"project_name": match["project"].strip("「」“” "), "task_title": match["task"].strip("「」“” "),
+            "content": body, "next_step": next_step}

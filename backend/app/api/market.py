@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
@@ -20,12 +20,13 @@ from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, get_principal, require_menu
 from app.core.response import bad_request, forbidden, not_found, ok, page_data
 from app.core.storage import file_brief, read_bytes, save_bytes
-from app.core.timeutil import today
-from app.models import BizProject, BizProjectReview, MktIntel, RptReport, SysFile, SysUser
+from app.core.timeutil import month_range, today
+from app.models import BizProject, BizProjectMilestone, BizProjectReview, MktIntel, RptReport, SysFile, SysUser
 from app.services import market_service as ms
 from app.services import project_service as ps
 from app.services import key_projects as keys
 from app.services import notify_service
+from app.schemas.operations import Month
 from app.schemas.key_projects import KeyProjectCreateIn, KeyProjectEditIn, KeyProjectTeamIn, KeyTaskIn, KeyTaskFeedbackIn
 
 router = APIRouter(prefix="/market", tags=["market"])
@@ -59,6 +60,33 @@ def board(include_all: bool = False, include_paused: bool = False, scope: Worksp
     d = ms.key_board(db, p, include_all, include_paused, is_key=is_key)
     d["events"] = ms.key_events(db, p, days=60)[:30] if is_key and p.has_menu("market") else []
     return ok(d)
+
+
+@router.get("/tasks/monthly")
+def key_monthly_tasks(month: Month, owner_name: str = Query(min_length=1, max_length=64),
+                      p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """按负责人姓名查询可见的重点项目月度任务。含以前月份延续任务，不含一般项目、已结项项目和任务下的阶段节点。"""
+    from app.services.technical_engineer_orders import _project_tasks
+
+    if not keys.has_project_menu(p) and not keys.has_team(db, p):
+        raise forbidden("当前账号没有可查看的重点项目入口")
+    if not owner_name.strip():
+        raise bad_request("请提供任务负责人姓名")
+    first, last = month_range(month)
+    task = BizProjectMilestone
+    # 与技术部月表共用计划日期及跨月规则，另按重点项目详情的范围严格过滤。
+    owners = select(SysUser.id).where(SysUser.name == owner_name.strip())
+    visible = keys.visible_projects(p, is_key=True).with_only_columns(BizProject.id)
+    query = (_project_tasks(owners, first, last)
+             .where(BizProject.is_key.is_(True), task.project_id.in_(visible))
+             .with_only_columns(task.id, task.owner_id, task.node_name.label("title"),
+                                BizProject.name.label("project_name"), task.project_id, task.plan_date,
+                                task.finish_date, task.status, (task.plan_date < first).label("carryover"))
+             .order_by(task.plan_date, task.id))
+    items = [dict(row) for row in db.execute(query).mappings()]
+    return ok({"month": month, "today": today(), "items": items, "total": len(items),
+               "done": sum(row["status"] == 3 for row in items),
+               "carryover_count": sum(row["carryover"] for row in items)}, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/key-options")
@@ -123,10 +151,11 @@ def remove_key_project_member(project_code: str, user_id: int, body: DeletionIn,
 
 
 @router.post("/projects/{project_code}/tasks", openapi_extra=attachment_request_schema(KeyTaskIn))
-def create_key_task(project_code: str, background: BackgroundTasks, p: Principal = MarketOrProject, db: Session = Depends(get_db),
+def create_key_task(project_code: str, background: BackgroundTasks, request: Request, p: Principal = MarketOrProject, db: Session = Depends(get_db),
                     submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = keys.save_task(db, p, project_code, submission.body, notice_ids=notices, uploads=submission.uploads)
+    result = keys.save_task(db, p, project_code, submission.body, notice_ids=notices, uploads=submission.uploads,
+                            check_duplicate=bool(request.headers.get("X-Xiaoju-Business")))
     submission.uploads.commit(db)
     if notices:
         background.add_task(notify_service.deliver_committed, notices)

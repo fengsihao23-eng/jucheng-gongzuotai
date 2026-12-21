@@ -189,10 +189,11 @@ def _commit_task(db, background, result, notices, *, uploads):
 
 
 @router.post("/{code}/tasks", openapi_extra=attachment_request_schema(KeyTaskIn))
-def create_project_task(code: str, background: BackgroundTasks, p: Principal = TaskMenu, db: Session = Depends(get_db),
+def create_project_task(code: str, background: BackgroundTasks, request: Request, p: Principal = TaskMenu, db: Session = Depends(get_db),
                         submission: FeedbackPayload[KeyTaskIn] = Depends(feedback_payload(KeyTaskIn, payload_label="任务内容"))):
     notices = []
-    result = key_projects.save_task(db, p, code, submission.body, notice_ids=notices, is_key=False, uploads=submission.uploads)
+    result = key_projects.save_task(db, p, code, submission.body, notice_ids=notices, is_key=False, uploads=submission.uploads,
+                                    check_duplicate=bool(request.headers.get("X-Xiaoju-Business")))
     return _commit_task(db, background, result, notices, uploads=submission.uploads)
 
 
