@@ -1,7 +1,7 @@
 <template>
   <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync' }">
     <aside class="side jc-noprint">
-      <router-link to="/" class="brand"><JcLogo :size="30" /></router-link>
+      <router-link to="/" class="brand"><JcLogo :size="50" /></router-link>
       <nav>
         <template v-for="g in groups" :key="g.title">
           <div v-if="g.title" class="gt">{{ g.title }}</div>
@@ -49,7 +49,7 @@
             title="呼出右侧小聚智能副驾（Alt+J · 支持语音与画图）"
             @click="assistant.openDrawer()"
           >
-            <span class="xj-trigger-dot" aria-hidden="true" />
+            <JcLogo :size="14" :with-text="false" aria-hidden="true" />
             <span>小聚副驾</span>
           </button>
           <button
@@ -266,16 +266,15 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
 }
 .xj-copilot-btn {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px 0 12px;
-  border: 0; background: linear-gradient(135deg, var(--jc-brand), #2c4fa8); color: #fff;
+  border: 0; background: #fff; color: var(--jc-brand);
   font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: opacity .15s;
 }
 .xj-copilot-btn:hover { opacity: .92; }
 .xj-full-btn {
   height: 32px; padding: 0 11px; border: 0; border-left: 1px solid rgba(255, 255, 255, .24);
-  background: var(--jc-surface); color: var(--jc-brand); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+  background: var(--jc-brand); color: #fff; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
 }
-.xj-full-btn:hover { background: var(--jc-brand-50); }
-.xj-trigger-dot { width: 6px; height: 6px; border-radius: 50%; background: #7ff0b6; box-shadow: 0 0 6px rgba(127, 240, 182, .8); }
+.xj-full-btn:hover { background: #28488b; }
 .badge { position: absolute; top: 0; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--jc-down); color: #fff; font-size: 10px; font-style: normal; line-height: 16px; text-align: center; }
 .me { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--jc-brand); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; }

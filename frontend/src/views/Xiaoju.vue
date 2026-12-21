@@ -4,7 +4,7 @@
     <aside class="side" aria-label="小聚对话列表">
       <div class="side-hd">
         <button type="button" class="brand" title="返回工作台" @click="router.push(backTo)">
-          <span class="mark"><XiaojuMark /></span><b>小聚</b>
+          <XiaojuMark :size="24" /><b>小聚</b>
           <span class="brand-tag">工作助手</span>
         </button>
         <button type="button" class="icon" title="收起侧栏" aria-label="收起侧栏" @click="toggleSide">
@@ -427,7 +427,6 @@ watch(() => auth.profile?.id, (id, old) => { if (old && id !== old) { dispose();
 .brand { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--jc-ink); font: inherit; cursor: pointer; padding: 4px; border-radius: 8px; }
 .brand b { font-size: 17px; font-weight: 600; letter-spacing: .2px; }
 .brand-tag { padding: 1px 6px; border-radius: 999px; background: var(--jc-brand-50); color: var(--jc-brand); font-size: 10.5px; font-weight: 600; }
-.mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; background: var(--jc-brand); color: #fff; box-shadow: 0 2px 8px rgba(27, 50, 117, .2); }
 .icon { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--jc-ink-3); cursor: pointer; }
 .icon:hover:not(:disabled) { background: rgba(20, 24, 40, .06); color: var(--jc-ink); }
 .icon.active { background: var(--jc-brand-50); color: var(--jc-brand); }

@@ -1,7 +1,7 @@
 <template>
   <div class="login">
     <section class="left">
-      <JcLogo :size="40" inverse />
+      <JcLogo :size="60" inverse />
       <div class="pitch">
         <div class="eyebrow">UNIFIED WORKSPACE</div>
         <h1 class="jc-serif">一次录入，<br />全程流转。</h1>
@@ -17,6 +17,7 @@
 
     <section class="right">
       <div class="box">
+        <JcLogo class="mobile-logo" :size="56" />
         <h2 class="jc-serif">登录工作台</h2>
         <p class="jc-muted">使用企业微信账号或姓名、手机号登录</p>
 
@@ -136,5 +137,12 @@ onMounted(async () => {
 .or { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--jc-ink-4); font-size: 12px; }
 .or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--jc-line); }
 .demo { margin-top: 32px; padding-top: 20px; border-top: 1px dashed var(--jc-line); }
-@media (max-width: 960px) { .login { grid-template-columns: 1fr; } .left { display: none; } }
+.mobile-logo { display: none; }
+@media (max-width: 960px) {
+  .login { grid-template-columns: minmax(0, 1fr); }
+  .left { display: none; }
+  .right { padding: 28px 22px; }
+  .box { max-width: 100%; min-width: 0; }
+  .mobile-logo { display: inline-flex; margin-bottom: 22px; }
+}
 </style>

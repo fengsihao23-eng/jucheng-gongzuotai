@@ -12,7 +12,7 @@
     <div class="dr-shell">
       <header class="dr-hd">
         <div class="dr-brand">
-          <span class="dr-mark"><XiaojuMark :size="16" /></span>
+          <XiaojuMark :size="21" />
           <div class="dr-brand-text">
             <div class="dr-brand-row">
               <b>小聚</b>
@@ -62,7 +62,7 @@
         </div>
 
         <div v-else-if="!messages.length && !chatting && !execution" class="dr-welcome">
-          <div class="dr-welcome-icon"><XiaojuMark :size="24" /></div>
+          <div class="dr-welcome-icon"><XiaojuMark :size="42" /></div>
           <h3>你好，{{ firstName }}</h3>
           <p>你正在查看「{{ pageTitle }}」。可以直接提问，也可以添加文件，边看原件边核对数据。</p>
           <button v-if="automaticMode" type="button" class="dr-btn" :disabled="busy" @click="businessInput?.click()">选择文件</button>
@@ -287,11 +287,6 @@ onBeforeUnmount(() => dispose())
   background: linear-gradient(180deg, #f8f7f3, #ffffff);
 }
 .dr-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.dr-mark {
-  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px;
-  background: var(--jc-brand); color: #fff; flex-shrink: 0;
-  box-shadow: 0 3px 10px rgba(27, 50, 117, .22);
-}
 .dr-brand-text { min-width: 0; }
 .dr-brand-row { display: flex; align-items: center; gap: 7px; }
 .dr-brand-row b { font-size: 14.5px; font-weight: 600; color: var(--jc-ink); }
@@ -335,11 +330,9 @@ onBeforeUnmount(() => dispose())
   margin: auto 0; padding: 24px 18px;
   text-align: center;
 }
-.dr-welcome-icon {
-  display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 14px;
-  background: var(--jc-brand); color: #fff; margin-bottom: 12px;
-  box-shadow: 0 8px 20px rgba(27, 50, 117, .2);
-}
+.dr-welcome-icon { margin-bottom: 14px; }
+.dr-ctx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dr-brand-row b { flex: none; }
 .dr-welcome h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
 .dr-welcome p { margin: 0 auto 14px; max-width: 440px; color: var(--jc-ink-2); font-size: 13.5px; line-height: 1.7; }
 .dr-turn.user { display: flex; flex-direction: column; align-items: flex-end; }
