@@ -192,7 +192,11 @@ watch(file, async f => {
   raw.value = false
   const pos = f && f.key === x.reference?.file.key ? x.reference.request : null
   await load(pos?.page, pos?.sheet)
-  if (file.value === f && pos?.row) currentRow.value = pos.row
+  if (file.value === f && pos?.row) {
+    currentRow.value = pos.row
+    await nextTick()
+    panel.value?.querySelector('.sheet .selected')?.scrollIntoView({ block: 'center' })
+  }
 }, { immediate: true })
 const kindLabel = computed(() => ({ slides: '幻灯片文字', document: '文档内容', reply: '汇报视图', markdown: 'Markdown', text: '纯文本' }[result.value?.kind]))
 const visibleRows = computed(() => {

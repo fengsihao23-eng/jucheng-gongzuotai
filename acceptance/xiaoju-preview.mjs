@@ -77,7 +77,11 @@ try {
     await openFile('预算.csv')
     await page.locator('.sheet tbody').waitFor()
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.preview').getBoundingClientRect().right <= innerWidth), width + 'px 手机预览没有页面横向溢出')
-    if (width === 390) await shot('mobile')
+    if (width === 390) {
+      check(await button('引用第 102 行').isVisible(), '重新预览时回到上次引用的行')
+      await page.locator('.sheet .selected th button').click()
+      await shot('mobile')
+    }
     await button('问小聚').click()
     check(!(await page.locator('.preview').count()), '手机引用后自动返回对话')
   }
