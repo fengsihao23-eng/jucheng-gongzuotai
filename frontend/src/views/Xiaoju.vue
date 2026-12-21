@@ -27,7 +27,7 @@
           <div class="gl">{{ g.label }}</div>
           <div v-for="c in g.items" :key="c.id" v-record-delete="conversationRemoval(c)" class="conv" :class="{ on: c.id === sessionId }">
             <button type="button" class="ct" :title="c.title" :disabled="composerBusy && c.id !== sessionId" @click="openConv(c.id)">
-              <i v-if="c.active_task_id" class="live" title="正在执行" /><span>{{ c.title || '新对话' }}</span>
+              <i v-if="c.active_task_id" class="conversation-dot" title="正在执行" /><span>{{ c.title || '新对话' }}</span>
               <small v-if="c.pending">{{ Object.values(c.pending).includes('confirm') ? '待确认' : '待选择' }}</small>
             </button>
             <el-dropdown trigger="click" @command="(cmd) => onConvCmd(c, cmd)">
@@ -459,7 +459,7 @@ watch(() => auth.profile?.id, (id, old) => { if (old && id !== old) { dispose();
 .attention { display: flex; align-items: center; justify-content: space-between; font: inherit; font-size: 13px; color: var(--jc-brand); background: none; padding: 7px 10px; border: 0; border-radius: 8px; cursor: pointer; }
 .attention:hover,.attention[aria-pressed=true] { background: #e7ecf6; }
 .conv.on .ct { color: var(--jc-ink); font-weight: 500; }
-.live { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--jc-brand); animation: pulse 1.2s infinite; }
+.ct > .conversation-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--jc-brand); animation: pulse 1.2s infinite; }
 .more { width: 26px; height: 26px; margin-right: 4px; border: 0; border-radius: 6px; background: transparent; color: var(--jc-ink-3); font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; }
 .conv:hover .more, .conv.on .more { opacity: 1; }
 .more:hover { background: rgba(20, 24, 40, .08); color: var(--jc-ink); }
@@ -596,5 +596,5 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 }
 @media (max-width: 640px) { .top { height: 52px; padding: 0 8px; gap: 2px; } .bar-action { font-size: 12px; padding-inline: 6px; } .col { padding: 0 16px; } .scroll .col { padding-top: 8px; } .turn { margin-bottom: 28px; } .foot { font-size: 10px; } }
 @media (hover: none) { .more { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } .side { transition: none; } .typing i, .live { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } .side { transition: none; } .typing i, .ct > .conversation-dot { animation: none; } }
 </style>

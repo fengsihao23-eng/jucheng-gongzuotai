@@ -3,7 +3,7 @@
   <el-drawer
     v-model="visible"
     direction="rtl"
-    :size="drawerWidth"
+    size="min(620px, 100vw)"
     :with-header="false"
     :close-on-press-escape="!panelOpen"
     append-to-body
@@ -166,7 +166,6 @@ const {
 
 const composer = ref(null)
 const initialized = ref(false)
-const drawerWidth = computed(() => (typeof window !== 'undefined' && window.innerWidth < 700 ? '100%' : '620px'))
 const visible = computed({
   get: () => assistant.drawerOpen,
   set: (v) => { assistant.drawerOpen = v },
@@ -342,7 +341,7 @@ onBeforeUnmount(() => dispose())
   background: #eef2f8; color: var(--jc-ink); font-size: 14.5px; line-height: 1.65;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.dr-turn.ai { min-width: 0; }
+.dr-turn.ai { min-width: 0; flex: none; }
 .dr-turn.ai :deep(.md) { font-size: 14.5px; line-height: 1.72; }
 .dr-typing { display: flex; padding: 8px 0; }
 .dr-typing i { width: 8px; height: 8px; border-radius: 50%; background: var(--jc-brand); animation: pulse 1.2s infinite; }
