@@ -354,8 +354,10 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         if workspace.available():
             for item in file_context:
                 item["workspace_path"] = workspace.import_attachment(user_id, session_id, item["id"])
-        if file_context:
-            scope_prompt += "\n附件已列在 uploaded_files。请先按 schema 调用 attachments.preview，request 应为含 body.file_id 的对象。引用单行时可直接使用随消息提供的原文。"
+        if reference and reference.get("row"):
+            scope_prompt += "\n用户选中了原表的一行，服务端已从原件读取具体单元格。回答该行问题直接使用消息所附的坐标和值。行号从 1 开始，包含表头，行号不能当成区域名或数据序号。不需要整表时不要另行分页查询。"
+        elif file_context:
+            scope_prompt += "\n附件已列在 uploaded_files。请按 schema 调用 attachments.preview，request 应为含 body.file_id 的对象。"
         resume_context = {"actions": [{key: action.get(key) for key in ("id", "state", "operation_id", "result_id")} for action in previous.get("business_actions", [])],
                           "results": [{key: receipt.get(key) for key in ("result_id", "operation_id", "title", "status")} for receipt in previous.get("business_results", [])]} if previous else {}
         extra = {"today": str(today()), "this_week": week_no(today()), "last_week": last_week(), "month": month_of(today()),
@@ -491,7 +493,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                     workspace_done = bool(tools.documents) or any(s["tool"] == "workspace_tool" and s["state"] == "succeeded" for s in _load(root, task_id)["steps"])
                     if state == "succeeded" and _load(root, task_id).get("workspace_errors"):
                         state = "partial" if workspace_done else "failed"
-                    if requested_business and not workspace_done and not navigation_or_capabilities and not tools.outcomes and not (business and (business.results or business.actions)):
+                    referenced_read = reference and not write_requested(message) and any(
+                        word in message for word in ("引用", "这行", "这页", "这份文件", "针对《"))
+                    if requested_business and not referenced_read and not workspace_done and not navigation_or_capabilities and not tools.outcomes and not (business and (business.results or business.actions)):
                         state = "waiting_input"
                         if not business:
                             summary = "本次尚未获得实际业务回执，任务未标记完成。" + ("\n" + summary if any(word in summary for word in ("需要", "请", "补充", "缺少")) else "请继续执行或补充要处理的记录。")

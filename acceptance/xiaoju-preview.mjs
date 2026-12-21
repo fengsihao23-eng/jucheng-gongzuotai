@@ -29,7 +29,7 @@ try {
   await page.goto(web + '/xiaoju')
   await page.locator('.hero .card').first().waitFor()
   await shot('welcome')
-  const csv = { name: '预算.csv', mimeType: 'text/csv', buffer: Buffer.from('区域,预算,实际\n' + Array.from({ length: 108 }, (_, i) => (i + 1) + '区,450,457').join('\n')) }
+  const csv = { name: '预算.csv', mimeType: 'text/csv', buffer: Buffer.from('区域,预算,实际\n' + Array.from({ length: 108 }, (_, i) => (i + 1) + '区,' + (321 + i) + ',457').join('\n')) }
   await upload([csv, { name: '事项.md', mimeType: 'text/markdown', buffer: Buffer.from('## 事项\n\n**跟进客户**\n\n<script>alert(1)</script>') }])
   await openFile('事项.md')
   await page.locator('.paper h2').waitFor()
@@ -134,7 +134,7 @@ try {
     check((await sent).postDataJSON().reference?.row === 81, '引用位置随问题提交')
     await page.locator('.turn.ai .reply-tools').waitFor({ timeout: 100000 })
     const answer = await page.locator('.turn.ai .md').innerText()
-    check(answer.includes('80') && answer.includes('7'), '真实模型读到选中的第 81 行，正确计算差额')
+    check(/80\s*区/.test(answer) && /(^|\D)57(\D|$)/.test(answer) && !/81\s*区/.test(answer), '真实模型读到选中的第 81 行，正确计算差额')
     await page.reload()
     await page.locator('.turn.user .file-card').waitFor()
     check((await page.locator('.turn.ai .md').innerText()).includes('80'), '刷新后可恢复附件和回复')

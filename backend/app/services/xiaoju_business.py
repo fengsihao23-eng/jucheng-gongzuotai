@@ -296,7 +296,13 @@ def preview_file(file_id, user_id, page=1, sheet=0):
         result["page_rows"] = len(result["rows"])
         result["page_columns"] = max((len(r) for r in result["rows"]), default=0)
         result["sheet_names"] = names[:12]
-        result["sheets"] = [{"name": names[sheet], "total_rows": result.pop("total"), "rows": result.pop("rows")}]
+        # 界面分页使用零基偏移，模型和用户只看到从 1 开始的原始行号（含表头）。
+        from openpyxl.utils import get_column_letter
+        first = result.pop("start") + 1
+        rows = [{"原始行号": n, **{get_column_letter(i): v for i, v in enumerate(values, 1)}}
+                for n, values in enumerate(result.pop("rows"), first)]
+        result["row_numbering"] = "原始行号与 Excel 左侧行号一致，包含表头。用原始行号定位，不能用某一列的值替代行号。"
+        result["sheets"] = [{"name": names[sheet], "total_rows": result.pop("total"), "rows": rows}]
     if result.get("more"):
         result["next_page"] = page + 1
     if result.get("kind") in {"slides", "document"}:

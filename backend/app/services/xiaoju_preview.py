@@ -55,19 +55,23 @@ def excerpt(filename, content, *, page, sheet, row=None):
     item = preview(filename, content, page=page, sheet=sheet, agent=ext in RASTER | {"pdf"})
     reference = {"filename": filename, "page": page, "kind": item["kind"]}
     if item["kind"] == "table":
+        # 模型每页行数小于界面，引用使用物理行号而非界面页码。
+        reference.pop("page")
         reference["sheet"] = item["sheets"][sheet]
         if row is not None:
             index = row - item["start"] - 1
             if not 0 <= index < len(item["rows"]):
                 raise bad_request("引用行已变化，请重新打开文件")
             reference["row"] = row
-            value = item["rows"][index]
+            from openpyxl.utils import get_column_letter
+            value = {f"{get_column_letter(n)}{row}": cell for n, cell in enumerate(item["rows"][index], 1)}
+            reference["row_numbering"] = "按原表从 1 起编号，包含表头。单元格坐标已经定位到所选行。"
             first = item if page == 1 else preview(filename, content, page=1, sheet=sheet)
             if first["rows"] and row != 1:
                 reference["first_row"] = [v[:80] for v in first["rows"][0][:40]]
         else:
             reference["start_row"] = item["start"] + 1
-            value = item["rows"][:12]
+            value = {str(n): cells for n, cells in enumerate(item["rows"][:12], item["start"] + 1)}
     else:
         value = item.get("text") or item.get("blocks") or item.get("note") or "当前页未提取出正文"
     text = json.dumps(value, ensure_ascii=False)

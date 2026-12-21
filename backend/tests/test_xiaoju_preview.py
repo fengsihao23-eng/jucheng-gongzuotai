@@ -57,7 +57,9 @@ def test_sheet_pagination_and_agent_access(account):
     file = state.upload(account, "工作簿.xlsx", content)
     receipt = business.BusinessExecutor(account).execute("attachments.preview", {"body": {"file_id": file["id"], "page": 2, "sheet": 1}})
     assert receipt["data"]["next_page"] == 3
-    assert receipt["data"]["sheets"][0]["rows"][0][1] == "12"
+    row = receipt["data"]["sheets"][0]["rows"][0]
+    assert row == {"原始行号": 13, "A": "项目", "B": "12"}
+    assert "start" not in receipt["data"]
 
 
 def test_pdf_slides_and_image():
@@ -169,3 +171,17 @@ def test_quoted_row_is_read_from_owned_file(client, login, account, monkeypatch)
     data(client.post(API + "/tasks", json=query, headers=login("admin")))
     assert captured[0]["first_row"] == ["region", "budget", "actual"]
     assert captured[0]["row"] == 2 and "125" in captured[0]["excerpt"] and "region" not in captured[0]["excerpt"]
+
+
+def test_preview_row_is_identical_across_agent_and_screen(account):
+    import json
+    from app.services.xiaoju_preview import excerpt
+    data = ("区域,预算,实际\n" + "\n".join(f"{n}区,{320+n},457" for n in range(1, 110))).encode()
+    upload = state.upload(account, "核对.csv", data)
+    quote = excerpt("核对.csv", data, page=2, sheet=0, row=81)
+    assert "page" not in quote
+    assert json.loads(quote["excerpt"]) == {"A81": "80区", "B81": "400", "C81": "457"}
+    page = business.preview_file(upload["id"], account, page=7)
+    rows = page["sheets"][0]["rows"]
+    assert rows[8] == {"原始行号": 81, "A": "80区", "B": "400", "C": "457"}
+    assert rows[9]["原始行号"] == 82 and rows[9]["A"] == "81区"
