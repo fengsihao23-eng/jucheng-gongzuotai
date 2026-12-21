@@ -364,6 +364,53 @@ def test_same_day_partial_receipt_with_confirmed_note_counts_once(db, source_onl
     assert page["current_receipts"]["amount"] == "50.00" and page["total"] == 1
 
 
+def test_new_progress_formats_keep_corroborated_rows_when_subtotal_differs(db, source_only, monkeypatch):
+    from app.services import workbook_metrics
+
+    wb, p = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-21")
+    instalment = sales_row(3, "跨月分期合同", "验收客户", 1785400, received=1071240)
+    instalment["cells"][7:10] = ["2026-08-13", 1071240, 714160]
+    instalment["cells"][11] = "预计12月可回款110万（进度款）；12月18日收到535620元\n12-18"
+    instalment["cells"][13:15] = [
+        "2026-12-18", "2026年11月10日回款535620元；\n2026年12月18日回款535620元；"
+    ]
+    unplanned = sales_row(4, "计划外已收合同", "验收客户", 25215, received=25215)
+    unplanned["cells"][7:10] = ["2026-12-17", 25215, 0]
+    unplanned["cells"][11], unplanned["cells"][13] = "12月计划外回款25215元 12-17", "2026-12-17"
+    sporadic = sales_row(5, "零星到账合同", "验收客户", 32160, received=32160)
+    sporadic["cells"][7:10] = ["2026-03-16", 32160, 0]
+    sporadic["cells"][11], sporadic["cells"][13] = "属小额零星回款32160元", "2026-12-18"
+    forecast = sales_row(6, "仅预估合同", "验收客户", 500, received=0)
+    forecast["cells"][11] = "预计12月18日收到500元"
+    current = sales(instalment, unplanned, sporadic, forecast)
+    current["rows"][0]["cells"][11] = "12月回款进度"
+    sporadic_amount = {1: "小额零星回款", 5: 32160, 6: 500}
+    for row in current["rows"]:
+        row["cells"].insert(13, sporadic_amount.get(row["row"]))
+    current["rows"].append({"row": 9, "cells": [None] * 11 + [592995]})
+    wb.sheets = [current, older()]
+    db.commit()
+
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "592995.00" and page["current_receipts"]["status"] == "ready"
+    assert [(r["receipt_cell"], r["date"], r["amount"]) for r in page["items"]] == [
+        ("L3", "2026-12-18", "535620.00"), ("L4", "2026-12-17", "25215.00"), ("L5", "2026-12-18", "32160.00")
+    ]
+
+    mismatch = copy.deepcopy(current)
+    mismatch["rows"][-1]["cells"][11] = 592635
+    wb.sheets = [mismatch, older()]
+    db.commit()
+    page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "592995.00" and page["current_receipts"]["status"] == "partial"
+    assert [row["receipt_cell"] for row in page["items"]] == ["P3", "O4", "O5"]
+    assert "L9 原表合计 592,635.00 元，逐笔合计 592,995.00 元，相差 360.00 元" in page["sheet"]["warning"]
+    scoped = workbook_metrics.collection_metrics(wb, "2026-12", allowed_rows={("sales-sheet", 3)}, include_partial=True)
+    assert scoped["amount"] == Decimal("535620.00") and scoped["controls"] == []
+    assert "L9" in scoped["note"] and "592,635" not in scoped["note"]
+
+
 def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_rows(db, source_only, monkeypatch):
     from app.services import report_service, workbook_metrics
 
@@ -400,18 +447,17 @@ def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_r
     assert monthly[-1]["payment_date"] is None
     assert report_service.payments_between(db, first, date(2026, 12, 7)) == []
 
-    # A real discrepancy retains the other sheet's verified subtotal and hides
-    # the mismatching sheet from the actual receipts list and complete totals.
+    # A discrepancy retains corroborated receipts and holds progress-only rows for review.
     changed = copy.deepcopy(past)
     changed["rows"][-1]["cells"][11] = 119081
     wb.sheets = [current, changed]
     db.commit()
     page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
-    assert page["current_receipts"]["amount"] == "16050.00"
+    assert page["current_receipts"]["amount"] == "127210.00"
     assert page["current_receipts"]["status"] == "partial" and page["sheet"]["warning"]
-    assert [row["receipt_cell"] for row in page["items"]] == ["N3"]
+    assert [row["receipt_cell"] for row in page["items"]] == ["N3", "O3"]
     assert workbook_metrics.collection_metrics(wb, "2026-12")["amount"] is None
-    assert svc.page(db, p, "collections", basis="current", unpaid_only=True, sheet_id="older")["total"] == 0
+    assert svc.page(db, p, "collections", basis="current", unpaid_only=True, sheet_id="older")["total"] == 1
 
     # A total that matches the readable line cannot clear an incomplete receipt note.
     incomplete = copy.deepcopy(past)
@@ -421,7 +467,7 @@ def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_r
     db.commit()
     page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
     assert page["current_receipts"]["status"] == "partial" and "L4" in page["sheet"]["warning"]
-    assert [row["receipt_cell"] for row in page["items"]] == ["N3"]
+    assert [row["receipt_cell"] for row in page["items"]] == ["N3", "O3"]
 
 
 def test_opportunity_new_date_is_source_date_not_import_time(db, source_only):

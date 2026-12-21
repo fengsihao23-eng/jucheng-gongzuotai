@@ -40,27 +40,28 @@ COMPLETED_PAYMENT = r"已完成(?:本月)?回款|已回款|已收到|已收款|�
 MONEY = r"[¥￥]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:万元|万|元)"
 AMOUNT_TOKEN = re.compile(r"(?<![\d,.-])" + MONEY)
 PAYMENT_EVENT = re.compile(
-    r"(?:((?:20)?\d{2})年)?(\d{1,2})月(\d{1,2})日(?:" + COMPLETED_PAYMENT + r"):?(" + MONEY + r")"
+    r"(?:((?:20)?\d{2})年)?(\d{1,2})月(\d{1,2})日(" + COMPLETED_PAYMENT + r"|收到|到账|回款):?(" + MONEY + r")"
 )
 REPORT_MONTH = r"本月|(?:(?:20)?\d{2}年)?\d{1,2}月"
 MONTH_PAYMENT = re.compile(
     rf"(?:已完成(?P<completed>{REPORT_MONTH})回款|"
-    rf"(?P<stated>{REPORT_MONTH})(?:回款已完成|已完成回款|已回款|已收款|已到账)):?(?P<detail>.+)"
+    rf"(?P<stated>{REPORT_MONTH})(?:回款已完成|已完成回款|已回款|已收款|已到账|计划外回款)):?(?P<detail>.+)"
 )
-COMPLETED_MONTH = re.compile(rf"已完成(?:{REPORT_MONTH})回款|(?:{REPORT_MONTH})回款已完成")
+COMPLETED_MONTH = re.compile(rf"已完成(?:{REPORT_MONTH})回款|(?:{REPORT_MONTH})(?:回款已完成|计划外回款)")
+SPORADIC_PROGRESS = re.compile(r"(?:属于?|已计入|计入)?小额零星回款:?(" + MONEY + r")")
 FORECAST = re.compile(r"预计|计划回款|拟回款|尚未|未到账|待付|待到账")
 PROGRESS_DATE = re.compile(r"(?:20\d{2}[-/])?\d{1,2}[-/]\d{1,2}")
 
 
-def _dated_payments(text, period, *, require_year=False):
+def _dated_payments(text, period, *, require_year=False, allow_bare_return=False):
     events = []
     for sentence in re.split(r"[;；。\n]", text or ""):
         normalized = source.layout.norm(sentence)
         for match in PAYMENT_EVENT.finditer(normalized):
             if FORECAST.search(normalized[:match.start()]):
                 continue
-            year, month, day, amount_text = match.groups()
-            if require_year and not year:
+            year, month, day, verb, amount_text = match.groups()
+            if (require_year and not year) or (verb == "回款" and not allow_bare_return):
                 continue
             calendar_year = int(year or period[:4])
             if calendar_year < 100:
@@ -115,13 +116,14 @@ def _receipt_rows(wb, sheet, row, col, period, payments):
                "receipt_cell": f"{source.get_column_letter(col)}{number}", "deletion_key": receipt_key, "issues": []}
 
 
-def _progress_receipts(wb, sheet, col, period):
+def _progress_receipts(wb, sheet, col, period, corroborated):
     rows, unresolved = [], []
     note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile).get("note")
     for row in sheet.source_items:
         number = row["row"]
         numeric = source.number(sheet.value(number, col))
         text = sheet.display(number, col)
+        sporadic = SPORADIC_PROGRESS.match(source.layout.norm(text))
         if numeric is not None:
             events = [(None, numeric)]
         else:
@@ -129,40 +131,59 @@ def _progress_receipts(wb, sheet, col, period):
             if not events and (payment := _month_payment(text, period)) is not None:
                 note = sheet.display(number, note_col) if note_col else None
                 days = {when for when, amount_ in _dated_payments(note, period, require_year=True) if amount_ == payment}
+                days.update(r["date"] for r in corroborated.get(number, []) if Decimal(r["amount"]) == payment)
                 events = [(next(iter(days)) if len(days) == 1 else None, payment)]
+            if not events and sporadic:
+                payment = source.number(sporadic[1])
+                matches = [r for r in corroborated.get(number, []) if Decimal(r["amount"]) == payment]
+                if len(matches) == 1:
+                    events = [(matches[0]["date"], payment)]
             if not events:
                 normalized = source.layout.norm(text)
-                if re.search(COMPLETED_PAYMENT, normalized) or COMPLETED_MONTH.search(normalized):
+                if sporadic or re.search(COMPLETED_PAYMENT, normalized) or COMPLETED_MONTH.search(normalized):
                     unresolved.append(number)
         rows.extend(_receipt_rows(wb, sheet, row, col, period, events))
     return rows, unresolved
 
 
-def _same_day_receipts(wb, sheet, period):
+def _corroborated_receipts(wb, sheet, col, period):
+    """Read payments whose dates and amounts can be verified outside the progress subtotal."""
     trailing = source.layout.contract_trailing_columns(sheet.source, sheet.profile)
-    col = trailing.get("paid_on")
-    if col is None:
-        return []
-    rows = []
+    paid_col, note_col = trailing.get("paid_on"), trailing["note"]
+    sporadic_col = sheet.sporadic_columns[0] if len(sheet.sporadic_columns) == 1 else None
+    rows = {}
     for row in sheet.source_items:
-        record = sheet.rows[row["row"]]["record"]
-        paid_on = record.get("paid_on")
+        number = row["row"]
+        record = sheet.rows[number]["record"]
         received, outstanding, total = (record.get(key) for key in ("received", "outstanding", "amount"))
-        if not (paid_on and paid_on.startswith(period + "-") and paid_on == record.get("sign_date")
-                and received and outstanding is not None and total):
+        if not received or outstanding is None or not total:
             continue
         payment, balance = Decimal(received), Decimal(outstanding)
-        event = {"date": paid_on, "amount": received}
-        if payment <= 0 or balance < 0 or payment + balance != Decimal(total) or record.get("receipt_events") != [event]:
+        if payment <= 0 or balance < 0 or payment + balance != Decimal(total):
             continue
-        if balance and source.layout.receipt_events(received, None, sheet.display(row["row"], trailing["note"])) != [event]:
-            continue
-        rows.extend(_receipt_rows(wb, sheet, row, col, period, [(paid_on, payment)]))
+        paid_on = record.get("paid_on")
+        note = sheet.display(number, note_col)
+        history = source.layout.receipt_events(received, None, note)
+        supported = {(r["date"], Decimal(r["amount"])) for r in history}
+        payments = [event for event in _dated_payments(note, period, require_year=True, allow_bare_return=True)
+                    if event in supported]
+        if (paid_col is not None and paid_on and paid_on.startswith(period + "-")
+                and record.get("receipt_events") == [{"date": paid_on, "amount": received}]):
+            event = (paid_on, payment)
+            same_day = paid_on == record.get("sign_date") and (not balance or event in payments)
+            mark = SPORADIC_PROGRESS.match(source.layout.norm(sheet.display(number, col)))
+            sporadic = (mark and sporadic_col and source.number(mark[1]) == payment
+                        and source.number(sheet.value(number, sporadic_col)) == payment)
+            if same_day or sporadic:
+                rows[number] = list(_receipt_rows(wb, sheet, row, paid_col, period, [event]))
+                continue
+        if payments and (not paid_on or history[-1]["date"] == paid_on):
+            rows[number] = list(_receipt_rows(wb, sheet, row, note_col, period, payments))
     return rows
 
 
 def collection_periods(wb):
-    """Read reconciled monthly progress and corroborated same-day receipts from the pinned source."""
+    """Read reconciled monthly progress and independently corroborated receipts."""
     sheets = source.collection_sheets(wb)
     years = {m[1] for s in sheets if s.profile == "sales" and (m := re.search(r"(20\d{2})年", s.name))}
     if len(years) != 1:
@@ -190,35 +211,48 @@ def collection_periods(wb):
                     total = source.number(value)
                     if total is not None:
                         totals.append((n, total))
-            rows, unresolved = _progress_receipts(wb, sheet, col, period)
+            corroborated = _corroborated_receipts(wb, sheet, col, period)
+            rows, unresolved = _progress_receipts(wb, sheet, col, period, corroborated)
             calculated = amount(rows)
             progress_rows = {row["row"] for row in rows}.union(unresolved)
-            dated = [row for row in _same_day_receipts(wb, sheet, period) if row["row"] not in progress_rows]
             if unresolved:
                 cells = "、".join(f"{source.get_column_letter(col)}{number}" for number in unresolved[:5])
                 rest = f"等 {len(unresolved)} 处" if len(unresolved) > 5 else ""
                 bucket["issues"].append(f"{sheet.name}的 {cells}{rest} 有实际回款备注待核对")
-                rows = []
-            elif len(totals) == 1 and calculated == totals[0][1]:
+            if len(totals) == 1:
                 n, total = totals[0]
                 bucket["controls"].append({"field": "received", "cell": f"{sheet.name} · {source.get_column_letter(col)}{n}",
-                    "source": str(total), "calculated": str(calculated), "difference": "0.00", "matches": True})
-            elif totals or rows:
-                bucket["issues"].append(f"{sheet.name}月度回款明细与原表合计尚未核对一致")
+                    "source": source.decimal_text(total), "calculated": source.decimal_text(calculated),
+                    "difference": source.decimal_text(calculated - total), "matches": calculated == total and not unresolved})
+            mismatched = bool(totals or rows) and not (len(totals) == 1 and calculated == totals[0][1])
+            if mismatched and len(totals) != 1:
+                bucket["issues"].append(f"「{sheet.name}」未找到唯一的月度回款合计")
+            if unresolved or mismatched:
                 rows = []
+                progress_rows = set()
+            dated = [row for number, receipts in corroborated.items() if number not in progress_rows for row in receipts]
             bucket["dated"] |= bool(dated)
             rows.extend(dated)
             removed = getattr(wb, "_removed_receipt_keys", frozenset())
             bucket["rows"].extend(row for row in rows
                                   if row["row"] not in sheet.removed_rows and row["deletion_key"] not in removed)
     for bucket in periods.values():
-        bucket["available"] = not bucket["issues"] and bool(bucket["controls"] or bucket["dated"])
+        bucket["available"] = (not bucket["issues"] and all(c["matches"] for c in bucket["controls"])
+                               and bool(bucket["controls"] or bucket["dated"]))
     return periods
 
 
 def collection_metrics(wb, period, end=None, *, allowed_rows=None, include_partial=False):
     data = collection_periods(wb).get(period)
-    issues = data["issues"] if data else []
+    issues = list(data["issues"]) if data else []
+    if data:
+        for control in data["controls"]:
+            gap = abs(Decimal(control["difference"]))
+            if gap and allowed_rows is None:
+                issues.append(f'{control["cell"]} 原表合计 {Decimal(control["source"]):,.2f} 元，'
+                              f'逐笔合计 {Decimal(control["calculated"]):,.2f} 元，相差 {gap:,.2f} 元')
+            elif gap:
+                issues.append(f'{control["cell"]} 的月度回款合计待核对')
     rows = [r for r in data["rows"] if (not end or not r["date_value"] or r["date_value"] <= str(end))
             and (allowed_rows is None or (r["sheet_id"], r["row"]) in allowed_rows)] if data else []
     partial = bool(include_partial and issues and rows)
