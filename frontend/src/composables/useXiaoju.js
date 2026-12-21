@@ -6,6 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { getToken, setToken } from '@/api/client'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
+import { useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
 export function useXiaoju() {
@@ -17,6 +18,7 @@ export function useXiaoju() {
   const catalog = ref({ connectors: [], tools_available: 0 })
   const loading = ref(false)
   const loadError = ref(false)
+  const restoring = ref(false)
   const chatting = ref(false)
   const working = ref(false)
   const testing = ref(false)
@@ -45,15 +47,24 @@ export function useXiaoju() {
     }
     if (changed) announceBusinessChange()
   }
-  const busy = computed(() => loading.value || chatting.value || working.value || testing.value || saving.value || executing.value || uploading.value)
+  const busy = computed(() => loading.value || restoring.value || chatting.value || working.value || testing.value || saving.value || executing.value || uploading.value)
   const input = ref('')
   const messages = ref([])
   const conversations = ref([])
   const sessionId = ref('')
+  const taskCache = reactive({})
+  const files = useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing })
+  function clearTasks() {
+    for (const key of Object.keys(taskCache)) delete taskCache[key]
+    files.closePreview()
+    files.reference.value = null
+    lastInstruction.value = ''
+    pollError.value = false
+  }
   const selectedModel = ref('')
   const selectedThinking = ref('medium')
   let streamController
-  const composerBusy = computed(() => loading.value || chatting.value || working.value || testing.value || saving.value || uploading.value)
+  const composerBusy = computed(() => loading.value || restoring.value || chatting.value || working.value || testing.value || saving.value || uploading.value)
   const activeKey = ref('')
   const context = ref([])
   const active = computed(() => catalog.value.connectors.find((c) => c.key === activeKey.value))
@@ -197,22 +208,27 @@ export function useXiaoju() {
         await api.post(`/assistant/tasks/${execution.value.id}/steer`, { message }, { silent: true })
         messages.value.push({ role: 'user', text: message })
         scrollDown()
-      } catch (error) { ElMessage.warning(error.message || '补充要求未发送，请稍后重试') }
+      } catch (error) { input.value = message; ElMessage.warning(error.message || '补充要求未发送，请稍后重试') }
       return
     }
     const history = messages.value.slice(-12).map((item) => ({ role: item.role, content: item.text.slice(0, 6000) }))
     const previousId = execution.value?.session_id === sessionId.value || (!execution.value?.session_id && !sessionId.value) ? execution.value?.id : null
     const continuing = resume || /继续|接着|刚才|上面|这个|这张|这些|这项|该项目|该工单|改为|改成|确认|根据上述/.test(message)
-    messages.value.push({ role: 'user', text: message })
+    const turn = { role: 'user', text: message, attachments: [...attachments.value] }
+    messages.value.push(turn)
     lastInstruction.value = message
     chatting.value = true
     manualMode.value = false
     scrollDown()
     try {
       if (automaticMode.value) {
-        execution.value = await api.post('/assistant/tasks', { message, context: context.value, history: sessionId.value ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null, thinking: selectedThinking.value, action, attachment_ids: attachments.value.map((file) => file.id), current_page: fromPage.value || route.fullPath, resume_task_id: continuing ? previousId : null }, { silent: true })
-        sessionId.value = execution.value.session_id
+        const task = await api.post('/assistant/tasks', { message, reference: files.reference.value?.request, context: context.value, history: sessionId.value ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null, thinking: selectedThinking.value, action, attachment_ids: attachments.value.map((file) => file.id), current_page: (fromPage.value || route.path).slice(0, 250), resume_task_id: continuing ? previousId : null }, { silent: true })
+        if (execution.value?.id) taskCache[execution.value.id] = execution.value
+        turn.task_id = task.id
+        execution.value = task
+        sessionId.value = task.session_id
         attachments.value = []
+        files.reference.value = null
         refreshConversations().catch(() => {})
         assistant.activeTaskId = execution.value.id
         executing.value = true
@@ -224,7 +240,11 @@ export function useXiaoju() {
       messages.value.push({ role: 'assistant', text: r.message, links: r.links, providers: r.providers })
       if (r.providers?.length) { context.value = r.providers; selectProvider(r.providers[0]) }
       else { activeKey.value = ''; Object.keys(form).forEach((k) => delete form[k]) }
-    } catch (error) { messages.value.push({ role: 'assistant', text: error.message || '小聚暂时无法处理这条请求，请稍后重试。' }) }
+    } catch (error) {
+      messages.value.pop()
+      input.value = message
+      ElMessage.warning(error.message || '本次未能发送，请稍后重试。')
+    }
     finally { chatting.value = false; scrollDown() }
   }
   async function applyTask(task, generation) {
@@ -238,9 +258,8 @@ export function useXiaoju() {
     const providers = [...new Set((task.outcomes || []).map((r) => r.provider))]
     if (providers.length) { context.value = providers; selectProvider(providers[0]) }
     if (!messages.value.some((m) => m.role === 'assistant' && m.task_id === task.id)) messages.value.push({ role: 'assistant', text: task.message, links: task.links, task_id: task.id })
-    await refreshConversations()
-    await loadCatalog()
-    scrollDown()
+    refreshConversations().catch(() => {})
+    if (providers.length) await loadCatalog()
     return true
   }
   async function streamExecution(id, generation) {
@@ -282,7 +301,7 @@ export function useXiaoju() {
     } catch (error) {
       if (generation !== pollGeneration) return
       if ([40101, 40102, 40301, 40401].includes(error.code)) {
-        executing.value = false; messages.value = []; execution.value = null; sessionId.value = ''; assistant.activeTaskId = ''
+        clearTasks(); executing.value = false; messages.value = []; execution.value = null; sessionId.value = ''; assistant.activeTaskId = ''
         ElMessage.warning('当前对话已不可访问，请新建对话。')
         return
       }
@@ -298,28 +317,59 @@ export function useXiaoju() {
   function newConversation() {
     if (busy.value) return
     pollGeneration++; clearTimeout(pollTimer); streamController?.abort()
-    sessionId.value = ''; execution.value = null; messages.value = []; context.value = []; attachments.value = []
+    clearTasks()
+    clearSensitive()
+    sessionId.value = ''; execution.value = null; messages.value = []; context.value = []
     selectedModel.value = catalog.value.runtime?.model || ''
     selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
   }
   async function loadConversation(id) {
     if (!id) { newConversation(); return }
+    const generation = ++pollGeneration
+    clearTimeout(pollTimer); streamController?.abort()
+    clearTasks()
+    clearSensitive()
+    restoring.value = true
+    executing.value = false
+    execution.value = null
+    messages.value = []
     try {
-      const generation = ++pollGeneration
-      clearTimeout(pollTimer); streamController?.abort()
-      const conversation = await api.get(`/assistant/sessions/${id}`, null, { silent: true })
+      const conversation = await api.get('/assistant/sessions/' + id, null, { silent: true })
       if (generation !== pollGeneration) return
       sessionId.value = conversation.id; messages.value = conversation.messages || []
       selectedModel.value = conversation.model; selectedThinking.value = conversation.thinking
-      execution.value = null; context.value = []; attachments.value = []
+      context.value = []
+      lastInstruction.value = messages.value.findLast(m => m.role === 'user')?.text || ''
       if (conversation.last_task_id) {
-        const task = await api.get(`/assistant/tasks/${conversation.last_task_id}`, null, { silent: true })
+        const task = await api.get('/assistant/tasks/' + conversation.last_task_id, null, { silent: true })
         if (generation !== pollGeneration) return
         execution.value = task
-        if (!TERMINAL.has(execution.value.state)) { executing.value = true; assistant.activeTaskId = execution.value.id; streamExecution(execution.value.id, pollGeneration) }
+        if (!TERMINAL.has(task.state)) {
+          executing.value = true
+          assistant.activeTaskId = task.id
+          streamExecution(task.id, generation)
+        } else if (!messages.value.some(m => m.role === 'assistant' && m.task_id === task.id)) {
+          messages.value.push({ role: 'assistant', text: task.message, task_id: task.id, links: task.links })
+        }
       }
+      const ids = messages.value.filter(m => m.role === 'assistant' && m.task_id && m.task_id !== conversation.last_task_id)
+        .map(m => m.task_id).reverse()
+      restoreRecent(ids, generation)
       scrollDown()
-    } catch (error) { newConversation(); ElMessage.warning(error.message || '无法恢复对话，请新建对话') }
+    } catch (error) {
+      if (generation !== pollGeneration) return
+      sessionId.value = ''; messages.value = []
+      ElMessage.warning(error.message || '无法恢复对话，请新建对话')
+    } finally {
+      if (generation === pollGeneration) restoring.value = false
+    }
+  }
+  async function restoreRecent(ids, generation) {
+    // 最近几轮按次序恢复，避免长会话同时发起大量历史请求。
+    for (const taskId of ids.slice(0, 5)) {
+      if (generation !== pollGeneration) return
+      await loadTask(taskId, true)
+    }
   }
   async function forkConversation() {
     try {
@@ -359,11 +409,15 @@ export function useXiaoju() {
     event.target.value = ''
     await uploadFiles(files)
   }
-  async function handleDecision(decision, approved) {
+  async function handleDecision(decision, approved, id = execution.value?.id) {
     if (decision?.result) refreshBusiness([{ ...decision.result, reused: decision.reused }])
-    if (!execution.value?.id) return
-    const id = execution.value.id
-    try { execution.value = await api.get(`/assistant/tasks/${id}`, null, { silent: true }) }
+    if (!id) return
+    try {
+      const updated = await api.get('/assistant/tasks/' + id, null, { silent: true })
+      if (updated.session_id !== sessionId.value) return
+      if (id === execution.value?.id) execution.value = updated
+      else { taskCache[id] = updated; return }
+    }
     catch { ElMessage.warning('暂时无法刷新执行回执，请重新打开小聚查看'); return }
     if (decision?.result) messages.value.push({ role: 'assistant', text: decision.result.ok ? `${decision.action.title}：已按确认单执行，业务回执已生成。` : `${decision.action.title}：${decision.result.message || '未完成，请查看回执。'}` })
     else if (decision) messages.value.push({ role: 'assistant', text: '已取消这项操作。' })
@@ -458,8 +512,8 @@ export function useXiaoju() {
 
   // ---------------- 独立页面：初始化、路由同步、清理 ----------------
   const fromPage = ref('')  // 从哪个业务页面打开小聚，作为任务上下文
-  async function init(routeSessionId) {
-    fromPage.value = typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
+  async function init(routeSessionId, drawer = false) {
+    fromPage.value = drawer ? route.fullPath : typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
     await loadCatalog()
     if (automaticMode.value) {
       try {
@@ -477,6 +531,18 @@ export function useXiaoju() {
         }
       } catch { /* 状态恢复失败不阻止用户发起新任务 */ }
     }
+    if (drawer) return
+    if (assistant.draftTransfer) {
+      const draft = assistant.draftTransfer
+      assistant.draftTransfer = null
+      if (draft.account === auth.profile?.id && draft.sessionId === sessionId.value) {
+        input.value = draft.text
+        attachments.value = draft.attachments
+        files.reference.value = draft.reference
+        selectedModel.value = draft.model
+        selectedThinking.value = draft.thinking
+      }
+    }
     if (assistant.initialDraft) { input.value = assistant.initialDraft; assistant.initialDraft = ''; return }
     const initial = assistant.initialMessage || (typeof route.query.q === 'string' ? route.query.q : '')
     if (initial && !loadError.value) {
@@ -488,14 +554,21 @@ export function useXiaoju() {
     pollGeneration++; clearTimeout(pollTimer); streamController?.abort(); stopBindTimers()
     if (bindObjectUrl) URL.revokeObjectURL(bindObjectUrl)
     clearSensitive()
+    clearTasks()
+    conversations.value = []; messages.value = []; execution.value = null; sessionId.value = ''
+    executing.value = false; restoring.value = false
   }
-  const taskCache = reactive({})  // 历史消息「查看工作过程」按需读取的任务
-  async function loadTask(id) {
+  async function loadTask(id, quiet = false) {
     if (!id || taskCache[id]) return
-    try { taskCache[id] = await api.get(`/assistant/tasks/${id}`, null, { silent: true }) }
-    catch (error) { ElMessage.warning(error.message || '无法读取执行记录') }
+    const generation = pollGeneration
+    try {
+      const task = await api.get('/assistant/tasks/' + id, null, { silent: true })
+      if (generation === pollGeneration && task.session_id === sessionId.value) taskCache[id] = task
+    } catch (error) { if (!quiet) ElMessage.warning(error.message || '无法读取执行记录') }
   }
   return {
+    ...files,
+    restoring,
     prompts,
     catalog,
     loading,

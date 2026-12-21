@@ -4,7 +4,7 @@
     <section
       v-for="art in artifacts"
       :key="art.id"
-      :id="`artifact-${art.id}`"
+      :id="preview ? undefined : 'artifact-' + art.id"
       class="art-card"
       :class="`art-${art.type}`"
     >
@@ -154,6 +154,7 @@ import Chart from '@/components/Chart.vue'
 defineProps({
   artifacts: { type: Array, default: () => [] },
   compact: Boolean,
+  preview: Boolean,
 })
 
 const CHART_MODES = [
@@ -205,8 +206,9 @@ function buildChartOption(art, chartType) {
     return {
       color: PALETTE,
       tooltip: {
+        renderMode: 'richText',
         trigger: 'item',
-        formatter: (p) => `${p.name}<br/><strong>${formatNum(p.value)}${unit}</strong>（${p.percent}%）`,
+        formatter: (p) => `${p.name}\n${formatNum(p.value)}${unit}（${p.percent}%）`,
       },
       legend: { bottom: 0, textStyle: { color: '#4a4d55', fontSize: 12 } },
       series: [{
@@ -216,7 +218,7 @@ function buildChartOption(art, chartType) {
         center: ['50%', '44%'],
         itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
         label: { color: '#4a4d55', fontSize: 11.5, formatter: '{b}: {d}%' },
-        data: categories.map((name, idx) => ({ name, value: Number(first[idx] ?? 0) })),
+        data: categories.map((name, idx) => ({ name, value: first[idx] == null ? null : Number(first[idx]) })),
       }],
     }
   }
@@ -227,6 +229,7 @@ function buildChartOption(art, chartType) {
   return {
     color: PALETTE,
     tooltip: {
+      renderMode: 'richText',
       trigger: 'axis',
       axisPointer: { type: isLine ? 'line' : 'shadow' },
       valueFormatter: (val) => `${formatNum(val)}${unit}`,
@@ -252,7 +255,7 @@ function buildChartOption(art, chartType) {
       symbolSize: isLine ? 6 : undefined,
       itemStyle: isLine ? undefined : { borderRadius: isHorizontal ? [0, 5, 5, 0] : [5, 5, 0, 0] },
       areaStyle: isLine ? { opacity: 0.14 } : undefined,
-      data: (s.data || []).map((v) => Number(v ?? 0)),
+      data: (s.data || []).map((v) => v == null ? null : Number(v)),
     })),
   }
 }
@@ -286,7 +289,11 @@ function visibleRows(art) {
 function exportCsv(art) {
   const cols = art.columns || []
   const rows = filteredRows(art)
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const esc = (v) => {
+    const raw = String(v ?? '')
+    const text = typeof v === 'string' && /^[\s]*[=+@-]/.test(raw) && !/^[+-]?\d+(?:\.\d+)?$/.test(raw) ? "'" + raw : raw
+    return '"' + text.replace(/"/g, '""') + '"'
+  }
   const header = cols.map((c) => esc(c.title)).join(',')
   const body = rows.map((r) => cols.map((c) => esc(r[c.key] ?? '')).join(',')).join('\r\n')
   const blob = new Blob(['\uFEFF' + header + '\r\n' + body], { type: 'text/csv;charset=utf-8' })
@@ -497,4 +504,12 @@ async function copyTable(art) {
   font-size: 12.5px;
 }
 .zoom-sub .sp { flex: 1; }
+.art-card { container-type: inline-size; }
+@container (max-width: 520px) {
+  .art-meta { flex-basis: 100%; }
+  .art-hd { padding: 12px; }
+  .art-ops { flex-wrap: wrap; }
+  .art-titles small { overflow-wrap: anywhere; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

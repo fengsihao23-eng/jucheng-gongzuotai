@@ -11,15 +11,22 @@
       <button type="button" class="voice-done" @click="stopVoice">完成语音</button>
     </div>
 
+    <div v-if="x.reference" class="citation">
+      <button type="button" @click="x.openPreview(x.reference.file)">引用 · {{ x.reference.file.filename }} {{ x.reference.location }}</button>
+      <button type="button" aria-label="取消引用" @click="x.reference = null">×</button>
+    </div>
     <div v-if="attachments.length" class="files">
       <span v-for="f in attachments" :key="f.id" class="file">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
-        <span class="fn">{{ f.filename }}</span>
+        <button type="button" class="fn" :title="'预览 ' + f.filename" :aria-label="'预览 ' + f.filename" @click="x.openPreview(uploadFile(f))">{{ f.filename }}</button>
         <button type="button" aria-label="移除附件" @click="$emit('remove', f.id)">×</button>
       </span>
     </div>
 
-    <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="16000" :disabled="disabled"
+    <div v-if="attachments.length && !model.trim()" class="file-prompts">
+      <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; box?.focus()">{{ item.label }}</button>
+    </div>
+    <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
 
     <div class="bar">
@@ -67,7 +74,7 @@
               </div>
             </el-dropdown-item>
             <template v-if="displayModels.length > 1">
-              <div class="menu-sec-hd divided">旗舰大模型（{{ displayModels.length }} 款可选）</div>
+              <div class="menu-sec-hd divided">可用模型（{{ displayModels.length }}）</div>
               <el-dropdown-item
                 v-for="m in displayModels"
                 :key="m.id"
@@ -102,7 +109,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
+import { uploadFile } from '@/composables/useXiaojuFiles'
 import { useVoiceInput } from '@/composables/useVoiceInput'
 
 const THINK = { off: '快速', medium: '标准', high: '深入' }
@@ -126,6 +134,14 @@ const emit = defineEmits(['send', 'stop', 'attach', 'files', 'remove', 'options'
 const box = ref()
 const drag = ref(false)
 
+const x = inject('xiaoju')
+const filePrompts = computed(() => [
+  { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
+  props.attachments.length > 1
+    ? { label: '对比差异', text: '请按共同字段对齐这些附件，列出新增、缺失、重复及数值差异，保留原文件位置并生成 Excel 差异表。' }
+    : { label: '检查异常', text: '请检查附件中的重复、缺失、金额与日期矛盾，按严重程度列出问题、依据和建议，不修改原件。' },
+  { label: '整理成 Word', text: '请把附件整理成可下载的 Word 汇报稿，先写结论，再列证据与行动项，注明出处。' },
+])
 const voice = useVoiceInput({
   onFinalText: (chunk) => {
     const cur = model.value || ''
@@ -154,9 +170,8 @@ const modelLabel = computed(() => {
 })
 const placeholder = computed(() => props.executing
   ? '可以补充要求，或点击麦克风语音补充…'
-  : props.hero
-    ? '向小聚提问、语音口述，或交代一项跨模块任务（查数、画图、出报表、办业务）'
-    : '继续向小聚提问，支持语音输入或拖入文件')
+  : props.attachments.length ? '想让我怎么处理这些文件？'
+    : props.hero ? '问小聚，或拖入文件进行分析…' : '继续提问，或拖入文件…')
 
 function formatDuration(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0')
@@ -273,9 +288,16 @@ textarea::placeholder { color: var(--jc-ink-3); }
 .send:not(:disabled):active { transform: scale(.94); }
 .send.stop { background: var(--jc-ink); }
 .sq { width: 10px; height: 10px; border-radius: 2px; background: #fff; }
-.files { display: flex; flex-wrap: wrap; gap: 6px; }
-.file { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; padding: 4px 6px 4px 8px; border: 1px solid var(--jc-line-2); border-radius: 8px; background: var(--jc-surface-2); color: var(--jc-ink-2); font-size: 12px; }
-.fn { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.files { max-height: 106px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.file { display: inline-flex; align-items: center; gap: 5px; max-width: min(240px, 100%); padding: 4px 6px 4px 8px; border: 1px solid var(--jc-line-2); border-radius: 8px; background: var(--jc-surface-2); color: var(--jc-ink-2); font-size: 12px; }
+.citation { display: flex; gap: 6px; align-items: center; background: #eef3fc; padding: 6px 10px; border-left: 2px solid var(--jc-brand); border-radius: 5px; }
+.citation button { border: 0; background: none; padding: 0; font: inherit; color: var(--jc-brand); font-size: 12px; cursor: pointer; }
+.citation button:first-child { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.citation button:last-child { font-size: 16px; }
+.file-prompts { display: flex; flex-wrap: wrap; gap: 6px; }
+.file-prompts button { background: #f1f4fb; border: 0; border-radius: 7px; color: var(--jc-brand); padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.file-prompts button:hover { background: #e2e9fa; }
+.file button.fn { overflow: hidden; color: var(--jc-brand); font-size: 12px; line-height: 1.6; white-space: nowrap; text-overflow: ellipsis; }
 .file button { border: 0; background: transparent; color: var(--jc-ink-3); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
 .drop { position: absolute; inset: 0; display: grid; place-items: center; border: 1.5px dashed var(--jc-brand); border-radius: 24px; background: color-mix(in srgb, var(--jc-brand-50) 88%, transparent); color: var(--jc-brand); font-size: 14px; pointer-events: none; }
 .spin { width: 14px; height: 14px; border: 1.6px solid var(--jc-line); border-top-color: var(--jc-brand); border-radius: 50%; animation: spin .8s linear infinite; }
@@ -295,6 +317,8 @@ textarea::placeholder { color: var(--jc-ink-3); }
 
 @media (max-width: 640px) {
   textarea { font-size: 16px; }
+  .thinking { display: none; }
+  .chip { padding: 0 6px; }
   .composer { padding: 12px 10px 9px 14px; border-radius: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {

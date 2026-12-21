@@ -2,6 +2,7 @@
 import base64
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -74,6 +75,11 @@ TOOL_SPECS = [
             "additionalProperties": False,
         }},
     }, ["title", "chartType", "categories", "series"]),
+    spec("create_office_document", "根据本轮已核实的信息创建可预览、下载的 Word 或 Excel 文件。Excel 先调用 render_table_artifact 或 render_chart_artifact，按图表生成工作表。Word 使用正文并附上本轮表格。", {
+        "title": {"type": "string", "minLength": 1, "maxLength": 60},
+        "format": {"type": "string", "enum": ["docx", "xlsx"]},
+        "text": {"type": "string", "maxLength": 32000, "description": "Word 的正文，可用 Markdown 标题、列表和表格。Excel 无需传入。"},
+    }, ["title", "format"]),
     spec("render_table_artifact", "在对话回复中渲染带顶部 KPI 指标卡与一键导出 CSV 的企业级结构化数据报表。仅用于呈现已从业务接口核查的真实数据，禁止编造数字。", {
         "title": {"type": "string", "maxLength": 120},
         "subtitle": {"type": "string", "maxLength": 160},
@@ -165,12 +171,15 @@ def import_values(provider: str, content: bytes) -> dict:
 
 
 class XiaoJuTools:
-    def __init__(self, user_id: int, allow_writes=True, task_id="", workflow_id="", intent=""):
+    def __init__(self, user_id: int, allow_writes=True, task_id="", workflow_id="", intent="", session_id=""):
         self.user_id = user_id
         self.allow_writes = allow_writes
         self.outcomes = []
         self.links = []
         self.artifacts = []
+        self.session_id = session_id
+        self.documents = []
+        self.file_reference = None
         self.task_id, self.workflow_id, self.intent = task_id, workflow_id, intent
         self._business = None
         self.business_errors = []
@@ -216,6 +225,15 @@ class XiaoJuTools:
         self.outcomes.append(value)
         return value
 
+    def unverified_currency(self, output):
+        """只有附件预览作为数据来源时，防止给无单位的数字加上币种或金额单位。"""
+        receipts = self._business.results if self._business else []
+        if (not receipts and not self.file_reference) or any(r.get("operation_id") != "attachments.preview" for r in receipts):
+            return False
+        units = re.compile(r"人民币|[￥¥$]|(?:万|亿|美|港|欧)元|元(?!素|数据|件|旦|年)|\b(?:CNY|RMB|USD)\b", re.I)
+        return (bool(units.search(str(output))) and not units.search(self.intent)
+                and not units.search(str(self.file_reference)) and not any(units.search(str(r.get("data"))) for r in receipts))
+
     def execute(self, name: str, args: dict) -> dict:
         allowed = {item["name"] for item in TOOL_SPECS}
         if name not in allowed or not isinstance(args, dict):
@@ -231,8 +249,10 @@ class XiaoJuTools:
                     return {"ok": False, "message": "当前账号无法查看和使用工作台，请联系管理员单独配置权限"}
                 if self._credential_version != password_version(user.password_hash):
                     return {"ok": False, "message": "账号密码已更新，请重新发起任务"}
-                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "render_chart_artifact", "render_table_artifact"}:
+                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "render_chart_artifact", "render_table_artifact", "create_office_document"}:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
+            if name in {"render_chart_artifact", "render_table_artifact", "create_office_document"} and self.unverified_currency(args):
+                return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}
             result = getattr(self, name)(**args)
             # 即使工具返回意外字段，也不允许凭证穿过进程边界。
             return safe_value(result)
@@ -453,6 +473,16 @@ class XiaoJuTools:
         self.links.extend(link for link in found if link not in self.links)
         return {"ok": bool(found), "links": found, "message": "仅返回当前账号可访问的页面"}
 
+    def create_office_document(self, title, format, text=""):
+        from app.services.xiaoju_office import publish
+        if not self.session_id or len(self.documents) >= 4:
+            return {"ok": False, "message": "需在工作对话中生成，每次最多 4 份文件"}
+        if format == "docx" and not text.strip() and not self.artifacts:
+            return {"ok": False, "message": "请提供 Word 文档正文"}
+        name = publish(self.user_id, self.session_id, redact(title), format, redact(text), self.artifacts)
+        self.documents.append(name)
+        return {"ok": True, "filename": name, "message": f"已生成《{name}》，可预览和下载"}
+
     def render_chart_artifact(self, title, chartType, categories, series, subtitle="", unit=""):
         if len(self.artifacts) >= 12:
             return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
@@ -465,11 +495,16 @@ class XiaoJuTools:
             if not isinstance(s, dict):
                 continue
             vals = []
-            for v in (s.get("data") or [])[:len(clean_cats)]:
+            if len(s.get("data") or []) != len(clean_cats):
+                return {"ok": False, "message": "数据与类目数量不一致，请核对后重新制图"}
+            for v in s["data"]:
                 try:
-                    vals.append(float(v))
+                    number = float(v)
+                    if not math.isfinite(number):
+                        raise ValueError()
+                    vals.append(number)
                 except (TypeError, ValueError):
-                    vals.append(0.0)
+                    return {"ok": False, "message": "图表需要有效数值，缺失数据请保留在表格中"}
             clean_series.append({"name": redact(str(s.get("name") or title))[:60], "data": vals})
         if not clean_series:
             return {"ok": False, "message": "图表缺少有效数据系列"}

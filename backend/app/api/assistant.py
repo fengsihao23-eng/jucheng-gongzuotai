@@ -9,7 +9,7 @@ from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, get_principal
-from app.core.response import BizError, forbidden, ok
+from app.core.response import BizError, bad_request, forbidden, not_found, ok
 from app.services import assistant_service as service
 
 def assistant_access(p: Principal = Depends(get_principal)):
@@ -48,12 +48,23 @@ class HistoryTurn(BaseModel):
     content: str = Field(max_length=6000)
 
 
+class PreviewBody(BaseModel):
+    source: Literal["upload", "workspace", "business"]
+    id: str = Field(pattern="^[a-f0-9]{32}$")
+    path: str = Field(default="", max_length=4096)
+    file_id: int | None = Field(default=None, gt=0)
+    page: int = Field(default=1, ge=1, le=10000)
+    sheet: int = Field(default=0, ge=0, lt=1000)
+    row: int | None = Field(default=None, ge=1, le=800000)
+
+
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=16000)
     context: list[Literal["workbuddy", "wecom", "lemoncloud"]] = Field(default_factory=list, max_length=3)
     history: list[HistoryTurn] = Field(default_factory=list, max_length=12)
     attachment_ids: list[str] = Field(default_factory=list, max_length=20)
     resume_task_id: str | None = None
+    reference: PreviewBody | None = None
     current_page: str = Field(default="", max_length=250)
     session_id: str | None = None
     model: str | None = None
@@ -77,11 +88,21 @@ def chat(body: ChatBody, p: Principal = Depends(get_principal), db: Session = De
 
 
 @router.post("/tasks")
-def create_task(body: ChatBody, p: Principal = Depends(get_principal)):
+def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     from app.services.xiaoju_service import create
+    reference = None
+    if body.reference:
+        from app.services.xiaoju_preview import excerpt
+        ref = body.reference
+        if ref.source == "workspace" and ref.id != body.session_id:
+            raise forbidden("只能引用当前对话的工作文件")
+        if ref.source == "upload" and ref.id not in body.attachment_ids:
+            raise bad_request("请重新选择要引用的附件")
+        filename, content = _preview_content(ref, request, p, db)
+        reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row)
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
-                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action))
+                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference))
 
 
 @router.get("/sessions")
@@ -145,6 +166,23 @@ def download_workspace_file(session_id: str, path: str | None = None, p: Princip
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename), "Cache-Control": "no-store"})
 
 
+@router.get("/tasks/{task_id}/report")
+def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], request: Request,
+                            p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    from app.services import xiaoju_office, xiaoju_service, xiaoju_sessions
+    task = xiaoju_service.read(task_id, p.id)
+    if task["state"] not in {"succeeded", "partial"} or not task.get("session_id"):
+        raise bad_request("本轮尚未生成可导出的回复")
+    session = xiaoju_sessions.load(p.id, task["session_id"])
+    name, content = xiaoju_office.build(session["title"], format, task["message"], task.get("artifacts", []))
+    log_op(db, p.id, "xiaoju.report.export", "assistant_task", task_id, after={"format": format}, ip=client_ip(request))
+    db.commit()
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name), "Cache-Control": "private, no-store"})
+
+
 @router.get("/tasks/{task_id}/stream")
 async def stream_task(task_id: str, request: Request):
     import asyncio
@@ -205,6 +243,60 @@ async def upload_business_file(file: UploadFile = File(...), p: Principal = Depe
     from app.services import xiaoju_business_state as state
     content = await file.read(state.MAX_FILE + 1)
     return ok(state.upload(p.id, file.filename or "业务文件", content, file.content_type))
+
+
+@router.get("/business/files/{file_id}")
+def download_attachment(file_id: str, request: Request, p: Principal = Depends(get_principal),
+                        db: Session = Depends(get_db)):
+    from fastapi.responses import FileResponse
+    from app.services.xiaoju_business_state import attachment
+    meta, target = attachment(file_id, p.id)
+    log_op(db, p.id, "xiaoju.file.download", "assistant_attachment", file_id, ip=client_ip(request))
+    db.commit()
+    return FileResponse(target, filename=meta["filename"], media_type="application/octet-stream",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/files/preview")
+def preview_assistant_file(body: PreviewBody, request: Request, p: Principal = Depends(get_principal),
+                           db: Session = Depends(get_db)):
+    from app.services.xiaoju_preview import preview
+    filename, content = _preview_content(body, request, p, db)
+    return ok(preview(filename, content, page=body.page, sheet=body.sheet),
+              headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _preview_content(body: PreviewBody, request: Request, p: Principal, db: Session):
+    from app.core.storage import file_path
+    from app.models import SysFile
+    from app.services import xiaoju_business, xiaoju_business_state, xiaoju_workspace, xiaoju_preview
+    from app.services.intake_access import require_file_access
+    if body.source == "workspace":
+        content, filename = xiaoju_workspace.read_file(p.id, body.id, body.path)
+    else:
+        if body.source == "upload":
+            meta, target = xiaoju_business_state.attachment(body.id, p.id)
+            filename = meta["filename"]
+        else:
+            # 业务文件只能从本人有权访问的回执中选择，且需满足原件的实时权限。
+            receipt = xiaoju_business.read_result(body.id, p.id)
+            entry = next((f for f in receipt["files"] if body.file_id and f.get("id") == body.file_id), None)
+            if not entry:
+                raise not_found("回执文件")
+            file = db.get(SysFile, body.file_id)
+            if not file or entry["filename"] != file.filename:
+                raise not_found("文件")
+            require_file_access(db, p, file)
+            filename, target = file.filename, file_path(file)
+        if not target.is_file():
+            raise not_found("文件")
+        if target.stat().st_size > xiaoju_preview.MAX_SIZE:
+            raise bad_request("超过 50 MB，请下载原文件查看")
+        content = target.read_bytes()
+    log_op(db, p.id, "xiaoju.file.preview", "assistant_" + body.source, body.id,
+           after={"filename": filename, "page": body.page, "sheet": body.sheet}, ip=client_ip(request))
+    db.commit()
+    return filename, content
 
 
 @router.get("/business/results/{result_id}")

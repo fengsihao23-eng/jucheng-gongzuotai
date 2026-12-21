@@ -178,7 +178,7 @@ def list_files(user_id, session_id):
                         if len(stack) < 1000:
                             stack.append((target, depth + 1))
                     elif stat.S_ISREG(info.st_mode):
-                        files.append({"path": target.relative_to(path).as_posix(), "size": info.st_size})
+                        files.append({"path": target.relative_to(path).as_posix(), "size": info.st_size, "modified": info.st_mtime_ns // 1000000})
                     if len(files) >= 500:
                         return files
         except (FileNotFoundError, PermissionError):

@@ -1,0 +1,322 @@
+<template>
+  <aside ref="panel" class="preview" :class="{ overlay, wide: x.expanded }" :style="{ '--pane-size': width + '%' }"
+    aria-label="文件与预览" @keydown.esc.prevent.stop="x.closePreview()">
+    <div v-if="!overlay && !x.expanded" class="handle" role="separator" aria-label="调整预览宽度" aria-orientation="vertical"
+      tabindex="0" :aria-valuenow="width" aria-valuemin="34" aria-valuemax="65" @pointerdown="resizeStart"
+      @pointermove="resize" @keydown.left.prevent="width = Math.min(65, width + 3)" @keydown.right.prevent="width = Math.max(34, width - 3)" />
+    <header>
+      <button v-if="file" type="button" class="btn" title="返回文件列表" aria-label="返回文件列表" @click="x.openPreview()">
+        <el-icon><ArrowLeft /></el-icon>
+      </button>
+      <div class="title">
+        <strong :title="file?.filename">{{ file?.filename || '本次对话' }}</strong>
+        <small v-if="file && file.source !== 'reply'">{{ fileType(file.filename) }} · {{ fileSize(result?.size || file.size || 0) }}</small>
+        <small v-else-if="!file">{{ x.sessionFiles.length }} 个文件 · {{ x.sessionArtifacts.length }} 份图表与报表</small>
+      </div>
+      <button v-if="file" type="button" class="btn" :title="isReply ? '下载 Word' : '下载原件'" aria-label="下载原件" @click="x.downloadFile(file)">
+        <el-icon><Download /></el-icon>
+      </button>
+      <button v-if="!overlay" type="button" class="btn expand" :title="x.expanded ? '退出全屏' : '全屏预览'" :aria-label="x.expanded ? '退出全屏' : '全屏预览'" @click="x.expanded = !x.expanded">
+        <el-icon><component :is="x.expanded ? CopyDocument : FullScreen" /></el-icon>
+      </button>
+      <button ref="close" type="button" class="btn" title="关闭预览 (Esc)" aria-label="关闭预览" @click="x.closePreview()"><el-icon><Close /></el-icon></button>
+    </header>
+
+    <div v-if="!file" class="directory">
+      <input v-if="x.sessionFiles.length > 4" v-model="search" class="search" placeholder="查找文件" aria-label="查找文件" />
+      <template v-for="section in sections" :key="section.name">
+        <h4 v-if="section.files.length">{{ section.name }} · {{ section.files.length }}</h4>
+        <FileCards :files="section.files" small />
+      </template>
+      <p v-if="search && sections.every(s => !s.files.length)" class="hint">没有匹配的文件</p>
+      <template v-if="x.sessionArtifacts.length">
+        <h4>图表与报表</h4>
+        <button v-for="art in x.sessionArtifacts" :key="art.id" type="button" class="artifact-link" @click="goTo(art)">
+          <el-icon><component :is="art.type === 'chart' ? TrendCharts : Grid" /></el-icon>
+          <b>{{ art.title }}</b><el-icon><ArrowRight /></el-icon>
+        </button>
+      </template>
+      <button v-if="missing.length" type="button" class="more" :disabled="fetching" @click="older">{{ fetching ? '正在读取…' : '加载更早的回复和文件' }}</button>
+      <p v-if="!x.sessionFiles.length && !x.sessionArtifacts.length" class="hint">上传的附件、生成的文件和图表会显示在这里。</p>
+    </div>
+
+    <template v-else>
+      <div v-if="result" class="toolbar">
+        <template v-if="result.kind === 'table'">
+          <select v-if="result.sheets.length > 1" aria-label="切换工作表" :value="sheet" @change="load(1, Number($event.target.value))">
+            <option v-for="(s, i) of result.sheets" :key="i" :value="i">{{ s }}</option>
+          </select>
+          <input v-model="filter" class="search" type="search" aria-label="筛选当前页" placeholder="筛选本页…" />
+          <span v-if="filter">{{ visibleRows.length }} 行</span>
+          <button type="button" class="btn" title="复制当前表格" aria-label="复制当前表格" @click="copyRows"><el-icon><CopyDocument /></el-icon></button>
+        </template>
+        <template v-else-if="result.image">
+          <span>{{ result.kind === 'pdf' ? 'PDF' : result.width + ' × ' + result.height }}</span>
+          <span class="space" />
+          <button type="button" class="btn" :disabled="zoom <= 50" aria-label="缩小" @click="zoom -= 25"><el-icon><Minus /></el-icon></button>
+          <button type="button" class="text-btn" title="适合窗口" @click="zoom = 100">{{ zoom }}%</button>
+          <button type="button" class="btn" :disabled="zoom >= 250" aria-label="放大" @click="zoom += 25"><el-icon><Plus /></el-icon></button>
+        </template>
+        <template v-else>
+          <span>{{ kindLabel }}</span><span class="space" />
+          <button v-if="result.kind === 'markdown'" type="button" class="text-btn" @click="raw = !raw">{{ raw ? '查看排版' : '查看源码' }}</button>
+          <button v-if="result.text" type="button" class="text-btn" @click="x.copy(result.text)">复制本页</button>
+          <button v-if="isReply && file.task.artifacts?.length" type="button" class="text-btn" @click="x.downloadReport(file.task, 'xlsx')">导出 Excel</button>
+        </template>
+      </div>
+      <div v-if="busy" class="status" role="status"><el-icon class="is-loading"><Loading /></el-icon> 正在打开文件…</div>
+      <div v-else-if="error" class="status" role="alert">
+        <el-icon :size="34"><Document /></el-icon><span>{{ error }}</span>
+        <div><button type="button" class="text-btn" @click="load(page, sheet)">重试</button>
+          <button type="button" class="text-btn" @click="x.downloadFile(file)">下载原件</button></div>
+      </div>
+      <div v-else-if="result" class="viewport" :class="result.kind" tabindex="0">
+        <img v-if="result.image" :src="'data:image/jpeg;base64,' + result.image" :alt="file.filename" :style="{ width: zoom + '%' }" />
+        <template v-else-if="result.kind === 'table'">
+          <table v-if="columns" class="sheet">
+            <thead><tr><th scope="col">#</th><th v-for="n in columns" :key="n" scope="col">{{ columnName(n) }}</th></tr></thead>
+            <tbody>
+              <tr v-for="row in visibleRows" :key="row.number" :class="{ selected: currentRow === row.number, first: row.number === 1 }">
+                <th scope="row"><button type="button" :title="'引用第 ' + row.number + ' 行'" :aria-pressed="currentRow === row.number" @click="currentRow = currentRow === row.number ? 0 : row.number">{{ row.number }}</button></th>
+                <td v-for="n in columns" :key="n" :class="{ numeric: isNumber(row.values[n-1]) }">{{ row.values[n-1] }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!visibleRows.length || !columns" class="hint">{{ filter ? '本页没有匹配的记录' : '当前工作表为空' }}</p>
+        </template>
+        <pre v-else-if="raw || result.kind === 'text'" class="plain">{{ result.text }}</pre>
+        <article v-else class="paper">
+          <ReplyContent v-if="result.text" :text="result.text" />
+          <ArtifactDeck v-if="isReply && file.task.artifacts?.length" :artifacts="file.task.artifacts" compact preview />
+          <template v-for="(b,i) in blocks" :key="i">
+            <h3 v-if="b.kind === 'heading'">{{ b.text }}</h3>
+            <div v-else-if="b.kind === 'rows'" class="table-scroll">
+              <table><tbody><tr v-for="(row, ri) in b.rows" :key="ri"><td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td></tr></tbody></table>
+            </div>
+            <p v-else>{{ b.text }}</p>
+          </template>
+          <p v-if="!blocks.length && !result.text" class="hint">本页没有可显示的文字或表格</p>
+        </article>
+      </div>
+      <div v-if="result" class="caption">
+        <span v-if="result.kind === 'table'">{{ result.rows.length ? '第 ' + (result.start + 1) + '–' + (result.start + result.rows.length) + ' 行' : '0 行' }}{{ result.total != null ? ' / 共 ' + result.total + ' 行' : '' }} · 点击行号可引用</span>
+        <span v-if="result.note">{{ result.note }}</span>
+        <strong v-if="result.clipped">部分内容超出预览范围，请下载原件核对。</strong>
+      </div>
+      <footer v-if="result">
+        <div v-if="result.more || page > 1" class="pages">
+          <button type="button" class="btn" aria-label="上一页" :disabled="page === 1" @click="load(page - 1, sheet)"><el-icon><ArrowLeft /></el-icon></button>
+          <span>{{ page }}{{ result.pages ? ' / ' + result.pages : '' }}</span>
+          <button type="button" class="btn" aria-label="下一页" :disabled="!result.more" @click="load(page + 1, sheet)"><el-icon><ArrowRight /></el-icon></button>
+        </div>
+        <span class="space" />
+        <button v-if="!isReply && result.kind !== 'image'" type="button" class="text-btn" :disabled="x.busy" @click="askAbout(false)">提取要点</button>
+        <button type="button" class="ask" :disabled="x.busy" @click="askAbout(true)">{{ currentRow ? '引用第 ' + currentRow + ' 行' : '问小聚' }} <el-icon><TopRight /></el-icon></button>
+      </footer>
+    </template>
+  </aside>
+</template>
+
+<script setup>
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, ArrowRight, Download, Close, CopyDocument, FullScreen, Loading, Document, Plus, Minus, TopRight, TrendCharts, Grid } from '@element-plus/icons-vue'
+import api from '@/api/client'
+import FileCards from './FileCards.vue'
+import ReplyContent from './ReplyContent.vue'
+import ArtifactDeck from './ArtifactDeck.vue'
+import { fileSize, fileType } from '@/composables/useXiaojuFiles'
+
+const props = defineProps({ overlay: Boolean })
+const emit = defineEmits(['focus-input'])
+const x = inject('xiaoju')
+const panel = ref(), close = ref(), width = ref(47)
+const file = computed(() => x.selectedFile)
+const isReply = computed(() => file.value?.source === 'reply')
+const result = shallowRef(null), busy = ref(false), error = ref(''), page = ref(1), sheet = ref(0)
+const zoom = ref(100), raw = ref(false), filter = ref(''), currentRow = ref(0), search = ref(''), fetching = ref(false)
+const sections = computed(() => {
+  const list = x.sessionFiles.filter(f => f.filename.toLowerCase().includes(search.value.trim().toLowerCase()))
+  return [{ name: '生成与导出', files: list.filter(f => !f.key.startsWith('upload:')) },
+    { name: '我的附件', files: list.filter(f => f.key.startsWith('upload:')) }]
+})
+const missing = computed(() => x.messages.filter(m => m.role === 'assistant' && m.task_id && !x.taskFor(m)).reverse())
+async function older() {
+  fetching.value = true
+  try {
+    for (const m of missing.value.slice(0, 5)) await x.loadTask(m.task_id)
+  } finally { fetching.value = false }
+}
+function goTo(art) {
+  x.closePreview()
+  nextTick(() => x.scrollArea?.querySelector('#artifact-' + CSS.escape(art.id))?.scrollIntoView({ block: 'center' }))
+}
+function resizeStart(e) { e.currentTarget.setPointerCapture(e.pointerId) }
+function resize(e) {
+  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+  const rect = panel.value.parentElement.getBoundingClientRect()
+  width.value = Math.max(34, Math.min(65, Math.round((rect.right - e.clientX) / rect.width * 100)))
+}
+
+watch(filter, () => { currentRow.value = 0 })
+let controller
+async function load(p = 1, s = 0) {
+  controller?.abort()
+  const f = file.value
+  result.value = null
+  error.value = filter.value = ''
+  page.value = p
+  sheet.value = s
+  currentRow.value = 0
+  busy.value = false
+  if (!f) return
+  if (isReply.value) {
+    result.value = { kind: 'reply', text: f.text }
+    return
+  }
+  const request = new AbortController()
+  controller = request
+  busy.value = true
+  try {
+    const data = await api.post('/assistant/files/preview', {
+      source: f.source, id: f.id, path: f.path || '', file_id: f.file_id, page: p, sheet: s,
+    }, { signal: request.signal, silent: true })
+    if (!request.signal.aborted) result.value = data
+  } catch (err) {
+    if (!request.signal.aborted) error.value = err.message || '暂时无法预览，请下载原件。'
+  } finally {
+    if (!request.signal.aborted) busy.value = false
+  }
+}
+watch(file, async f => {
+  zoom.value = 100
+  raw.value = false
+  const pos = f && f.key === x.reference?.file.key ? x.reference.request : null
+  await load(pos?.page, pos?.sheet)
+  if (file.value === f && pos?.row) currentRow.value = pos.row
+}, { immediate: true })
+const kindLabel = computed(() => ({ slides: '幻灯片文字', document: '文档内容', reply: '汇报视图', markdown: 'Markdown', text: '纯文本' }[result.value?.kind]))
+const visibleRows = computed(() => {
+  const kw = filter.value.trim().toLowerCase()
+  const data = result.value
+  return (data?.rows || []).map((values, i) => ({ number: i + data.start + 1, values }))
+    .filter(row => !kw || row.values.some(v => v.toLowerCase().includes(kw)))
+})
+const columns = computed(() => Math.max(0, ...result.value.rows.map(row => row.length)))
+const isNumber = value => /^-?[0-9,.]+%?$/.test(value || '')
+function columnName(n) {
+  return (n > 26 ? columnName(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26))
+}
+function copyRows() {
+  x.copy(visibleRows.value.map(row => row.values.join('\t')).join('\n'))
+}
+const blocks = computed(() => {
+  const out = []
+  for (const b of result.value?.blocks || []) {
+    if (b.kind !== 'row') out.push(b)
+    else {
+      if (out.at(-1)?.kind !== 'rows') out.push({ kind: 'rows', rows: [] })
+      out.at(-1).rows.push(b.cells)
+    }
+  }
+  return out
+})
+function askAbout(manual) {
+  const data = result.value
+  let location = ''
+  if (data.kind === 'table') {
+    location = '的工作表「' + data.sheets[sheet.value] + '」'
+    if (currentRow.value) location += '第 ' + currentRow.value + ' 行'
+    else if (page.value > 1) location += '第 ' + (data.start + 1) + ' 行起'
+  } else if (['pdf', 'slides'].includes(data.kind)) location = '第 ' + page.value + ' 页'
+  else if (page.value > 1 || data.more) location = '第 ' + page.value + ' 段'
+  x.referenceFile(file.value, location, manual ? '' : '请提取关键结论、数字和待办，标注每项依据的出处。', {
+    page: page.value, sheet: sheet.value, row: currentRow.value || undefined,
+  })
+  if (props.overlay || window.innerWidth < 1050) x.closePreview()
+  nextTick(() => emit('focus-input'))
+}
+function escape(e) {
+  if (e.key === 'Escape' && !document.querySelector('.el-overlay-dialog:not([style*="display: none"])')) x.closePreview()
+}
+onMounted(() => {
+  close.value?.focus({ preventScroll: true })
+  window.addEventListener('keydown', escape)
+})
+onBeforeUnmount(() => { controller?.abort(); window.removeEventListener('keydown', escape) })
+</script>
+
+<style scoped>
+.preview { --stroke: #e3e6ec; --accent: var(--jc-brand, #1b3275); position: relative; display: flex; flex: 0 0 clamp(365px, var(--pane-size), calc(100% - 385px)); flex-direction: column; min-width: 0; max-width: 100%; overflow: visible; background: #f5f6f8; color: #202838; font-size: 13px; border-left: 1px solid var(--stroke); }
+.handle { position: absolute; inset: 0 auto 0 -4px; z-index: 3; width: 8px; cursor: col-resize; touch-action: none; }
+.handle:hover, .handle:focus-visible { background: #1b327526; }
+.preview.wide, .preview.overlay { position: absolute; inset: 0; z-index: 8; border: 0; }
+.preview.wide .handle { display: none; }
+header,footer,.toolbar,.pages { display: flex; align-items: center; gap: 6px; }
+header,footer,.toolbar { padding: 9px 13px; background: white; border-bottom: 1px solid var(--stroke); }
+header { min-height: 59px; }
+footer { border-top: 1px solid var(--stroke); padding-block: 10px max(10px,env(safe-area-inset-bottom)); }
+.toolbar,.pages { font-size: 12px; color: #536079; }
+.toolbar { min-height: 45px; padding-block: 6px; flex-wrap: wrap; }
+.title { flex: 1; display: grid; min-width: 0; gap: 2px; }
+.title strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title small { color: #6b7689; font-size: 11px; }
+button,input,select { color: inherit; font: inherit; }
+button { background: none; border: 0; cursor: pointer; }
+button:disabled { opacity: .42; cursor: default; }
+.btn,.text-btn,.ask,.more { display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px; border-radius: 8px; height: 31px; padding: 0 8px; }
+.btn { width: 31px; font-size: 17px; color: #5a667c; }
+.text-btn,.more { color: var(--accent); font-size: 12px; }
+.btn:hover,.text-btn:hover,.more:hover { background: #eef2fa; color: var(--accent); }
+.ask { background: var(--accent); color: #fff; padding-inline: 12px; }
+.space { flex: 1; }
+.directory { flex: 1; min-height: 0; padding: 17px; overflow-y: auto; }
+.directory h4 { font-size: 12px; color: #697487; font-weight: 500; margin: 14px 0 8px; }
+.directory h4:first-child { margin-top: 0; }
+.artifact-link { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px; margin-bottom: 6px; border-radius: 11px; border: 1px solid var(--stroke); text-align: left; background: white; }
+.artifact-link b { flex: 1; }
+.artifact-link:hover { border-color: var(--accent); }
+.search,select { width: 100%; min-width: 0; border-radius: 7px; padding: 6px 9px; border: 1px solid var(--stroke); background: white; }
+.toolbar .search { flex: 1; min-width: 70px; }
+select { width: auto; max-width: 47%; color: var(--accent); }
+.status,.hint { color: #677286; text-align: center; line-height: 1.7; padding: 18px; }
+.status { display: flex; flex-direction: column; gap: 10px; flex: 1; align-items: center; justify-content: center; }
+.viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.viewport:not(.table,.text) { padding: 18px; }
+.viewport.image,.viewport.pdf { text-align: center; }
+.viewport img,.paper { display: block; margin: auto; background: white; box-shadow: 0 2px 9px #20283e13; border: 1px solid var(--stroke); }
+.viewport img { max-width: none; }
+.paper { max-width: 850px; padding: clamp(18px, 3vw, 50px); min-height: 100%; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.paper h3 { font-size: 18px; line-height: 1.45; margin: 18px 0 12px; color: var(--accent); }
+.paper h3:first-child { font-size: 23px; margin-top: 0; }
+.paper p { white-space: pre-wrap; margin: 0 0 10px; }
+.slides .paper { min-height: auto; aspect-ratio: 16/10; border-top: 4px solid var(--accent); }
+.plain { padding: 20px; margin: 0; font: 13px/1.7 ui-monospace,monospace; tab-size: 4; color: #303d56; white-space: pre-wrap; overflow-wrap: anywhere; }
+.table-scroll { overflow: auto; margin-block: 16px; }
+table { border-spacing: 0; border-collapse: separate; min-width: 100%; font-size: 12.5px; line-height: 1.55; background: white; font-variant-numeric: tabular-nums; }
+th,td { padding: 8px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--stroke); border-right: 1px solid var(--stroke); }
+td { min-width: 94px; max-width: 330px; white-space: pre-wrap; overflow-wrap: anywhere; }
+td.numeric { text-align: right; white-space: nowrap; }
+th { background: #eff2f7; z-index: 1; font-size: 11px; font-weight: 500; text-align: center; color: #6a7588; }
+thead th { position: sticky; top: 0; }
+th:first-child { position: sticky; left: 0; padding-inline: 5px; min-width: 37px; }
+thead th:first-child { z-index: 2; }
+tbody th { padding: 0; }
+tbody th button { display: block; width: 100%; padding: 9px 6px; }
+.first td,.table-scroll tr:first-child td { background: #f6f8fc; font-weight: 600; color: var(--accent); }
+tr:hover td { background: #f1f5fd; }
+.selected td,.selected th { background: #e0ebff; }
+.caption { display: flex; flex-wrap: wrap; gap: 3px 9px; padding: 8px 14px; font-size: 11px; color: #616e81; }
+.caption:empty { display: none; }
+@media(max-width:1049px) {
+  .preview { position: absolute; inset: 0; z-index: 8; border: 0; }
+  .handle { display: none; }
+}
+@media(max-width:640px) {
+  header,footer,.toolbar { padding-inline: 8px; gap: 3px; }
+  .viewport:not(.table,.text) { padding: 9px; }
+  .paper { padding: 16px; }
+  .pages { gap: 2px; }
+  .ask { padding-inline: 8px; font-size: 12px; }
+  .preview:not(.wide) .expand { display: none; }
+}
+</style>

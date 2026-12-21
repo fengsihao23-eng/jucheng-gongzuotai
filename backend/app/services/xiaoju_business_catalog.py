@@ -31,6 +31,7 @@ MODULES = {
     "competitor_projects": ("竞争对手项目台账", "/tender-projects?view=competitors"),
     "performance": ("业绩与运营", "/performance"), "clean": ("数据清洗导入", "/clean"),
     "hr": ("人事考勤与招聘", "/hr"), "service": ("客服工单", "/service"),
+    "cs_workbench": ("客服咨询与绩效", "/service/consult"),
     "technical_orders": ("技术部工单", "/technical-orders"),
     "tender": ("标书与方案", "/tender"), "kb": ("知识库", "/kb"),
     "admin": ("系统管理", "/admin"), "notify": ("我的通知", "/notifications"),
@@ -72,6 +73,9 @@ ROUTE_EXCLUSIONS = {
     "operations.preview_campus_income", "operations.confirm_campus_income",
     "operations.preview_xiyou_orders", "operations.confirm_xiyou_orders",
     "operations.confirm_income_feed",
+    # Keep external source configuration in the administrator's dedicated forms.
+    "cs_workbench.consult_source_get", "cs_workbench.consult_source_put",
+    "cs_workbench.xft_source_get", "cs_workbench.xft_source_put", "finance_ledgers.sources",
     # Finance import is a dedicated human workflow. Its Pi worker only proposes mappings and rows.
     "operating.projects", "operating.statement", "operating.template", "operating.upload",
     "operating.create", "operating.delete", "operating.assign", "operating.restore",
@@ -210,6 +214,15 @@ LABELS = {
 }
 
 ROUTE_LABELS = {
+    "cs_workbench.consult_summary": "日常咨询汇总与分类统计",
+    "cs_workbench.consult_records": "日常咨询记录明细",
+    "cs_workbench.consult_pending": "待处理的日常咨询",
+    "cs_workbench.xft_summary": "校付通咨询总汇",
+    "cs_workbench.xft_records": "校付通咨询记录明细",
+    "cs_workbench.performance": "客服绩效月度统计",
+    "cs_workbench.alarm_entry": "查询一键报警欠费催收入口",
+    "business_workbook.collection_receipt_review": "查询回款到账疑点与核实进度",
+    "business_workbook.save_collection_receipt_review": "确认回款疑点处理意见",
     "record_followups.linked_record": "查看通知关联的跟进记录",
     "record_followups.history": "查看业务记录的留言、办理要求和进展",
     "record_followups.recipients": "查询可查看此记录的跟进接收人",
@@ -313,7 +326,7 @@ def _effect(module, method, path, name):
     if method == "GET": return "query"
     if method == "DELETE": return "confirm"
     if module in {"record_followups", "competitor_projects"}: return "confirm"
-    if module == "business_workbook" and name == "save_collection_reminder": return "confirm"
+    if module == "business_workbook" and name in {"save_collection_reminder", "save_collection_receipt_review"}: return "confirm"
     if module == "operations":
         return "query" if name in {"draft_feedback", "draft_proposal"} else "confirm"
     if module == "market" and name in {"create_key_project", "edit_key_project", "create_key_task", "edit_key_task", "key_task_feedback"}: return "confirm"
@@ -403,7 +416,12 @@ def operations():
             groups, buttons = _guards(route.dependant)
             title = MODULES[module][0] + " · " + (ROUTE_LABELS.get(op_id) or LABELS.get(route.name) or data["summary"])
             page = MODULES[module][1]
-            if route.path.startswith("/api/v1/reports/profit"): page = "/profit"
+            if module == "cs_workbench":
+                if route.name.startswith("xft_"): page = "/service/xft"
+                elif route.name == "performance": page = "/service/performance"
+                elif route.name == "alarm_entry": page = "/service"
+            elif route.path.startswith("/api/v1/business-workbook/collections/"): page = "/collections"
+            elif route.path.startswith("/api/v1/reports/profit"): page = "/profit"
             elif route.path.startswith("/api/v1/market/intel"): page = "/intel"
             elif route.path.startswith("/api/v1/market/reviews"): page = "/reviews"
             result[op_id] = Operation(op_id, module, title, "api", _effect(module, method, route.path, route.name),
@@ -425,7 +443,11 @@ def operations():
                                   mcp_code=code, impl=impl, params_model=params_model)
     result["attachments.preview"] = Operation("attachments.preview", "portal", "预览本人上传的业务文件", "attachment", "query", page="/",
         schema={"path": {"type": "object", "additionalProperties": False}, "query": {"type": "object", "additionalProperties": False},
-                "body": {"type": "object", "properties": {"file_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}, "required": ["file_id"], "additionalProperties": False},
+                "body": {"type": "object", "properties": {
+                    "file_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+                    "page": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "页码，从 1 起。表格每页 12 行"},
+                    "sheet": {"type": "integer", "minimum": 0, "maximum": 999, "description": "工作表序号，从 0 起"},
+                }, "required": ["file_id"], "additionalProperties": False},
                 "content_type": "application/json", "body_required": True})
     return result
 

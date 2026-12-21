@@ -240,7 +240,7 @@ def list_for_user(user_id):
     return [view(value) for value in sorted(values, key=lambda s: s["updated_at"], reverse=True)[:100]]
 
 
-def reserve(user_id, session_id, task_id, message, model=None, thinking=None):
+def reserve(user_id, session_id, task_id, message, model=None, thinking=None, attachments=None):
     with locked(user_id, session_id):
         value = load(user_id, session_id)
         active = value.get("active_task_id")
@@ -255,7 +255,10 @@ def reserve(user_id, session_id, task_id, message, model=None, thinking=None):
         value["model"], value["thinking"] = validate_options(model or value["model"], thinking or value["thinking"])
         if not value["messages"]:
             value["title"] = redact(message)[:60]
-        value["messages"].append({"role": "user", "text": redact(message), "task_id": task_id})
+        turn = {"role": "user", "text": redact(message), "task_id": task_id}
+        if attachments:
+            turn["attachments"] = attachments
+        value["messages"].append(turn)
         value["active_task_id"] = task_id
         value["last_task_id"] = task_id
         save(value)

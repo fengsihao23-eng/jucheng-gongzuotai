@@ -274,7 +274,7 @@ def invoke(op, request, user_id, *, confirmed=False):
     if op.source == "wecom_cli":
         from app.services.wecom_cli_service import execute
         return execute(op, request, user_id)
-    if op.source == "attachment": return preview_file(request["body"]["file_id"], user_id), "已读取本人上传文件的预览"
+    if op.source == "attachment": return preview_file(user_id=user_id, **request["body"]), "已读取本人上传文件的预览"
     if op.source == "mcp":
         from app.mcp_server import server
         args = op.params_model.model_validate(request["body"] or {}).model_dump()
@@ -286,44 +286,24 @@ def invoke(op, request, user_id, *, confirmed=False):
     return asyncio.run(_http(op, request, user_id, confirmed=confirmed))
 
 
-def preview_file(file_id, user_id):
-    import csv
-    from io import BytesIO, StringIO
-    from pathlib import Path
+def preview_file(file_id, user_id, page=1, sheet=0):
+    from app.services.xiaoju_preview import preview
     meta, target = state.attachment(file_id, user_id)
-    extension = Path(meta["filename"]).suffix.lower()
-    data = target.read_bytes()
-    if extension == ".xlsx":
-        from openpyxl import load_workbook
-        book = load_workbook(BytesIO(data), read_only=True, data_only=True)
-        try:
-            sheets = []
-            for sheet in book.worksheets[:6]:
-                rows = []
-                for index, row in enumerate(sheet.iter_rows(values_only=True)):
-                    if index >= 20: break
-                    rows.append({f"列{i+1}": encode(value) for i, value in enumerate(row[:20])})
-                sheets.append({"name": sheet.title, "total_rows": sheet.max_row, "rows": rows})
-            return {"filename": meta["filename"], "sheets": sheets, "note": "这里只预览前 20 行；导入与业务计算请调用对应业务功能处理完整文件"}
-        finally: book.close()
-    if extension == ".docx":
-        from docx import Document
-        document = Document(BytesIO(data))
-        text = "\n".join(paragraph.text for paragraph in document.paragraphs if paragraph.text.strip())
-        tables = [[{f"列{i+1}": cell.text for i, cell in enumerate(row.cells[:12])} for row in table.rows[:15]] for table in document.tables[:4]]
-        return {"filename": meta["filename"], "text": text[:18000], "tables": tables, "truncated": len(text) > 18000}
-    if extension in {".txt", ".md", ".csv", ".tsv"}:
-        try: text = data.decode("utf-8-sig")
-        except UnicodeError: text = data.decode("gb18030", errors="replace")
-        if extension in {".csv", ".tsv"}:
-            reader = csv.DictReader(StringIO(text), delimiter="\t" if extension == ".tsv" else ",")
-            rows = []
-            for index, row in enumerate(reader):
-                if index >= 20: break
-                rows.append(row)
-            return {"filename": meta["filename"], "rows": rows, "note": "前 20 行预览，完整导入走业务功能"}
-        return {"filename": meta["filename"], "text": text[:18000], "truncated": len(text) > 18000}
-    raise bad_request("当前格式不支持直接预览，请提供 docx、xlsx、CSV 或文本；不能假称已解析 PDF、图片或旧版 xls")
+    result = preview(meta["filename"], target.read_bytes(), page=page, sheet=sheet, agent=True)
+    if result["kind"] == "table":
+        names = result.pop("sheets")
+        result["sheet_count"] = len(names)
+        result["page_rows"] = len(result["rows"])
+        result["page_columns"] = max((len(r) for r in result["rows"]), default=0)
+        result["sheet_names"] = names[:12]
+        result["sheets"] = [{"name": names[sheet], "total_rows": result.pop("total"), "rows": result.pop("rows")}]
+    if result.get("more"):
+        result["next_page"] = page + 1
+    if result.get("kind") in {"slides", "document"}:
+        blocks = result.pop("blocks")
+        result["parts"] = [b.get("text") or "\t".join(b.get("cells", [])) for b in blocks]
+    result["scope"] = "仅为当前页。核对完整数据请按页继续读取，或交由对应业务模块处理。"
+    return result
 
 
 def _snapshot(op, request, user_id):
@@ -611,7 +591,8 @@ class BusinessExecutor:
                    "运营": ["operations", "performance"], "智慧校园": ["operations"], "重点任务": ["operations"], "产品库": ["operations"],
                    "任务": ["operations"], "月度": ["operations"], "月计划": ["operations"], "自行安排": ["operations"],
                    "审核任务": ["operations"], "设备": ["operations"], "进展反馈": ["operations", "market"],
-                   "人事": ["hr"], "考勤": ["hr"], "员工": ["hr"], "招聘": ["hr"], "入职": ["hr"], "工单": ["service", "technical_orders"], "客服": ["service"],
+                   "人事": ["hr"], "考勤": ["hr"], "员工": ["hr"], "招聘": ["hr"], "入职": ["hr"], "工单": ["service", "technical_orders"], "客服": ["service", "cs_workbench"],
+                   "校付通": ["cs_workbench"], "咨询": ["cs_workbench"],
                    "技术部": ["technical_orders"], "接单": ["technical_orders"], "售后": ["technical_orders"],
                    "标书": ["tender"], "投标": ["tender"], "方案": ["tender"], "知识": ["kb"], "制度": ["kb", "hr"], "清洗": ["clean"],
                    "附件": ["portal"], "上传文件预览": ["portal"], "attachments": ["portal"],

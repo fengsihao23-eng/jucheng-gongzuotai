@@ -9,10 +9,12 @@ export const useAssistant = defineStore('assistant', {
     activeTaskId: '',
     drawerOpen: false,
     drawerPrompt: '',
+    draftTransfer: null,
   }),
   actions: {
     open(message = '') {
       this.drawerOpen = false
+      this.draftTransfer = null
       this.initialMessage = message
       this.initialDraft = ''
       const from = router.currentRoute.value

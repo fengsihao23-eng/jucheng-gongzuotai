@@ -1,0 +1,262 @@
+"""按页生成只读预览。解析进程只接收文件字节和格式，不接收路径、登录态或远程链接。"""
+import base64
+import csv
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+from itertools import islice
+from pathlib import Path
+from zipfile import ZipFile
+
+SLOTS = threading.BoundedSemaphore(2)
+MAX_SIZE = 50 * 1024 * 1024
+TEXT = {"txt", "md", "markdown", "json", "py", "sql", "js", "ts", "css", "html", "xml", "yaml", "yml", "log", "sh"}
+RASTER = {"png", "jpg", "jpeg", "webp", "gif", "bmp"}
+TABLE = {"xlsx", "xls", "csv", "tsv"}
+SUPPORTED = TEXT | TABLE | RASTER | {"pdf", "docx", "pptx"}
+
+
+def preview(filename, content, *, page=1, sheet=0, agent=False):
+    from app.core.response import bad_request, BizError
+    ext = Path(filename).suffix.lower()[1:]
+    if ext not in SUPPORTED:
+        raise bad_request("暂不支持这种格式的在线预览，可以下载原件查看")
+    if not content or len(content) > MAX_SIZE:
+        raise bad_request("仅可预览非空且不超过 50 MB 的文件")
+    if not (1 <= page <= 10000 and 0 <= sheet < 1000):
+        raise bad_request("页码或工作表超出范围")
+    if not SLOTS.acquire(timeout=2):
+        raise BizError(42901, "当前预览较多，请稍后重试")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", str(Path(__file__).resolve()), ext, str(page), str(sheet), str(int(agent))],
+            input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", timeout=15,
+            env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1"},
+        )
+        if result.returncode:
+            raise bad_request("未能读取文件，请检查文件是否完整、加密或过于复杂。可下载原件查看")
+        data = json.loads(result.stdout)
+        if "error" in data:
+            raise bad_request(data["error"])
+        return {"filename": filename, "size": len(content), **data}
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        raise bad_request("预览超时或文件过于复杂，可以下载原件查看") from None
+    finally:
+        SLOTS.release()
+
+
+def excerpt(filename, content, *, page, sheet, row=None):
+    """仅在发送引用时从原文件重读。引用行号对应界面页码，不受筛选、排序影响。"""
+    from app.core.response import bad_request
+    ext = Path(filename).suffix.lower()[1:]
+    item = preview(filename, content, page=page, sheet=sheet, agent=ext in RASTER | {"pdf"})
+    reference = {"filename": filename, "page": page, "kind": item["kind"]}
+    if item["kind"] == "table":
+        reference["sheet"] = item["sheets"][sheet]
+        if row is not None:
+            index = row - item["start"] - 1
+            if not 0 <= index < len(item["rows"]):
+                raise bad_request("引用行已变化，请重新打开文件")
+            reference["row"] = row
+            value = item["rows"][index]
+            first = item if page == 1 else preview(filename, content, page=1, sheet=sheet)
+            if first["rows"] and row != 1:
+                reference["first_row"] = [v[:80] for v in first["rows"][0][:40]]
+        else:
+            reference["start_row"] = item["start"] + 1
+            value = item["rows"][:12]
+    else:
+        value = item.get("text") or item.get("blocks") or item.get("note") or "当前页未提取出正文"
+    text = json.dumps(value, ensure_ascii=False)
+    reference["excerpt"] = text[:6000]
+    reference["partial"] = bool(item.get("more") or item.get("clipped") or len(text) > 6000
+                                or item["kind"] == "table" and (row or len(item["rows"]) > 12))
+    return reference
+
+
+class Unavailable(Exception):
+    pass
+
+
+def _decode(content):
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return content.decode("utf-16")
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeError:
+        return content.decode("gb18030", errors="replace")
+
+
+def _check_office(content):
+    with ZipFile(io.BytesIO(content)) as archive:
+        entries = archive.infolist()
+        if len(entries) > 5000 or sum(i.file_size for i in entries) > 128 * 1024 * 1024:
+            raise Unavailable("文件解压后过大，请下载原件查看")
+
+
+def _grid(ext, content, page, sheet, agent):
+    size, width, length = (12, 40, 300) if agent else (80, 80, 600)
+    start = (page - 1) * size
+    names, total, cols = ["数据"], None, 0
+    if ext == "xlsx":
+        from openpyxl import load_workbook
+        book = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)
+        names = [s.title for s in book.worksheets]
+        if sheet >= len(names):
+            raise Unavailable("找不到该工作表")
+        ws = book.worksheets[sheet]
+        total, cols = ws.max_row, ws.max_column or 0
+        rows = ws.iter_rows(min_row=start + 1, max_row=start + size + 1, max_col=min(cols or width, width), values_only=True)
+    elif ext == "xls":
+        import xlrd
+        book = xlrd.open_workbook(file_contents=content, on_demand=True)
+        names = book.sheet_names()
+        ws = book.sheet_by_index(sheet)
+        total, cols = ws.nrows, ws.ncols
+
+        def value(c):
+            if c.ctype == xlrd.XL_CELL_DATE:
+                return xlrd.xldate_as_datetime(c.value, book.datemode)
+            return c.value
+
+        rows = ([value(c) for c in ws.row_slice(i, 0, width)] for i in range(start, min(total, start + size + 1)))
+    else:
+        reader = csv.reader(io.StringIO(_decode(content), newline=""), delimiter="," if ext == "csv" else "\t")
+        rows = islice(reader, start, start + size + 1)
+    if sheet >= len(names):
+        raise Unavailable("找不到该工作表")
+    table, more, clipped = [], False, cols > width or len(names) > 1000
+    for row in rows:
+        if len(table) == size:
+            more = True
+            break
+        cells = []
+        clipped |= len(row) > width
+        for v in row[:width]:
+            text = "" if v is None else str(v)
+            clipped |= len(text) > length
+            cells.append(text[:length] + ("…" if len(text) > length else ""))
+        table.append(cells)
+    if not table and start:
+        raise Unavailable("已到表格末尾")
+    return dict(kind="table", sheets=names[:1000], sheet=sheet, rows=table, start=start, total=total if total is not None or more else start + len(table),
+                more=more, clipped=clipped, note="显示已保存的值，未计算的公式可能为空" if ext == "xlsx" else "")
+
+
+def _document(content, page, agent):
+    from docx import Document
+    from docx.text.paragraph import Paragraph
+    doc = Document(io.BytesIO(content))
+    blocks, clipped = [], False
+    limit = 10 if agent else 65
+    start = (page - 1) * limit
+    for block in doc.iter_inner_content():
+        if isinstance(block, Paragraph):
+            if not block.text.strip():
+                continue
+            name = block.style.name if block.style else ""
+            text = block.text.strip()
+            clipped |= len(text) > 6000
+            blocks.append(dict(kind="heading" if name.startswith(("Title", "Heading", "标题")) else "text", text=text[:6000]))
+        else:
+            for row in block.rows:
+                cells = row.cells
+                clipped |= len(cells) > 32
+                values = [c.text.strip() for c in cells[:32]]
+                clipped |= any(len(v) > 500 for v in values)
+                blocks.append(dict(kind="row", cells=[v[:500] for v in values]))
+                if len(blocks) > start + limit:
+                    break
+        if len(blocks) > start + limit:
+            break
+    return dict(kind="document", blocks=blocks[start:start + limit], more=len(blocks) > start + limit,
+                clipped=clipped, note="正文与表格按内容分段，图片和排版请查看原件")
+
+
+def _slides(content, page):
+    from pptx import Presentation
+    deck = Presentation(io.BytesIO(content))
+    slide = deck.slides[page - 1]
+    blocks = []
+
+    def visit(shapes):
+        for shape in shapes:
+            if hasattr(shape, "shapes"):
+                yield from visit(shape.shapes)
+            elif shape.has_text_frame and shape.text.strip():
+                yield dict(kind="heading" if shape == slide.shapes.title else "text", text=shape.text.strip()[:6000])
+            elif shape.has_table:
+                for row in shape.table.rows:
+                    yield dict(kind="row", cells=[c.text[:500] for c in list(row.cells)[:32]])
+
+    blocks.extend(islice(visit(slide.shapes), 101))
+    return dict(kind="slides", pages=len(deck.slides), blocks=blocks[:100], clipped=len(blocks) > 100,
+                note="逐页显示幻灯片文字与表格，图形和版式请查看原件")
+
+
+def _render(ext, content, page, sheet, agent):
+    if ext in {"docx", "xlsx", "pptx"}:
+        _check_office(content)
+    if ext in TABLE:
+        return _grid(ext, content, page, sheet, agent)
+    if ext in TEXT:
+        text = _decode(content)
+        if "\0" in text:
+            raise Unavailable("文件包含二进制数据，无法作为文本预览")
+        size = 1500 if agent else 60000
+        start = (page - 1) * size
+        return dict(kind="markdown" if ext in {"md", "markdown"} else "text", text=text[start:start + size],
+                    pages=max(1, (len(text) + size - 1) // size))
+    if ext == "docx":
+        return _document(content, page, agent)
+    if ext == "pptx":
+        return _slides(content, page)
+    if ext == "pdf":
+        import pymupdf
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            if doc.needs_pass:
+                raise Unavailable("这是加密 PDF，请下载原件后输入密码查看")
+            item = doc[page - 1]
+            if agent:
+                text = item.get_text().strip()
+                return dict(kind="pdf", pages=len(doc), text=text[:1500], clipped=len(text) > 1500,
+                            note="" if text else "本页没有可提取的文字，不能推断扫描内容")
+            scale = min(2.5, 2000 / max(item.rect.width, item.rect.height))
+            pix = item.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            return dict(kind="pdf", pages=len(doc), image=base64.b64encode(pix.tobytes("jpg", jpg_quality=90)).decode())
+    if ext in RASTER:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(content), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as source:
+            if source.width * source.height > 36000000:
+                raise Unavailable("图片分辨率过大，请下载原件查看")
+            data = dict(kind="image", width=source.width, height=source.height)
+            if agent:
+                return {**data, "note": "仅取得图片尺寸，未识别图中文字。请使用已授权的图像识别功能。"}
+            source.thumbnail((2200, 2200))
+            img = ImageOps.exif_transpose(source).convert("RGBA")
+            canvas = Image.new("RGB", img.size, "white")
+            canvas.paste(img, mask=img.getchannel("A"))
+            out = io.BytesIO()
+            canvas.save(out, "JPEG", quality=90)
+            return {**data, "image": base64.b64encode(out.getvalue()).decode()}
+    raise Unavailable("暂不支持预览")
+
+
+if __name__ == "__main__":
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 11))
+    if sys.platform.startswith("linux"):
+        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024**2,) * 2)
+    try:
+        index = int(sys.argv[2])
+        result = _render(sys.argv[1], sys.stdin.buffer.read(MAX_SIZE + 1), index, int(sys.argv[3]), bool(int(sys.argv[4])))
+        if index > result.get("pages", index):
+            raise Unavailable("页码超出范围")
+        result["page"] = index
+        result.setdefault("more", index < result.get("pages", index))
+    except Unavailable as exc:
+        result = {"error": str(exc)}
+    print(json.dumps(result, ensure_ascii=False))

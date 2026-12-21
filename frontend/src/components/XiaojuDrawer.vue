@@ -5,6 +5,7 @@
     direction="rtl"
     :size="drawerWidth"
     :with-header="false"
+    :close-on-press-escape="!panelOpen"
     append-to-body
     class="xiaoju-copilot-drawer"
   >
@@ -14,15 +15,16 @@
           <span class="dr-mark"><XiaojuMark :size="16" /></span>
           <div class="dr-brand-text">
             <div class="dr-brand-row">
-              <b>小聚智能副驾</b>
+              <b>小聚</b>
               <span v-if="pageTitle" class="dr-ctx">{{ pageTitle }}</span>
             </div>
             <small>{{ currentModelName }} · 按当前账号权限办事</small>
           </div>
         </div>
         <div class="dr-actions">
+          <button type="button" class="dr-icon" title="对话文件" aria-label="对话文件" @click="x.openPreview()"><el-icon :size="17"><FolderOpened /></el-icon></button>
           <el-tooltip content="进入全屏小聚工作台（保留当前对话）" placement="bottom">
-            <button type="button" class="dr-btn" @click="goFullScreen">
+            <button type="button" class="dr-btn" :disabled="chatting || uploading" @click="goFullScreen">
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4" /></svg>
               <span>全屏</span>
             </button>
@@ -39,7 +41,7 @@
       </header>
 
       <!-- 当前页面上下文快捷分析芯片 -->
-      <div class="dr-chips">
+      <div v-if="messages.length === 0 && !attachments.length && automaticMode" class="dr-chips">
         <button
           v-for="chip in contextChips"
           :key="chip.label"
@@ -53,7 +55,7 @@
       </div>
 
       <!-- 对话流 -->
-      <div ref="scrollArea" class="dr-feed">
+      <div ref="scrollArea" class="dr-feed" @scroll="trackPosition">
         <div v-if="loadError" class="dr-empty">
           <p>暂时无法连接小聚服务。</p>
           <el-button size="small" @click="loadCatalog">重新连接</el-button>
@@ -62,39 +64,34 @@
         <div v-else-if="!messages.length && !chatting && !execution" class="dr-welcome">
           <div class="dr-welcome-icon"><XiaojuMark :size="24" /></div>
           <h3>你好，{{ firstName }}</h3>
-          <p>我已同步当前「<strong>{{ pageTitle || '工作台' }}</strong>」上下文。你可以直接打字或点击麦克风<strong>语音提问</strong>——查数画图、出 KPI 报表、登记跟进或准备业务执行单。</p>
-          <div class="dr-welcome-tags">
-            <span>7 款旗舰模型热切换</span>
-            <span>交互式图表与 CSV 报表</span>
-            <span>重要操作人工确认</span>
-            <span>实时语音输入</span>
-          </div>
+          <p>你正在查看「{{ pageTitle }}」。可以直接提问，也可以添加文件，边看原件边核对数据。</p>
+          <button v-if="automaticMode" type="button" class="dr-btn" :disabled="busy" @click="businessInput?.click()">选择文件</button>
         </div>
 
         <template v-for="(m, i) in messages" :key="i">
           <div v-if="m.role === 'user'" class="dr-turn user">
             <div class="dr-bubble">{{ m.text }}</div>
+            <FileCards v-if="m.attachments?.length" :files="m.attachments.map(uploadFile)" right />
           </div>
           <article v-else class="dr-turn ai">
-            <ThinkingBlock v-if="taskFor(m)?.thinking" :thinking="taskFor(m).thinking" :active="false" />
+            <div class="dr-signature"><XiaojuMark :size="17" />小聚</div>
             <ProcessBlock v-if="taskFor(m)" :task="taskFor(m)" :live="false" :labels="STATE_LABELS">
+              <ThinkingBlock v-if="taskFor(m)?.thinking" :thinking="taskFor(m).thinking" />
               <TaskExtras :task="taskFor(m)" part="outcomes" compact />
             </ProcessBlock>
-            <ReplyContent :text="m.text" />
+            <ReplyContent :text="taskFor(m)?.message || m.text" />
             <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" compact />
             <div v-if="m.links?.length" class="dr-links">
               <button v-for="l in m.links" :key="l.path" type="button" @click="jumpPage(l.path)">{{ l.label }} →</button>
             </div>
+            <ReplyTools :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
           </article>
         </template>
 
         <article v-if="liveTurn" class="dr-turn ai">
-          <ThinkingBlock
-            v-if="execution?.partial_thinking"
-            :thinking="execution.partial_thinking"
-            :active="executing && !execution?.partial_text"
-          />
+          <div class="dr-signature"><XiaojuMark :size="17" />小聚</div>
           <ProcessBlock v-if="execution" :task="execution" :live="executing" :poll-error="pollError" :labels="STATE_LABELS">
+            <ThinkingBlock v-if="execution.partial_thinking" :thinking="execution.partial_thinking" :active="executing && !execution.partial_text" />
             <TaskExtras :task="execution" part="outcomes" compact />
           </ProcessBlock>
           <ReplyContent v-if="execution?.partial_text" :text="execution.partial_text" streaming />
@@ -126,6 +123,7 @@
         />
         <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
       </footer>
+      <PreviewPane v-if="panelOpen && visible" overlay @focus-input="focusInput" />
     </div>
   </el-drawer>
 </template>
@@ -135,6 +133,11 @@ import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, toRefs, wa
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
+import { FolderOpened } from '@element-plus/icons-vue'
+import { uploadFile } from '@/composables/useXiaojuFiles'
+import PreviewPane from '@/views/xiaoju/PreviewPane.vue'
+import ReplyTools from '@/views/xiaoju/ReplyTools.vue'
+import FileCards from '@/views/xiaoju/FileCards.vue'
 import { useXiaoju } from '@/composables/useXiaoju'
 import Composer from '@/views/xiaoju/Composer.vue'
 import ProcessBlock from '@/views/xiaoju/ProcessBlock.vue'
@@ -153,11 +156,11 @@ provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, uploading, attachments, businessInput,
   automaticMode, STATE_LABELS, busy, input, messages, sessionId, selectedModel, selectedThinking,
-  composerBusy, scrollArea, taskCache, fromPage,
+  composerBusy, scrollArea, panelOpen, fromPage,
 } = toRefs(reactive(x))
 const {
   loadCatalog, ask, newConversation, saveConversationOptions, cancelExecution, uploadFiles,
-  uploadBusinessFiles, dispose, init,
+  removeAttachment, uploadBusinessFiles, dispose, init, taskFor,
 } = x
 
 const composer = ref(null)
@@ -198,6 +201,13 @@ const contextChips = computed(() => {
       { label: '生成项目周报', prompt: '汇总我负责运营项目的本周进展与问题，整理一份清晰的周报草稿。' },
     ]
   }
+  if (path.startsWith('/service')) {
+    return [
+      { label: '日常咨询分析', prompt: '请汇总本月日常咨询数量和类型，列出高频问题及未处理记录。' },
+      { label: '校付通咨询', prompt: '请查询本月校付通咨询，按类别汇总成图表，列出需跟进的问题。' },
+      { label: '客服绩效', prompt: '整理本月客服绩效，注明各项指标统计口径并导出 Excel。' },
+    ]
+  }
   if (path.startsWith('/hr')) {
     return [
       { label: '考勤异常汇总', prompt: '查询近期考勤异常与到期预警，输出结构化人事风控报表。' },
@@ -212,11 +222,7 @@ const contextChips = computed(() => {
   ]
 })
 
-function taskFor(m) {
-  if (!m.task_id) return null
-  if (execution.value?.id === m.task_id) return execution.value
-  return taskCache.value[m.task_id] || null
-}
+function focusInput() { nextTick(() => composer.value?.focus()) }
 
 const liveTurn = computed(() => (chatting.value || executing.value || execution.value) &&
   !(execution.value && messages.value.some((m) => m.role === 'assistant' && m.task_id === execution.value.id)) &&
@@ -227,21 +233,24 @@ function send() {
   ask()
   nextTick(() => composer.value?.focus())
 }
-function removeAttachment(id) { attachments.value = attachments.value.filter((f) => f.id !== id) }
 function jumpPage(path) { visible.value = false; router.push(path) }
 function goFullScreen() {
   const sid = sessionId.value
   const from = route.fullPath
+  assistant.draftTransfer = {
+    account: auth.profile?.id, sessionId: sid, text: input.value, attachments: [...attachments.value],
+    reference: x.reference.value, model: selectedModel.value, thinking: selectedThinking.value,
+  }
   visible.value = false
   router.push(sid ? { name: 'xiaoju', params: { id: sid }, query: { from } } : { name: 'xiaoju', query: { from } })
 }
 
 watch(visible, async (open) => {
-  if (!open) return
+  if (!open) { x.closePreview(); return }
   fromPage.value = route.fullPath
   if (!initialized.value) {
     initialized.value = true
-    await init('')
+    await init('', true)
   } else {
     loadCatalog().catch(() => {})
   }
@@ -253,15 +262,23 @@ watch(visible, async (open) => {
   nextTick(() => composer.value?.focus())
 })
 
+const pinned = ref(true)
+function trackPosition() {
+  const el = scrollArea.value
+  if (el) pinned.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+}
+watch(() => auth.profile?.id, (id, old) => {
+  if (old && id !== old) { visible.value = false; dispose(); initialized.value = false }
+})
 watch(() => route.fullPath, (p) => { fromPage.value = p })
 watch(() => [messages.value.length, execution.value?.partial_text, execution.value?.partial_thinking, execution.value?.artifacts?.length], () => {
-  nextTick(() => { if (scrollArea.value) scrollArea.value.scrollTop = scrollArea.value.scrollHeight })
+  nextTick(() => { if (pinned.value && scrollArea.value) scrollArea.value.scrollTop = scrollArea.value.scrollHeight })
 })
 onBeforeUnmount(() => dispose())
 </script>
 
 <style scoped>
-.dr-shell { display: flex; flex-direction: column; height: 100%; background: #fff; color: var(--jc-ink); }
+.dr-shell { position: relative; display: flex; flex-direction: column; height: 100%; background: #fff; color: var(--jc-ink); }
 .dr-hd {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 13px 16px; border-bottom: 1px solid var(--jc-line-2);
@@ -270,7 +287,7 @@ onBeforeUnmount(() => dispose())
 .dr-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dr-mark {
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px;
-  background: linear-gradient(135deg, var(--jc-brand), #2c4fa8); color: #fff; flex-shrink: 0;
+  background: var(--jc-brand); color: #fff; flex-shrink: 0;
   box-shadow: 0 3px 10px rgba(27, 50, 117, .22);
 }
 .dr-brand-text { min-width: 0; }
@@ -313,25 +330,21 @@ onBeforeUnmount(() => dispose())
 }
 .dr-empty { padding: 48px 16px; text-align: center; color: var(--jc-ink-3); }
 .dr-welcome {
-  margin: auto 0; padding: 24px 18px; border: 1px solid var(--jc-line-2); border-radius: 16px;
-  background: linear-gradient(180deg, #faf9f6, #ffffff); text-align: center;
+  margin: auto 0; padding: 24px 18px;
+  text-align: center;
 }
 .dr-welcome-icon {
   display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 14px;
-  background: linear-gradient(135deg, var(--jc-brand), #2c4fa8); color: #fff; margin-bottom: 12px;
+  background: var(--jc-brand); color: #fff; margin-bottom: 12px;
   box-shadow: 0 8px 20px rgba(27, 50, 117, .2);
 }
 .dr-welcome h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
 .dr-welcome p { margin: 0 auto 14px; max-width: 440px; color: var(--jc-ink-2); font-size: 13.5px; line-height: 1.7; }
-.dr-welcome-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-.dr-welcome-tags span {
-  padding: 3px 10px; border-radius: 999px; background: var(--jc-brand-50);
-  color: var(--jc-brand); font-size: 11.5px; font-weight: 500;
-}
-.dr-turn.user { display: flex; justify-content: flex-end; }
+.dr-turn.user { display: flex; flex-direction: column; align-items: flex-end; }
+.dr-signature { display: flex; align-items: center; gap: 6px; color: var(--jc-brand); margin-bottom: 10px; font-size: 14px; font-weight: 600; }
 .dr-bubble {
   max-width: 86%; padding: 10px 15px; border-radius: 18px 18px 4px 18px;
-  background: var(--jc-brand); color: #fff; font-size: 14.5px; line-height: 1.65;
+  background: #eef2f8; color: var(--jc-ink); font-size: 14.5px; line-height: 1.65;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .dr-turn.ai { min-width: 0; }
