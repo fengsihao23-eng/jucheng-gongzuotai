@@ -11,7 +11,8 @@ from app.core.config import settings
 from app.core.db import get_db, get_or_404
 from app.core.deletion import DeletionIn, NO_STORE, RotateDeletionPasswordIn, password_info, rotate_password, verify_deletion
 from app.core.deps import Principal, build_principal, client_ip, get_principal, require_menu, require_recent_login
-from app.core.permissions import MENUS, PUBLIC_MENUS, ROLE_DEFS, SYSTEM_MANAGEMENT_ROLE
+from app.core.permissions import (MENUS, PUBLIC_MENUS, ROLE_DEFS, SYSTEM_MANAGEMENT_ROLE,
+                                  TECHNICAL_DEPARTMENT)
 from app.core.permission_catalog import permission_groups
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found, ok, page_data
 from app.jobs import registry
@@ -118,11 +119,14 @@ def set_roles(user_id: int, request: Request, body: RoleAssignmentsIn, p: Princi
         raise bad_request(f"未知角色 {min(unknown)}")
     db.execute(text("SELECT pg_advisory_xact_lock(190670114)"))
     u = get_or_404(db, SysUser, user_id, "用户")
-    db.refresh(u, attribute_names=["status", "roles"])
+    db.refresh(u, attribute_names=["status", "workbench_enabled", "roles", "permission_override", "last_login_at"])
     before = sorted(r.role_code for r in u.roles)
     if body.expected_role_codes is not None and before != sorted(set(body.expected_role_codes)):
         raise conflict("这名员工的角色已被更新，请重新查看后再保存")
     if before == role_codes:
+        if not role_codes and u.last_login_at is None:
+            log_op(db, p.id, "user.roles", "user", u.id, {"roles": before}, {"roles": role_codes}, client_ip(request))
+            db.commit()
         return ok()
     _keep_admin_roles(db, u, role_codes)
     if "ADMIN-01" in role_codes and u.permission_override:
@@ -132,6 +136,7 @@ def set_roles(user_id: int, request: Request, body: RoleAssignmentsIn, p: Princi
         db.add(SysUserRole(user_id=u.id, role_id=user_service.role_by_code(db, code).id))
     log_op(db, p.id, "user.roles", "user", u.id, {"roles": before}, {"roles": role_codes}, client_ip(request))
     db.commit()
+    db.expire(u, ["roles", "permission_override"])
     return ok()
 
 
@@ -146,7 +151,7 @@ def set_status(user_id: int, request: Request, status: int = Body(embed=True), p
     log_op(db, p.id, "user.status", "user", u.id, {"status": u.status}, {"status": status})
     u.status = status
     if status != 1:
-        u.access_token = None  # 停用即吊销 MCP 令牌
+        u.access_token = u.access_token_hint = None  # 停用即吊销 MCP 令牌
     db.commit()
     return ok()
 
@@ -193,10 +198,10 @@ def roles(source: AccountSource = "", p: Principal = Admin, db: Session = Depend
         eff = {**d, **(override or {})}
         out.append({"code": code, "name": d["name"], "dept": d["dept"], "menus": eff["menus"], "buttons": eff["buttons"],
                     "data_scope": eff["data_scope"], "portal": eff["portal"], "users": counts.get(code, 0),
-                    "customized": bool(override)})
+                    "customized": bool(override), "revision": personal.role_revision(code, override)})
     return ok({"roles": out, "menus": MENUS, "buttons": personal.options(db),
                "permission_groups": permission_groups(MENUS, personal.options(db)),
-               "public_menus": PUBLIC_MENUS, "departments": departments,
+               "public_menus": PUBLIC_MENUS, "departments": departments, "unassigned_defaults": ROLE_DEFS["EMP"],
                "directory_total": _count_users(db, _user_query("directory"))})
 
 
@@ -220,13 +225,16 @@ def role_members(code: str, keyword: str = Query("", max_length=100), page: int 
 def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depends(get_db)):
     from app.api.auth import profile
     from app.services import operations_service as ops
+    from app.services.xiaoju_access import can_access
+    from app.services.xiaoju_business_catalog import operation_scope
 
     u = get_or_404(db, SysUser, user_id, "用户")
     target = build_principal(u)
     runtime = profile(target, db)
-    owned = list(db.execute(select(OpsProject.name, OpsProject.id).where(OpsProject.owner_id == u.id)))
+    owned = list(db.execute(select(OpsProject.name, OpsProject.id).where(OpsProject.owner_id == u.id,
+                                                                       OpsProject.status != "deleted")))
     joined = list(db.execute(select(OpsProject.name, OpsProject.id, OpsMember.role).join(OpsMember, OpsMember.project_id == OpsProject.id)
-                             .where(OpsMember.user_id == u.id, OpsProject.owner_id != u.id)))
+                             .where(OpsMember.user_id == u.id, OpsProject.owner_id != u.id, OpsProject.status != "deleted")))
     last = db.scalar(select(LogOperation).where(LogOperation.user_id == u.id, LogOperation.action == "auth.login")
                      .order_by(LogOperation.id.desc()).limit(1))
     active = u.status == 1 and u.workbench_enabled
@@ -234,10 +242,19 @@ def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depe
     visible_owned = [(name, pid) for name, pid in owned if pid in visible_ids]
     visible_joined = [(name, pid, role) for name, pid, role in joined if pid in visible_ids]
     access_notes = []
+    team_menus = [key for key, flag in (("market", "key_project_team"), ("general_projects", "general_project_team"),
+                                        ("projects", "ledger_project_team"))
+                  if active and runtime[flag] and key not in runtime["menus"]]
+    xiaoju_enabled = active and can_access(target)
+    feedback_denial = operation_scope(db, target).feedback_denial if active else None
     if not u.workbench_enabled:
         access_notes.append("当前账号无法查看和使用工作台；请单独配置权限并开启工作台使用权限。")
-    if active and "operations" in runtime["menus"] and not ops.can_view_all(target) and not (owned or joined):
-        access_notes.append("运营项目入口已开放；尚未加入任何运营项目，列表暂为空。请在对应项目的团队里添加此人。")
+    if active and not xiaoju_enabled:
+        access_notes.append("基础账号可单独勾选「小聚」，也可随「工作台」开通。")
+    if active and target.has_menu("operations") and "operations" not in runtime["menus"]:
+        access_notes.append("尚未加入运营项目，侧栏暂时隐藏运营入口。可在个人权限中明确勾选该菜单。")
+    if active and ops.can_manage_all(target) and target.sections is not None and "operations" in target.sections:
+        access_notes.append("此账号可管理全部运营项目，实际按项目已开通的功能访问，不受个人运营小项限制。")
     from app.services import business_workbook
     try:
         wb = business_workbook.configured_source(db)
@@ -249,6 +266,8 @@ def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depe
     except BizError as exc:
         access_notes.append(exc.message)
     return ok({"name": u.name, "userid": u.wecom_userid, "active": active,
+               "department_menus": ["technical_orders"] if u.department and u.department.name == TECHNICAL_DEPARTMENT else [],
+               "team_menu_keys": team_menus, "xiaoju_enabled": xiaoju_enabled, "feedback_denial": feedback_denial,
                "workbench_enabled": u.workbench_enabled, "sections": target.sections, "roles": target.role_codes, **personal.view(u),
                "assigned_roles": sorted(r.role_code for r in u.roles),
                "department": u.department.name if u.department else None, "position": u.position,
@@ -275,9 +294,10 @@ def set_personal_permissions(user_id: int, request: Request, body: personal.Pers
 
 
 class RolePermIn(BaseModel):
-    menus: list[str]
-    buttons: list[str]
+    menus: list[str] = Field(max_length=100)
+    buttons: list[str] = Field(max_length=200)
     data_scope: str
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 @router.put("/roles/{code}")
@@ -291,9 +311,19 @@ def update_role(code: str, body: RolePermIn, request: Request, p: Principal = Ad
         raise bad_request("完整操作权限仅可由平台管理员角色使用")
     if code not in ROLE_DEFS:
         raise not_found("角色")
+    db.execute(text("SELECT pg_advisory_xact_lock(190670114)"))
     role = user_service.role_by_code(db, code)
-    log_op(db, p.id, "role.update", "role", code, role.permissions, body.model_dump())
-    role.permissions = body.model_dump()
+    db.refresh(role)
+    if body.expected_revision and body.expected_revision != personal.role_revision(code, role.permissions):
+        raise conflict("此角色规则已更新，请重新查看后再保存")
+    if set(body.buttons) - personal.options(db).keys() - {"*"}:
+        raise bad_request("操作权限无效，请重新读取可选权限")
+    if "admin" in body.menus and "admin" not in (role.permissions or {}).get("menus", ROLE_DEFS[code]["menus"]):
+        raise bad_request("系统管理入口仅可通过系统管理授权角色开通")
+    updated = {**(role.permissions or {}), "menus": sorted(set(body.menus)),
+               "buttons": sorted(set(body.buttons)), "data_scope": body.data_scope}
+    log_op(db, p.id, "role.update", "role", code, role.permissions, updated, client_ip(request))
+    role.permissions = updated
     db.commit()
     return ok()
 

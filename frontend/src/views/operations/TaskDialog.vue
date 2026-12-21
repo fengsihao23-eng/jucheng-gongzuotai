@@ -10,7 +10,7 @@
             <p class="context">{{ [task.project_name, task.school_name].filter(Boolean).join(' · ') }}</p>
           </div>
           <div v-if="!archived || hasHistory" class="actions">
-            <el-button v-if="!archived" plain @click="withXiaoju">用小聚办理</el-button>
+            <el-button v-if="assistant.available && !archived" plain @click="withXiaoju">用小聚办理</el-button>
             <el-button v-if="!archived && task.can_edit" plain @click="emit('edit', task)">调整安排</el-button>
             <el-button v-if="hasHistory" plain @click="historyOpen = true">过程记录</el-button>
           </div>

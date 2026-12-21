@@ -80,15 +80,21 @@ def require_task_access(user_id, task_id):
         ops.get_task(db, p, task_id)
 
 
-def check_task_receipt(user_id, data):
-    """读取历史任务列表时也核对逐条可见范围，避免撤销指定可见后还能从旧摘要读取。"""
-    from app.services import operations_policy as policy
-    from app.services.xiaoju_business import principal
+def receipt_tasks(data):
+    if not isinstance(data, dict):
+        return []
     candidates = [data]
     for key in ("items", "tasks", "todos"):
         if isinstance(data.get(key), list):
             candidates.extend(data[key])
-    rows = [t for t in candidates if isinstance(t, dict) and "plan_month" in t and t.get("project_id") and t.get("id")]
+    return [t for t in candidates if isinstance(t, dict) and "plan_month" in t and t.get("project_id") and t.get("id")]
+
+
+def check_task_receipt(user_id, data):
+    """读取历史任务列表时也核对逐条可见范围，避免撤销指定可见后还能从旧摘要读取。"""
+    from app.services import operations_policy as policy
+    from app.services.xiaoju_business import principal
+    rows = receipt_tasks(data)
     if not rows:
         return
     p = principal(user_id)

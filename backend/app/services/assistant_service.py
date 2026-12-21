@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.deps import Principal
 from app.core.response import bad_request
 from app.models import McpTool
+from app.services import xiaoju_access as access
 
 PROVIDERS = {
     "workbuddy": {"name": "WorkBuddy", "summary": "把工作台的报表、台账和知识库交给 WorkBuddy 调用", "path": "/workbuddy",
@@ -34,19 +35,6 @@ FIELDS = {
         ("lemoncloud_app_secret", "开放平台 App Secret", True, "由柠檬云开放平台分配"),
     ],
 }
-PAGES = [
-    ("operations", "运营项目", "/operations", ("运营项目", "智慧校园", "重点任务", "产品库", "任务反馈")),
-    ("expenses", "报销归集", "/expenses", ("报销", "费用审批")),
-    ("flows", "流水核对", "/flows", ("流水", "对账", "银行")),
-    ("reports", "报表中心", "/reports", ("报表", "周报", "月报")),
-    ("contracts", "合同台账", "/contracts", ("合同", "台账")),
-    ("board", "经营看板", "/board", ("看板", "经营", "晨报")),
-    ("hr", "人事中心", "/hr", ("人事", "考勤", "招聘")),
-    ("kb", "知识库", "/kb", ("知识库", "制度", "乐享")),
-    ("projects", "项目流程", "/projects", ("项目", "进度", "里程碑")),
-    ("finance_data", "财务数据", "/finance-data", ("财务", "科目", "凭证", "账套")),
-    ("service", "客服工单", "/service", ("客服", "工单", "客户反馈")),
-]
 SECRET_PATTERN = re.compile(
     r"jcmcp_[\w-]+|sk-[\w-]{12,}|(?:secret|token|密钥|令牌|api[_ -]?key)\s*[:=：]\s*\S+|[A-Za-z0-9_+/=-]{28,}", re.I)
 
@@ -54,8 +42,11 @@ SECRET_PATTERN = re.compile(
 def catalog(db, p: Principal) -> dict:
     tools = db.scalars(select(McpTool)).all()
     from app.api.mcp_config import _can_call
+    from app.services.xiaoju_business_catalog import available
     connectors = []
     for key, info in PROVIDERS.items():
+        if key == "workbuddy" and not p.has_menu("mcp"):
+            continue
         fields = []
         for name, label, secret, hint in FIELDS.get(key, []):
             value = getattr(settings, name)
@@ -75,6 +66,7 @@ def catalog(db, p: Principal) -> dict:
                            "fields": fields if p.is_admin else [], "missing": missing if p.is_admin else [],
                            "has_token": bool(p.user.access_token) if key == "workbuddy" else False})
     return {"connectors": connectors, "is_admin": p.is_admin,
+            "business_operations": sorted(available(p, db)), "access": access.summary(db, p),
             "engine": "model" if _llm_enabled() else "builtin",
             "callback_url": settings.public_base_url.rstrip("/") + "/api/v1/wecom/callback",
             "public_base_url": settings.public_base_url, "server_name": settings.mcp_server_name,
@@ -90,6 +82,13 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
     # 不向模型转发疑似凭证，也不将聊天原文写入任何持久化记录。
     if SECRET_PATTERN.search(message):
         return {"message": "这条内容可能包含密钥。请使用接入卡片中的凭证输入框，聊天区不接收凭证。", "providers": [], "links": []}
+    if db is not None and access.account_question(message):
+        return {"message": access.account_answer(access.summary(db, p)), "providers": [], "links": []}
+    if db is not None and access.monthly_question(message):
+        from app.services.xiaoju_business import BusinessExecutor
+        reply = access.monthly_answer(p, BusinessExecutor(p.id, read_only=True))
+        links = [{"label": "查看回款情况", "path": "/collections"}] if p.has_menu("collections") else []
+        return {"message": reply, "providers": [], "links": links}
     report = re.fullmatch(r"(?:请|帮我)?(?:逐笔回款汇报|汇总每条回款进展|汇报「(.{1,500})」的回款进展)(?:\s*第([1-9]\d{0,5})页)?[。！]?", message)
     if report and db is not None:
         from app.services.workbook_query_report import collection_progress_brief
@@ -110,11 +109,10 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
         providers = list(PROVIDERS)
     if not providers and context and any(x in text for x in ("下一步", "继续", "怎么弄", "检测", "测试", "连接失败", "接入", "配置", "授权")):
         providers = [x for x in context if x in PROVIDERS]
-    links = [{"label": title, "path": path} for menu, title, path, aliases in PAGES
-             if p.has_menu(menu) and any(alias in text for alias in aliases)] if not providers else []
+    available_pages = access.pages(db, p) if not providers else []
+    links = access.match_pages(available_pages, message)
     if not providers and not links and _llm_enabled():
         from app.integration.llm import complete
-        available_pages = [{"title": title, "path": path} for menu, title, path, _ in PAGES if p.has_menu(menu)]
         result = complete(
             "你是工作台接入意图分类器，只返回 JSON：{\"providers\":[],\"paths\":[]}。"
             "providers 仅允许 workbuddy、wecom、lemoncloud；paths 只能选可访问页面。"
@@ -132,6 +130,10 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
                     links = [{"label": v["title"], "path": v["path"]} for v in available_pages if v["path"] in paths]
         except (ValueError, TypeError):
             pass
+    if "workbuddy" in providers and not p.has_menu("mcp"):
+        providers.remove("workbuddy")
+        if not providers:
+            return {"message": "当前账号没有开通 WorkBuddy 接入。", "providers": [], "links": []}
     if providers:
         parts = []
         for key in providers:

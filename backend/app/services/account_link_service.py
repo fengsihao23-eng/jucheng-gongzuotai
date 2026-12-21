@@ -147,7 +147,8 @@ def _scope(db, target):
     p = build_principal(target)
     actor = xiaoju_business.principal_signature(db, p)
     binding = cli.binding(target.id)
-    return {"actor": actor, "password": password_version(target.password_hash),
+    from app.services.permission_revision import grant_revision
+    return {"actor": actor, "grants": grant_revision(db, p), "password": password_version(target.password_hash),
             "source": xiaoju_business.source_signature(), "connection": binding.get("binding_id") if binding else None,
             "cli": bool(binding and cli.launcher().is_file())}
 

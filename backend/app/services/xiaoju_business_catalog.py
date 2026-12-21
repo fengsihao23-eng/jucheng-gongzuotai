@@ -3,8 +3,8 @@ import ast
 import hashlib
 import inspect
 import textwrap
-from dataclasses import dataclass, field
-from functools import lru_cache
+from dataclasses import dataclass, field, replace
+from functools import cached_property, lru_cache
 from typing import Any
 
 from fastapi.openapi.utils import get_openapi
@@ -66,7 +66,7 @@ ROUTE_EXCLUSIONS = {
     "admin.deletion_password", "admin.save_deletion_password",
     "admin.delete_user", "admin.delete_dict", "record_deletions.remove_record",
     "contracts.delete_sync_source", "finance_data.cost_delete", "imports.withdraw", "journal.delete",
-    "kb.delete_category", "kb.delete_doc", "market.delete_intel", "market.delete_key_project",
+    "kb.delete_category", "kb.delete_doc", "market.delete_intel", "market.delete_key_project", "market.remove_key_project_member",
     "operations.delete_operation", "operations.remove_operation_member", "operations.delete_school",
     "projects.del_ms", "receivables.void", "tender.delete_doc",
     "operations.delete_task", "operations.archive_operation_task", "operations.restore_operation_task",
@@ -214,6 +214,39 @@ LABELS = {
 }
 
 ROUTE_LABELS = {
+    "wecom_sync.modules": "查询已授权的企微同步模块",
+    "wecom_sync.records": "查询企微已同步记录", "wecom_sync.related": "查询企微同步记录的关联数据",
+    "wecom_approval.records": "查询审批台账", "wecom_approval.record_detail": "查看审批单详情",
+    "contracts.sync_sources": "查询本人合同同步来源", "contracts.save_sync_source": "保存本人合同同步设置",
+    "contracts.sync_preview": "核对合同来源差异", "contracts.sync_apply": "按核对结果更新合同台账",
+    "contracts.workbooks": "查询可见的合同工作簿", "contracts.configure_workbook": "配置合同工作簿来源",
+    "contracts.workbook_detail": "查看工作簿与工作表清单", "contracts.workbook_rows": "查询工作簿原始记录",
+    "contracts.workbook_export": "导出工作簿快照", "contracts.sync_workbook": "检查合同工作簿更新",
+    "contracts.link_workbook_row": "核对工作簿记录与业务台账的对应关系",
+    "submissions.sync_state": "查看汇报同步状态和最近提交时间",
+    "business_workbook.operations_performance_view": "查询运营项目月度业绩",
+    "business_workbook.sync_operations_performance": "检查运营项目业绩更新",
+    "business_workbook.project_archives": "查询商机、招标与在建项目归档",
+    "business_workbook.synchronize": "检查经营表格更新", "business_workbook.sporadic_receipts": "查询零星回款明细",
+    "business_workbook.collection_followup_history": "查看合同的回款跟进历史",
+    "business_workbook.collection_followup": "查看回款跟进要求与进展",
+    "collections.monthly_receipts": "查询本月实际回款", "collections.sporadic_projects": "查询零星回款项目",
+    "collections.collection_summary": "汇总回款情况", "collections.sporadic_options": "查询零星回款项目负责人选项",
+    "collections.create_sporadic_project": "登记零星回款项目", "collections.edit_sporadic_project": "修改零星回款项目",
+    "collections.item": "查看合同回款计划明细",
+    "projects.project_tasks": "查询项目任务与进展", "projects.project_task_options": "查询项目任务的可选负责人",
+    "projects.project_task_detail": "查看项目任务详情与历史记录", "projects.create_project_task": "新建项目任务",
+    "projects.update_project_task": "修改项目任务", "projects.project_task_feedback": "提交项目任务反馈",
+    "market.add_key_project_team": "添加项目团队成员",
+    "operations.operations_performance_income": "查看项目月度实际收入", "operations.daily_receipts": "查询项目每日收款明细",
+    "operations.warehouse_wecom_report": "查看仓库企微报表", "operations.product_choices": "查询本次采购或仓库操作可用的产品",
+    "operations.list_competitors": "查看运营项目对手信息", "operations.add_competitor": "登记运营项目对手信息",
+    "operations.edit_competitor": "更新运营项目对手信息", "operations.list_project_users": "查看项目用户清单",
+    "operations.add_project_user": "登记项目用户", "operations.edit_project_user": "更新项目用户资料",
+    "operations.draft_school_visit": "整理学校跟进草稿",
+    "technical_orders.engineer_monthly_orders": "查询工程师月度工单统计",
+    "technical_orders.engineer_monthly_tasks": "查看工程师月度任务明细",
+    "technical_orders.engineer_candidates": "查询可纳入统计的工程师", "technical_orders.add_engineer": "添加工程师到统计名单",
     "cs_workbench.consult_summary": "日常咨询汇总与分类统计",
     "cs_workbench.consult_records": "日常咨询记录明细",
     "cs_workbench.consult_pending": "待处理的日常咨询",
@@ -370,9 +403,8 @@ class Operation:
         if self.route and not _source_allowed(self.route.endpoint, p): return False
         if self.mcp_code:
             row = mcp_rows.get(self.mcp_code)
-            if not row or not row.enabled: return False
-            roles = set(row.allowed_roles or [])
-            return "*" in roles or p.is_admin or bool(roles & set(p.role_codes)) or p.dept_code in roles
+            from app.api.mcp_config import _can_call
+            return row is not None and _can_call(p, row)
         return True
 
     def brief(self):
@@ -463,17 +495,393 @@ def operations():
     return result
 
 
+@dataclass(frozen=True)
+class OperationScope:
+    project_count: int
+    sections: frozenset[str]
+    managed_sections: frozenset[str]
+    execution_sections: frozenset[str]
+    feedback_denial: str
+    can_review: bool = False
+    can_configure: bool = False
+    can_propose: bool = False
+    can_edit_competitors: bool = False
+
+
+def operation_scope(db, p: Principal) -> OperationScope:
+    """合并本人可见项目。先在同一项目内判断角色与分区，再合并可用操作。"""
+    from app.core.permissions import OPERATIONS_FEEDBACK
+    from app.services import operations_plans as plans, operations_scope as scope, operations_service as ops
+
+    empty = frozenset()
+    if not p.has_menu("operations"):
+        return OperationScope(0, empty, empty, empty, "当前账号未开通运营项目")
+    # 额外区分本项目的观察成员与跨项目只读人员，二者在 ops.role 中都是 viewer。
+    sections, managed, execution = set(), set(), set()
+    feedback = review = configure = propose = competitors = False
+    projects = scope.visible_views(db, p)
+    for _, access, membership in projects:
+        keys = set(access["sections"])
+        sections.update(keys)
+        if access["managed"]:
+            managed.update(keys)
+            configure |= ops.can_manage_all(p) or p.has_section("operations", "settings")
+        if access["managed"] or membership in ops.EXECUTION_ROLES:
+            execution.update(keys)
+        if "tasks" in keys:
+            feedback |= access["managed"] or membership is not None
+            review |= plans.company_reviewer(p) or membership in {"manager", "co_owner", "reviewer"}
+        propose |= {"products", "outreach"} <= keys
+        competitors |= "competitors" in keys and (
+            ops.can_manage_all(p) or membership in ops.EXECUTION_ROLES)
+    denial = ""
+    if not p.can(OPERATIONS_FEEDBACK):
+        denial = "当前账号未获「反馈运营任务」操作权限"
+    elif not ops.can_manage_all(p) and not p.has_section("operations", "tasks"):
+        denial = "当前账号未开通运营项目的「任务情况」分区"
+    elif not projects:
+        denial = "当前没有可见的运营项目，请联系项目负责人核对团队成员"
+    elif "tasks" not in sections:
+        denial = "可见项目未开通任务或未向你开放「任务情况」分区"
+    elif not feedback:
+        denial = "仅有跨项目查看权限，反馈需加入该项目团队"
+    return OperationScope(len(projects), frozenset(sections), frozenset(managed), frozenset(execution), denial,
+                          review, configure, propose, competitors)
+
+
+# 原接口在服务层按项目和分区校验，不能仅靠路由 Depends 或角色名称推断。
+_VIEW_SECTIONS = {
+    "tasks": ("monthly_plan", "operation_tasks", "operation_task"),
+    "income": ("operations_performance_income", "daily_receipts", "income_board"),
+    "outreach": ("school_history", "visits", "outreach_goals"),
+    "reports": ("operation_digest", "saved_digests", "generate_digest", "saved_digest", "digest_settings"),
+    "user_list": ("list_project_users",), "products": ("product_library",), "warehouse": ("warehouse_wecom_report",),
+    "competitors": ("list_competitors",), "progress": ("project_progress_history",), "funds": ("project_funds",),
+}
+_MANAGE_SECTIONS = {
+    "team": ("save_operation_member", "add_project_members", "member_visibility", "save_member_visibility"),
+    "settings": ("project_controls", "save_project_controls"),
+    "progress": ("record_project_progress", "record_project_progress_entries"),
+    "user_list": ("add_project_user", "edit_project_user"),
+    "products": ("create_product", "edit_product"), "reports": ("save_digest_settings",),
+    "income": ("preview_income_feed", "add_school_income", "edit_school_income"),
+    "procurement": ("add_school_equipment", "edit_school_equipment"),
+    "outreach": ("save_outreach_goal", "transition_school"),
+}
+_EXECUTE_SECTIONS = {
+    "tasks": ("edit_operation_task", "discuss_task", "submit_operation_delay_reason"),
+    "outreach": ("add_visit", "draft_school_visit"),
+}
+
+
+def _choices(op, part, field_name, options, *, page=None):
+    """只收窄当前请求的参数，不修改进程共享的 OpenAPI 模板。"""
+    props = op.schema[part]["properties"]
+    original = props[field_name]
+    choices = [key for key in options if "enum" not in original or key in original["enum"]]
+    if not choices:
+        return None
+    field_schema = {**original, "enum": choices}
+    schema = {**op.schema[part], "properties": {**props, field_name: field_schema}}
+    if "default" in original and original["default"] not in choices:
+        if op.method == "GET" and len(choices) == 1:
+            field_schema["default"] = choices[0]
+        else:
+            # 不为写操作或多选范围默默改变默认目标。
+            field_schema.pop("default")
+            schema["required"] = sorted({*schema.get("required", []), field_name})
+    return replace(op, page=page or op.page, schema={**op.schema, part: schema})
+
+
+def _operation_entry(op, p, scope):
+    from app.services import operations_plans as plans, operations_scope, operations_service as ops
+    from app.schemas.operations_assets import MaintenanceKind
+    from typing import get_args
+
+    name = op.route.name
+    if name == "create_operation":
+        return op if ops.can_create(p) else None
+    if name in {"options", "list_operations"}:
+        return op
+    if not scope.project_count:
+        return None
+    for rules, sections in ((_VIEW_SECTIONS, scope.sections), (_MANAGE_SECTIONS, scope.managed_sections),
+                            (_EXECUTE_SECTIONS, scope.execution_sections)):
+        for section, actions in rules.items():
+            if name in actions:
+                return op if section in sections else None
+    if name in {"draft_feedback", "operation_feedback"}:
+        return None if scope.feedback_denial else op
+    if name == "create_operation_task":
+        if "tasks" not in scope.execution_sections:
+            return None
+        return op if "tasks" in scope.managed_sections else _choices(op, "body", "source", ["self"])
+    if name == "review_operation_task":
+        return op if scope.can_review else None
+    if name == "review_operation_delay":
+        return op if "tasks" in scope.sections and plans.company_reviewer(p) else None
+    if name == "edit_operation":
+        return op if scope.can_configure else None
+    if name in {"create_school", "edit_school", "save_school_region"}:
+        return op if scope.managed_sections & operations_scope.SCHOOL_FEATURES else None
+    if name == "draft_proposal":
+        return op if scope.can_propose else None
+    if name in {"add_competitor", "edit_competitor"}:
+        return op if scope.can_edit_competitors else None
+    if name == "product_choices":
+        return _choices(op, "query", "section", sorted(scope.managed_sections))
+    if name == "warehouse":
+        return _choices(op, "query", "scrap", [key == "scrap" for key in ("warehouse", "scrap") if key in scope.sections])
+    if name == "stock_movement":
+        actions = op.schema["body"]["properties"]["action"]["enum"]
+        return _choices(op, "body", "action", [k for k in actions if (
+            "scrap" if k.startswith("scrap_") else "warehouse") in scope.managed_sections])
+    if name in {"maintenance_records", "maintenance_history", "create_maintenance", "update_maintenance"}:
+        allowed = {"create_maintenance": scope.managed_sections,
+                   "update_maintenance": scope.execution_sections}.get(name, scope.sections)
+        kinds = [k for k in get_args(MaintenanceKind) if k in allowed]
+        if name == "maintenance_history":
+            return op if kinds else None
+        return _choices(op, "query" if name == "maintenance_records" else "body", "kind", kinds)
+    return op
+
+
+# 小聚同时校验 MCP 注册授权与原业务权限。个人审批始终只查本人。
+_MCP_ENDPOINTS = {
+    "fin.daily_expense_report": "reports.generate", "fin.project_profit": "reports.generate",
+    "fin.bank_flow_sync": "flows.import_flow", "crm.contract_register": "contracts.create",
+    "board.executive_daily": "board.morning", "board.compare": "board.compare",
+    "kb.search": "kb.search", "kb.bid_check": "tender.bid_check", "hr.attendance_summary": "hr.summary",
+    "proj.milestone_update": "projects.milestone_action", "cs.ticket_register": "service.register",
+    "market.weekly_report": "market.generate_report", "ops.project_status": "operations.list_operations",
+    "ops.task_create": "operations.create_operation_task", "ops.task_feedback": "operations.operation_feedback",
+    "ops.task_review": "operations.review_operation_task",
+}
+
+
+class _AccountCatalog:
+    """一次请求内复用授权查询。原业务路由仍逐次校验目标记录与操作权限。"""
+
+    def __init__(self, p, db):
+        self.p, self.db = p, db
+
+    @cached_property
+    def pages(self):
+        from app.services.xiaoju_access import pages
+        return {item["key"]: item["path"] for item in pages(self.db, self.p)}
+
+    @cached_property
+    def operations_access(self):
+        return operation_scope(self.db, self.p)
+
+    @cached_property
+    def mcp_rows(self):
+        return {row.tool_code: row for row in self.db.scalars(select(McpTool))}
+
+    @cached_property
+    def source(self):
+        # 只加载授权与来源配置，不反序列化整本工作簿。
+        from app.services.operations_performance import _fixed_source
+        return _fixed_source(self.db)
+
+    @cached_property
+    def contract_sources(self):
+        from app.models import ContractWorkbook
+        from app.services import contract_workbook_sync as sync
+        fixed = sync._restricted_business_source(self.db, self.p)
+        rows = select(ContractWorkbook.source_key, ContractWorkbook.config).where(sync.contract_sources())
+        return {key: self.p.id == config.get("reader_id") and self.p.can("contracts:write")
+                for key, config in self.db.execute(rows) if key != fixed and sync.can_view(self.p, config)}
+
+    @cached_property
+    def workbook_views(self):
+        from app.services import business_workbook as wb
+        return {view: self.pages[menus[0]] for view, menus in wb.MENUS.items()
+                if menus[0] in self.pages and (self.source is None or wb.can_access_view(self.p, self.source.config, view))}
+
+    def _workbook(self, op):
+        from app.services import collection_service, collection_receipt_review, operations_performance
+        from app.services.business_record_access import unrestricted
+
+        p, views = self.p, self.workbook_views
+        if op.id == "business_workbook.operations_performance_view":
+            return op
+        if op.id == "business_workbook.sync_operations_performance":
+            return op if operations_performance._can_sync(self.source, p) else None
+        if op.id == "business_workbook.synchronize":
+            if not (self.source and unrestricted(p) and p.id == self.source.config.get("reader_id") and p.can("contracts:write")):
+                return None
+        if op.id == "business_workbook.save_collection_reminder" and not collection_service.can_request(p):
+            return None
+        if op.id == "business_workbook.save_collection_receipt_review" and not collection_receipt_review.can_manage(p):
+            return None
+        if op.id == "business_workbook.record_project_feedback":
+            views = {k: v for k, v in views.items() if (k == "opportunities" and p.can("opp:write")) or
+                     (k == "tender" and (p.can("feedback:write") or p.can("milestone:write")))}
+        for part in ("path", "query"):
+            view = op.schema[part]["properties"].get("view")
+            if view:
+                permitted = [key for key in view["enum"] if key in views]
+                return _choices(op, part, "view", permitted, page=views[permitted[0]]) if permitted else None
+        key = "collections" if op.id == "business_workbook.collection_followup" else op.path.removeprefix(
+            "/api/v1/business-workbook/").split("/", 1)[0]
+        return replace(op, page=views[key]) if key in views else None
+
+    @cached_property
+    def non_key_team(self):
+        # 历史项目不在当前项目列表，仍需保留本人参与任务的直达权限。
+        from app.models import BizProject
+        from app.services.key_projects import membership_scope
+        return self.db.scalar(select(BizProject.id).where(BizProject.is_deleted.is_(False),
+            membership_scope(self.p, is_key=False)).limit(1)) is not None
+
+    def _project(self, op):
+        from app.api.projects import LIST_MENUS
+        from app.services import key_projects as keys
+
+        p, pages = self.p, self.pages
+        if op.id in {"projects.list_projects", "projects.detail"}:
+            scopes = op.schema["query"]["properties"]["scope"]["enum"]
+            choices = {s: pages[k] for s, k in LIST_MENUS.items() if s in scopes and k in pages
+                       and (p.has_menu(k) or s == "all" and op.id == "projects.list_projects")}
+            return _choices(op, "query", "scope", choices, page=next(iter(choices.values()), None))
+        if op.id in {"projects.project_tasks", "projects.project_task_detail", "projects.project_task_feedback",
+                     "projects.project_task_options", "projects.create_project_task", "projects.update_project_task"}:
+            page = pages.get("projects") or pages.get("general_projects")
+            if not (page or self.non_key_team):
+                return None
+            return replace(op, page=page or pages.get("history_projects", "/"))
+        if op.id in {"market.key_task_detail", "market.key_task_feedback", "market.create_key_task", "market.edit_key_task"}:
+            page = pages.get("market") or (pages.get("projects") if p.has_menu("projects") else None)
+            return replace(op, page=page) if page else None
+        if "scope" not in op.schema["query"]["properties"] or op.module != "market":
+            return op
+        if op.id == "market.pause_follow" and not keys.can_pause(p):
+            return None
+        choices = {}
+        for s, key in (("key", "market"), ("general", "general_projects")):
+            if op.id == "market.create_key_project" and not keys.can_create(p, is_key=s == "key"):
+                continue
+            if p.has_menu(key) or (op.id in {"market.board", "market.key_project_detail"} and key in pages):
+                choices[s] = pages[key]
+            elif op.id in {"market.key_project_detail", "market.edit_key_project", "market.key_project_options",
+                           "market.add_key_project_team", "market.pause_follow"} and p.has_menu("projects"):
+                choices[s] = pages["projects"]
+            elif op.id == "market.key_project_detail" and s == "general" and self.non_key_team:
+                choices[s] = pages.get("projects", "/")
+        return _choices(op, "query", "scope", choices, page=next(iter(choices.values()), None))
+
+    def _mcp(self, op):
+        if op.mcp_code == "oa.pending_approvals":
+            return op
+        endpoint = _MCP_ENDPOINTS.get(op.mcp_code)
+        direct = self.entry(operations()[endpoint]) if endpoint else None
+        if not direct:
+            return None
+        if op.mcp_code == "market.weekly_report" and not self.p.has_menu("market"):
+            return None
+        if op.mcp_code in {"fin.daily_expense_report", "fin.project_profit"}:
+            kind = "daily_expense" if op.mcp_code == "fin.daily_expense_report" else "weekly_profit"
+            if kind not in direct.schema["body"]["properties"]["report_type"].get("enum", ()):
+                return None
+        if op.mcp_code == "ops.task_create":
+            return _choices(op, "body", "source", direct.schema["body"]["properties"]["source"].get("enum", ()),
+                            page=direct.page)
+        return replace(op, page=direct.page)
+
+    def entry(self, op):
+        from app.services import collection_service, import_service, kb_service, report_service
+        p = self.p
+        if not op.allowed(p, self.mcp_rows if op.mcp_code else {}):
+            return None
+        if op.mcp_code:
+            return self._mcp(op)
+        if op.module == "operations":
+            if not self.operations_access.project_count and "operations" not in self.pages:
+                return None
+            return _operation_entry(op, p, self.operations_access)
+        if op.module == "business_workbook":
+            return self._workbook(op)
+        if op.module in {"market", "projects"}:
+            return self._project(op)
+        if op.module in {"board", "performance"} and op.module not in self.workbook_views:
+            return None
+        if op.id in {"contracts.workbook_detail", "contracts.workbook_rows", "contracts.workbook_export",
+                     "contracts.sync_workbook", "contracts.link_workbook_row"}:
+            write = op.id in {"contracts.sync_workbook", "contracts.link_workbook_row"}
+            return _choices(op, "path", "key", [key for key, can_run in self.contract_sources.items() if not write or can_run])
+        if op.id == "contracts.signing" and "contracts" not in self.workbook_views:
+            return None
+        if op.id in {"collections.sporadic_options", "collections.create_sporadic_project", "collections.edit_sporadic_project"}:
+            return op if collection_service.can_request(p) else None
+        if op.id == "reports.generate":
+            return _choices(op, "body", "report_type", [k for k in report_service.REPORT_TYPES if report_service.allowed(p, k)])
+        if op.module == "technical_orders" and op.id != "technical_orders.monthly_orders":
+            from app.services import technical_engineer_orders as engineers
+            if not (engineers.can_view_team(p) or p.can("technical_orders:department")):
+                return None
+            if op.id in {"technical_orders.engineer_candidates", "technical_orders.add_engineer"}:
+                return op if engineers._can_manage_roster(self.db, p) else None
+        if op.module == "wecom_approval":
+            from app.api.wecom_approval import MENU_OF
+            if op.id in {"wecom_approval.submit", "wecom_approval.template"}:
+                kinds = {k: self.pages[menu] for k, menu in MENU_OF.items() if p.has_menu(menu)}
+                return _choices(op, "body" if op.method == "POST" else "path", "kind", kinds, page=next(iter(kinds.values()), None))
+            if op.id in {"wecom_approval.records", "wecom_approval.record_detail"}:
+                return replace(op, page="/approvals")
+            if op.id == "wecom_approval.put_config":
+                return replace(op, page="/admin")
+        if op.id in {"wecom_sync.records", "wecom_sync.related"}:
+            from app.services import wecom_sync_catalog as sync
+            return _choices(op, "path", "module", [k for k, spec in sync.MODULES.items() if any(p.has_menu(m) for m in spec.menus)])
+        if op.module in {"kb", "imports", "mcp_config"} and not p.has_menu("mcp" if op.module == "mcp_config" else op.module):
+            return None
+        if op.id in {"kb.create_category", "kb.update_category"}:
+            return op if kb_service._is_manager(p) else None
+        if op.id == "kb.review" and not kb_service._is_manager(p):
+            from app.models import KbCategory
+            roles = {name: codes for name, _, codes, _ in kb_service.DEFAULT_TREE}
+            roles.update(self.db.execute(select(KbCategory.name, KbCategory.reviewer_roles).where(KbCategory.parent_id.is_(None))).all())
+            return op if any(set(p.role_codes).intersection(codes or []) for codes in roles.values()) else None
+        if op.id == "imports.batches" and not import_service.is_handler(p):
+            return _choices(op, "query", "scope", ["mine"])
+        if op.id == "imports.dismiss":
+            return op if import_service.is_handler(p) else None
+        if op.id == "imports.to_clean":
+            return op if import_service.can_clean(p) else None
+        return op
+
+
 def available(p, db):
-    rows = {row.tool_code: row for row in db.scalars(select(McpTool))}
-    result = {key: op for key, op in operations().items() if op.allowed(p, rows)}
+    from app.services.xiaoju_access import can_access
+    if not can_access(p):
+        return {}
+    access = _AccountCatalog(p, db)
+    result = {key: item for key, op in operations().items() if (item := access.entry(op))}
     from app.services import wecom_cli_service
     result.update(wecom_cli_service.operations(p.id))
     return result
 
 
 def get(operation_id, p, db):
-    permitted = available(p, db)
-    op = permitted.get(operation_id) or operations().get(operation_id)
-    if not op: raise not_found("业务功能")
-    if operation_id not in permitted: raise forbidden("当前账号无权执行该业务功能")
-    return op
+    from app.services.xiaoju_access import require_access
+    require_access(p)
+    op = operations().get(operation_id)
+    if op is None:
+        from app.services import wecom_cli_service
+        op = wecom_cli_service.operations(p.id).get(operation_id)
+        if not op:
+            raise not_found("业务功能")
+        return op
+    access = _AccountCatalog(p, db)
+    item = access.entry(op)
+    if not item:
+        if operation_id in {"operations.operation_feedback", "operations.draft_feedback", "mcp.ops.task_feedback"}:
+            if access.operations_access.feedback_denial:
+                raise forbidden(access.operations_access.feedback_denial)
+        if operation_id in {"operations.record_project_progress", "operations.record_project_progress_entries"}:
+            raise forbidden("只有具备项目进度权限的项目负责人或项目管理员可登记进度")
+        if operation_id in {"operations.review_operation_task", "mcp.ops.task_review", "operations.review_operation_delay"}:
+            raise forbidden("当前账号不能执行此审核，请核对项目组与审核权限")
+        raise forbidden("当前账号无权执行该业务功能")
+    return item

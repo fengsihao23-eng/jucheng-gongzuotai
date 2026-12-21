@@ -28,11 +28,16 @@ def folder(user_id, session_id):
 
 
 def scope(user_id):
-    from app.services.xiaoju_business import principal, actor_signature, source_signature
+    from app.core.db import SessionLocal
+    from app.services.permission_revision import grant_revision
+    from app.services.xiaoju_business import principal, principal_signature, source_signature
     from app.services.wecom_cli_service import status, binding
     p = principal(user_id)
     cli = status(user_id)
-    return {"actor": actor_signature(user_id), "password": password_version(p.user.password_hash),
+    with SessionLocal() as db:
+        actor = principal_signature(db, p)
+        grants = grant_revision(db, p)
+    return {"actor": actor, "grants": grants, "password": password_version(p.user.password_hash),
             "source": source_signature(), "connection": (binding(user_id) or {}).get("binding_id"), "cli": cli.get("available", False)}
 
 
@@ -58,30 +63,47 @@ def _read(user_id, session_id, *, include_archived=False):
     return value
 
 
+def _same_scope(value, current):
+    # 老版本没有单独保存角色、工具授权摘要。仍验证原来的全部字段，下次保存时补齐。
+    stored = value["scope"]
+    if "grants" not in stored:
+        stored = {**stored, "grants": current["grants"]}
+    return stored == current
+
+
+def _visible_tasks(user_id, ids):
+    if not ids:
+        return set()
+    from sqlalchemy import select
+    from app.core.db import SessionLocal
+    from app.models import OpsTask
+    from app.services.operations_policy import task_access
+    from app.services.xiaoju_business import principal
+    p = principal(user_id)
+    with SessionLocal() as db:
+        return set(db.scalars(select(OpsTask.id).where(OpsTask.id.in_(ids), task_access(p))))
+
+
 def load(user_id, session_id, check=True):
     value = _read(user_id, session_id)
-    if check and value["scope"] != scope(user_id):
-        raise forbidden("账号权限或连接已变化，请新建对话；旧对话内容不会继续传给模型")
-    if check and value.get("feedback_task_ids"):
-        # 项目的成员名单不变时，单条任务也可能被改为指定可见。
-        from app.core.db import SessionLocal
-        from app.models import OpsTask
-        from app.services.operations_policy import task_access
-        from app.services.xiaoju_business import principal
-        from sqlalchemy import select
-        p = principal(user_id)
-        ids = set(value["feedback_task_ids"])
-        with SessionLocal() as db:
-            allowed = db.scalars(select(OpsTask.id).where(OpsTask.id.in_(ids), task_access(p)))
-            if ids != set(allowed):
-                raise forbidden("任务可见范围已变化，请新建对话")
+    if check:
+        current = scope(user_id)
+        if not _same_scope(value, current):
+            raise forbidden("账号权限或连接已变化，请新建对话。旧对话内容不会继续传给模型")
+        value["scope"] = current
     if value.get("active_task_id"):
         from app.services.xiaoju_service import _load, task_root, TERMINAL
         try:
-            if _load(task_root(), value["active_task_id"])["state"] in TERMINAL:
+            task = _load(task_root(), value["active_task_id"])
+            if task["state"] in TERMINAL:
+                index_status(value, task)
                 value["active_task_id"] = None
         except BizError:
             value["active_task_id"] = None
+    if check:
+        ids = set(value.get("feedback_task_ids", []))
+        if value.get("unverified_receipt") or ids != _visible_tasks(user_id, ids):
+            raise forbidden("任务可见范围已变化，请新建对话")
     # 管理员换过可用模型后，旧对话里存的模型名可能已停用：静默改成当前默认，避免整段对话不可用。
     if value.get("model") not in models():
         value["model"] = settings.llm_model or models()[0]
@@ -120,7 +142,7 @@ def refresh_connection_scope(user_id, session_id):
     with locked(user_id, session_id):
         value = load(user_id, session_id, check=False)
         current = scope(user_id)
-        if any(value["scope"][key] != current[key] for key in ("actor", "password")):
+        if any(value["scope"].get(key, current[key]) != current[key] for key in ("actor", "password", "grants")):
             raise forbidden("账号权限已变化，请新建对话")
         value["scope"] = current
         save(value)
@@ -243,16 +265,18 @@ def view(value, full=False):
     return result
 
 
-def list_for_user(user_id):
+def list_for_user(user_id, active=None):
     path = root() / str(user_id)
     if not path.exists():
+        if active:
+            raise not_found("对话")
         return []
     current = scope(user_id)
     values = []
     for target in path.glob("*/meta.json"):
         try:
             value = json.loads(target.read_text())
-            if value["scope"] == current and not value.get("archived"):
+            if value["user_id"] == user_id and _same_scope(value, current) and not value.get("archived"):
                 if value.get("active_task_id"):
                     from app.services.xiaoju_service import _load, task_root, TERMINAL
                     try:
@@ -262,10 +286,16 @@ def list_for_user(user_id):
                             value["active_task_id"] = None
                     except BizError:
                         value["active_task_id"] = None
-                values.append(view(value))
+                if not value.get("unverified_receipt"):
+                    values.append((view(value), set(value.get("feedback_task_ids", []))))
         except (OSError, ValueError, KeyError):
             continue
-    return [s for i, s in enumerate(sorted(values, key=lambda s: s["updated_at"], reverse=True))
+    # 先批量核对会话指向的任务，再返回标题、待确认计数或任务编号。
+    visible = _visible_tasks(user_id, {ident for _, ids in values for ident in ids})
+    allowed = [row for row, ids in values if ids <= visible]
+    if active and all(row["id"] != active for row in allowed):
+        raise forbidden("当前对话已不可用，请新建对话")
+    return [s for i, s in enumerate(sorted(allowed, key=lambda s: s["updated_at"], reverse=True))
             if i < 100 or s.get("active_task_id") or s.get("pending")]
 
 
@@ -307,8 +337,27 @@ def index_status(value, task):
     pending.pop(task_id, None)
     actions = [a for a in task.get("business_actions", []) if a.get("task_id") == task_id]
     guarded = set(value.get("feedback_task_ids", []))
+    from app.services import xiaoju_business_state as state, xiaoju_drafts as drafts
+    for receipt in task.get("business_results", []):
+        if not (receipt.get("operation_id") or "").startswith(("operations.", "mcp.ops.")):
+            continue
+        data = receipt.get("data")
+        if receipt.get("data_truncated") and receipt.get("result_id"):
+            # 回执卡只返回前几行，权限需要覆盖实际读取到的全部任务。
+            try:
+                data = state.read("results", receipt["result_id"], value["user_id"])["data"]
+            except BizError:
+                # 缺失回执时无法验证完整范围。保留记录供核对，不能继续使用该上下文。
+                value["unverified_receipt"] = True
+                continue
+        if receipt["operation_id"].startswith("mcp.") and isinstance(data, dict):
+            data = data.get("data")
+        guarded.update(row["id"] for row in drafts.receipt_tasks(data) if not row.get("archived_at"))
+    for option in (task.get("selection") or {}).get("matches", []):
+        if option.get("id"):
+            guarded.add(option["id"])
     for action in actions:
-        if action.get("operation_id") in {"operations.operation_feedback", "mcp.ops.task_feedback"}:
+        if (action.get("operation_id") or "").startswith(("operations.", "mcp.ops.")):
             request = action.get("request") or {}
             ident = (request.get("path") or {}).get("task_id") or (request.get("body") or {}).get("task_id")
             if ident:

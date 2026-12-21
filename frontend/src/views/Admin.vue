@@ -57,6 +57,9 @@
               <el-table-column label="状态" width="85">
                 <template #default="{ row }"><StatusPill :text="row.status === 1 ? '在职' : '停用'" :tone="row.status === 1 ? 'up' : 'down'" dot /></template>
               </el-table-column>
+              <el-table-column label="工作台" width="95">
+                <template #default="{ row }">{{ row.status !== 1 ? '已停用' : row.workbench_enabled ? '已开通' : '未授权' }}</template>
+              </el-table-column>
               <el-table-column label="MCP 令牌" width="90" align="center"><template #default="{ row }">{{ row.has_mcp_token ? '已生成' : '—' }}</template></el-table-column>
               <el-table-column label="最近登录" width="150"><template #default="{ row }">{{ datetime(row.last_login_at) }}</template></el-table-column>
               <el-table-column v-if="canManage" width="72" align="center">
@@ -240,12 +243,15 @@
     </el-dialog>
 
     <DepartmentPermissions ref="peopleCard" :roles="roles.roles" :departments="matrixDepartments" :source="accountScope"
+                           :unassigned-defaults="roles.unassigned_defaults"
                            :can-manage="canManage" :privileges="permissionOptions" :menus="roles.menus" :permission-groups="roles.permission_groups" :public-menus="roles.public_menus" @roles-changed="refreshPersonRoles" @edit-role="editRole" />
 
     <!-- 角色权限 -->
-    <el-dialog v-model="roleDlg" :title="`调整共享角色规则：${roleForm.name}`" width="min(680px, 94vw)" append-to-body>
-      <p class="jc-muted jc-small">此处更新该角色的默认规则；已单独配置的员工继续使用个人权限。</p>
-      <el-form label-width="80px">
+    <el-dialog v-model="roleDlg" :title="`调整共享角色规则：${roleForm.name}`" width="min(680px, 94vw)" append-to-body
+               :close-on-click-modal="false" :show-close="!roleSaving" :close-on-press-escape="!roleSaving">
+      <p class="jc-muted jc-small">保存后，所有部门中沿用此角色的员工都会同步更新。已单独配置的员工仍沿用个人权限。</p>
+      <p class="jc-muted jc-small">系统管理入口由「系统管理授权」角色单独控制。</p>
+      <el-form label-width="80px" :disabled="roleSaving">
         <el-form-item label="数据范围">
           <el-radio-group v-model="roleForm.data_scope">
             <el-radio v-for="(v, k) in SCOPE" :key="k" :value="k">{{ v }}</el-radio>
@@ -253,12 +259,21 @@
         </el-form-item>
         <el-form-item label="菜单">
           <el-checkbox-group v-model="roleForm.menus">
-            <el-checkbox v-for="(v, k) in roles.menus" :key="k" :value="k">{{ v }}</el-checkbox>
+            <el-checkbox v-for="(v, k) in editableRoleMenus" :key="k" :value="k">{{ v }}</el-checkbox>
           </el-checkbox-group>
+          <p v-if="editableRoleMenus.xiaoju" class="jc-muted jc-small">
+            {{ roleForm.code === 'WB-STARTER' ? '基础账号勾选「小聚」即可单独开通，勾选「工作台」也能使用。' : '普通账号默认可用小聚。勾选「小聚」可为同时拥有「工作台基础使用」角色的成员单独开通。' }}
+            单独开通不会增加工作台首页、业务操作或数据权限。
+          </p>
         </el-form-item>
-        <el-form-item label="按钮权限"><el-select v-model="roleForm.buttons" multiple filterable allow-create style="width: 100%"><el-option v-for="(label, code) in { ...PRIVILEGES, ...roles.buttons }" :key="code" :value="code" :label="label" /></el-select></el-form-item>
+        <el-form-item label="按钮权限">
+          <p v-if="roleForm.code === 'ADMIN-01'" class="jc-muted jc-small">平台管理员保留全部操作权限。跨记录删除仍需单独授权。</p>
+          <el-select v-model="roleForm.buttons" multiple filterable style="width: 100%">
+            <el-option v-for="(label, code) in editableRoleButtons" :key="code" :value="code" :label="label" />
+          </el-select>
+        </el-form-item>
       </el-form>
-      <template #footer><el-button @click="roleDlg = false">取消</el-button><el-button type="primary" @click="saveRole">保存</el-button></template>
+      <template #footer><el-button :disabled="roleSaving" @click="roleDlg = false">取消</el-button><el-button type="primary" :loading="roleSaving" @click="saveRole">保存</el-button></template>
     </el-dialog>
 
     <el-drawer v-model="logDlg" title="执行日志" size="640px">
@@ -282,6 +297,7 @@ import api from '@/api/client'
 import SourceChecks from './SourceChecks.vue'
 import DeletionSettings from './admin/DeletionSettings.vue'
 import DepartmentPermissions from './admin/DepartmentPermissions.vue'
+import { announcePermissionChange } from '@/composables/usePermissionRefresh'
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 
@@ -376,6 +392,10 @@ const dictDlg = ref(false)
 const dictForm = ref({})
 const roleDlg = ref(false)
 const roleForm = ref({})
+const roleSaving = ref(false)
+const editableRoleMenus = computed(() => Object.fromEntries(Object.entries(roles.value.menus).filter(([key]) => key !== 'admin')))
+const editableRoleButtons = computed(() => Object.fromEntries(Object.entries(roles.value.buttons).filter(([key]) =>
+  key !== '*' && key !== 'operations:view_all' && (roleForm.value.code !== 'ADMIN-01' || key === 'record:delete'))))
 const logDlg = ref(false)
 const logs = ref([])
 
@@ -436,13 +456,28 @@ async function loadAudit(p = auf.page) { auf.page = p; aud.value = await api.get
 
 async function toggleUser(row) {
   await api.put(`/admin/users/${row.id}/status`, { status: row.status === 1 ? 2 : 1 })
-  ElMessage.success(row.status === 1 ? '已停用，MCP 令牌同时吊销' : '已启用'); loadUsers(); loadRoles()
+  announcePermissionChange(row.id)
+  ElMessage.success(row.status === 1 ? '已停用，MCP 令牌同时吊销' : row.workbench_enabled ? '已启用' : '账号已启用，仍需开通工作台权限')
+  loadUsers(); loadRoles()
 }
-function editRole(r) { roleForm.value = JSON.parse(JSON.stringify(r)); roleDlg.value = true }
+function editRole(r) {
+  roleForm.value = { ...r, menus: [...r.menus], buttons: r.buttons.filter(key => key !== '*') }
+  roleDlg.value = true
+}
 async function saveRole() {
+  if (roleSaving.value) return
   const f = roleForm.value
-  await api.put(`/admin/roles/${f.code}`, { menus: f.menus, buttons: f.buttons, data_scope: f.data_scope })
-  roleDlg.value = false; ElMessage.success('已保存'); loadRoles()
+  roleSaving.value = true
+  try {
+    await api.put(`/admin/roles/${f.code}`, { menus: f.menus, buttons: f.code === 'ADMIN-01' ? [...f.buttons, '*'] : f.buttons,
+      data_scope: f.data_scope, expected_revision: f.revision })
+    roleDlg.value = false
+    ElMessage.success('已保存，沿用此角色的账号将在 15 秒内同步')
+    announcePermissionChange()
+    await loadRoles()
+  } catch (error) {
+    if (error.code === 40901) { roleDlg.value = false; await loadRoles() }
+  } finally { roleSaving.value = false }
 }
 function editDict(d) {
   dictForm.value = { ...d, text: typeof d.dict_value === 'string' ? JSON.stringify(d.dict_value) : JSON.stringify(d.dict_value, null, 2), enabled: d.status !== 0 }

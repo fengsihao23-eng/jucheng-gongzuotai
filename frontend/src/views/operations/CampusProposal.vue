@@ -22,7 +22,7 @@
       <p v-if="result.sources.length" class="jc-small jc-muted">知识库参考：{{ result.sources.map(s => s.title).join('、') }}</p>
     </div>
     <template #footer>
-      <el-button v-if="result" @click="assistant.openDraft('请基于以下已核对的设备和项目需求完善方案。保留待核实事项，不编造规格和价格。\n\n' + draft); open = false">用小聚继续编辑</el-button>
+      <el-button v-if="assistant.available && result" @click="assistant.openDraft('请基于以下已核对的设备和项目需求完善方案。保留待核实事项，不编造规格和价格。\n\n' + draft); open = false">用小聚继续编辑</el-button>
       <el-button type="primary" :loading="loading" :disabled="!school || need.trim().length < 4 || !lines.length || lines.some(l => !l.product_id)" @click="generate">生成初稿</el-button>
     </template>
   </el-dialog>

@@ -109,7 +109,7 @@ try {
   }
   await page.goto(web + '/account')
   await page.locator('[title*="Alt+J"]').click()
-  await page.locator('.dr-welcome button').waitFor()
+  await page.locator('.dr-welcome').getByRole('button', { name: '选择文件' }).waitFor()
   await page.locator('.dr-shell input[type=file]').setInputFiles(csv)
   await openFile('预算.csv')
   await page.locator('.dr-shell .sheet').waitFor()

@@ -44,7 +44,10 @@ def principal(user_id):
             raise forbidden("账号已停用，不能执行业务操作")
         if not user.workbench_enabled:
             raise forbidden("当前账号无法查看和使用工作台，请联系管理员单独配置权限")
-        return build_principal(user)
+        from app.services.xiaoju_access import require_access
+        p = build_principal(user)
+        require_access(p)
+        return p
 
 
 def current_operation(operation_id, user_id):
@@ -76,12 +79,9 @@ def principal_signature(db, p):
         value["operations_feedback"] = False
     if p.sections is not None:
         value["sections"] = p.sections
-    from app.services import operations_service as ops, operations_scope as scope
     if p.has_menu("operations"):
-        from app.models import OpsProject
-        value["operations_access"] = [
-            [project.id, scope.view(db, p, project)]
-            for project in db.scalars(ops.visible_projects(p).order_by(OpsProject.id))]
+        from app.services.operations_scope import visible_views
+        value["operations_access"] = [[ident, access] for ident, access, _ in visible_views(db, p)]
     from app.models import BizProject
     from app.services.project_service import visible_query
     value["project_access"] = list(db.scalars(visible_query(p).with_only_columns(BizProject.id).order_by(BizProject.id)))
@@ -329,12 +329,14 @@ def _snapshot(op, request, user_id):
     target = max(candidates, key=lambda item: len(item.path))
     values = {key: request["path"][key] for key in target.schema["path"]["properties"]}
     try:
-        data, _ = invoke(target, {"path": values, "query": {}, "body": None, "files": {}}, user_id)
+        # 一般项目与重点项目共用路径，读取变更前数据时保持原请求的项目范围。
+        query = {k: v for k, v in request["query"].items() if k == "scope" and k in target.schema["query"]["properties"]}
+        data, _ = invoke(target, {"path": values, "query": query, "body": None, "files": {}}, user_id)
     except BizError as exc:
         if exc.http_status in {403, 404}: raise
         return None
     # 展示只传摘要，判断并发变化时必须覆盖全部原始内容。
-    return {"operation_id": target.id, "path": values, "data": compact(data), "snapshot_hash": digest(_stable(data))}
+    return {"operation_id": target.id, "path": values, "query": query, "data": compact(data), "snapshot_hash": digest(_stable(data))}
 
 
 def _concrete_targets(op, request, user_id):
@@ -704,7 +706,7 @@ def confirm(action_id, user_id, approve=True, version=0):
         if record.get("before") and op.id not in drafts.FEEDBACK:
             previous = record["before"]
             target = current_operation(previous["operation_id"], user_id)
-            actual, _ = invoke(target, {"path": previous["path"], "query": {}, "body": None, "files": {}}, user_id)
+            actual, _ = invoke(target, {"path": previous["path"], "query": previous.get("query", {}), "body": None, "files": {}}, user_id)
             expected = previous.get("snapshot_hash") or digest(_stable(previous["data"]))
             current = actual if previous.get("snapshot_hash") else compact(actual)
             if digest(_stable(current)) != expected:
@@ -760,6 +762,10 @@ class BusinessExecutor:
         p = principal(self.user_id)
         with SessionLocal() as db: ops = catalog.available(p, db)
         counts = Counter(op.module for op in ops.values())
+        pages = {}
+        for op in ops.values():
+            if op.module not in pages or op.page == catalog.MODULES[op.module][1]:
+                pages[op.module] = op.page
         query = query.strip().lower()
         area = area.strip().lower()
         text = (query + " " + area).strip()
@@ -813,7 +819,7 @@ class BusinessExecutor:
             listed = [op for op in listed if score(op) or op.module in alias_areas]
         listed.sort(key=lambda op: (-score(op), op.module, op.id))
         return {"ok": True, "total_operations": len(ops), "total_matches": len(listed),
-                "areas": [{"area": catalog.MODULES[k][0], "key": k, "page": catalog.MODULES[k][1], "operations": n} for k, n in counts.items()],
+                "areas": [{"area": catalog.MODULES[k][0], "key": k, "page": pages[k], "operations": n} for k, n in counts.items()],
                 "operations": [self.brief(op) for op in listed[offset:offset+limit]], "more": len(listed) > offset + limit,
                 "instruction": "先 describe_business_operation 读取字段，再执行。没有出现在目录中的权限不可绕过；可缩小 area 或 query 查询其他功能。"}
 

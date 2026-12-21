@@ -1,11 +1,11 @@
 """账号体系：通讯录同步（FR-01-02）、首次登录默认角色（FR-01-06）。"""
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.permissions import DEPT_DEFAULT_ROLE, ROLE_DEFS
 from app.core.config import settings
 from app.integration.wecom import get_wecom
-from app.models import SysDepartment, SysRole, SysUser, SysUserRole
+from app.models import LogOperation, SysDepartment, SysRole, SysUser, SysUserRole
 
 
 def role_by_code(db: Session, code: str) -> SysRole:
@@ -18,8 +18,23 @@ def role_by_code(db: Session, code: str) -> SysRole:
     return role
 
 
+def _needs_default_role(user: SysUser) -> bool:
+    return bool(user.workbench_enabled and not user.last_login_at and not user.roles and user.permission_override is None)
+
+
 def ensure_default_role(db: Session, user: SysUser) -> None:
-    if user.roles or user.workbench_enabled is False:
+    # 部门默认值仅用于首次初始化，不能在重新登录时恢复管理员已清空的角色。
+    if not _needs_default_role(user):
+        return
+    # 首次登录也可能与授权同时发生。与授权保存串行，再核对最新配置。
+    db.execute(text("SELECT pg_advisory_xact_lock(190670114)"))
+    db.refresh(user)
+    if not _needs_default_role(user):
+        return
+    configured = db.scalar(select(LogOperation.id).where(
+        LogOperation.target_type == "user", LogOperation.target_id == str(user.id),
+        LogOperation.action.in_(("user.roles", "user.permissions", "user.access_reset"))).limit(1))
+    if configured is not None:
         return
     code = DEPT_DEFAULT_ROLE.get(user.dept_code or "", "EMP")
     db.add(SysUserRole(user_id=user.id, role_id=role_by_code(db, code).id))

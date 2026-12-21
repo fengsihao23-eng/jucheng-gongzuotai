@@ -6,7 +6,7 @@
         <el-button plain :aria-expanded="filtersOpen" :aria-controls="filterId" @click="filtersOpen = !filtersOpen">筛选{{ filterCount ? ` (${filterCount})` : '' }}</el-button>
       </div>
       <div class="toolbar-group">
-        <el-button link type="primary" @click="summarize">让小聚汇总</el-button>
+        <el-button v-if="assistant.available" link type="primary" @click="summarize">让小聚汇总</el-button>
         <slot name="actions" />
       </div>
     </div>

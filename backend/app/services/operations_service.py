@@ -84,15 +84,19 @@ def get_project(db, p, project_id, *, lock=False):
     return project
 
 
-def role(db, p, project):
+def role_from_membership(p, project, raw):
     if not p.has_menu("operations") or project.status == "deleted":
         return None
-    if can_manage_all(p) or project.owner_id == p.id:
-        return "manager"
-    raw = db.scalar(select(OpsMember.role).where(OpsMember.project_id == project.id, OpsMember.user_id == p.id))
-    if raw and (p.is_admin or p.can("operations:manage")):
+    if project.owner_id == p.id or (can_create(p) and (can_view_all(p) or raw)):
         return "manager"
     return "manager" if raw == "co_owner" else raw or ("viewer" if can_view_all(p) else None)
+
+
+def role(db, p, project):
+    raw = None
+    if p.has_menu("operations") and project.status != "deleted" and project.owner_id != p.id and not can_manage_all(p):
+        raw = db.scalar(select(OpsMember.role).where(OpsMember.project_id == project.id, OpsMember.user_id == p.id))
+    return role_from_membership(p, project, raw)
 
 
 def manage(db, p, project):

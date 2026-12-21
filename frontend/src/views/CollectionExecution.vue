@@ -10,7 +10,7 @@
       </template>
       <el-button @click="returnToList(router, backTarget)">返回回款情况</el-button>
       <el-button v-if="item" @click="goReport">项目报告</el-button>
-      <el-button v-if="item" @click="withXiaoju">用小聚办理</el-button>
+      <el-button v-if="assistant.available && item" @click="withXiaoju">用小聚办理</el-button>
       <el-button v-if="item" type="primary" plain aria-haspopup="dialog" @click="openFeedback">互动反馈</el-button>
     </PageHeader>
     <el-empty v-if="!target && unavailable && !loading" :description="unavailable">

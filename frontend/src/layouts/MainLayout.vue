@@ -42,7 +42,7 @@
         <span class="jc-muted jc-small today">{{ today }}</span>
         <el-button v-if="syncModule" text class="sync-entry" :icon="Connection" @click="router.push({ name: 'wecom-sync', params: { module: syncModule } })">企微同步</el-button>
         <el-button text class="password-entry" @click="router.push('/account')">修改密码</el-button>
-        <div v-if="!profile?.starter_access || auth.hasMenu('portal')" class="xj-entry-group">
+        <div v-if="assistant.available" class="xj-entry-group">
           <button
             type="button"
             class="xj-copilot-btn"
@@ -94,7 +94,7 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="account">个人中心</el-dropdown-item>
-              <el-dropdown-item command="workbuddy">WorkBuddy 接入</el-dropdown-item>
+              <el-dropdown-item v-if="auth.hasMenu('mcp')" command="workbuddy">WorkBuddy 接入</el-dropdown-item>
               <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -104,7 +104,7 @@
         <RecordRouteOutlet />
       </main>
     </div>
-    <XiaojuDrawer v-if="!profile?.starter_access || auth.hasMenu('portal')" />
+    <XiaojuDrawer v-if="assistant.available" :key="profile?.permission_revision" />
   </div>
 </template>
 
@@ -206,7 +206,7 @@ async function onCmd(c) {
 }
 
 function onGlobalKey(e) {
-  if (e.altKey && e.key.toLowerCase() === 'j' && (!profile.value?.starter_access || auth.hasMenu('portal'))) {
+  if (e.altKey && e.key.toLowerCase() === 'j' && assistant.available) {
     e.preventDefault()
     assistant.drawerOpen = !assistant.drawerOpen
   }

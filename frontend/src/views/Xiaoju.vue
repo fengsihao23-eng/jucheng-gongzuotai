@@ -109,8 +109,8 @@
                   </button>
                 </div>
                 <div v-if="!attachments.length" class="conn">
-                  <button v-for="c in catalog.connectors" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="ask(`帮我接入 ${c.name}`)">
-                    <i />{{ c.name }}<span>{{ c.state_label }}</span>
+                  <button v-for="c in catalog.connectors" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="ask(c.can_configure ? `帮我接入 ${c.name}` : `查看 ${c.name} 接入说明`)">
+                    <i />{{ c.name }}<span>{{ c.can_configure ? c.state_label : '查看说明' }}</span>
                   </button>
                 </div>
                 <p v-if="catalog.wecom_cli?.requires_password_change" class="notice">企业微信个人授权已保存。请先在个人中心更换演示密码，再使用真实数据。<a @click="navigate('/account')">去修改密码</a></p>
@@ -132,7 +132,7 @@
                     </ProcessBlock>
                     <ReplyContent :text="taskFor(m)?.message || m.text" />
                     <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" />
-                    <div v-if="m.links?.length" class="links message-links"><button v-for="l in m.links" :key="l.path" type="button" @click="navigate(l.path)">{{ l.label }} →</button></div>
+                    <div v-if="visibleLinks(m).length" class="links message-links"><button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="navigate(l.path)">{{ l.label }} →</button></div>
                     <div v-if="m.providers?.length > 1" class="links"><button v-for="k in m.providers" :key="k" type="button" :disabled="busy" @click="selectProvider(k)">{{ connectorName(k) }}</button></div>
                     <ReplyTools :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
                   </div>
@@ -218,7 +218,7 @@
 
     <input ref="credentialInput" type="file" accept=".env,.json,.txt" hidden @change="importCredentialFile" />
     <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
-    <BusinessMenu v-model="businessMenu" :from="backTo" @pick="fillBusinessPrompt" />
+    <BusinessMenu v-model="businessMenu" :from="backTo" :access="catalog.access" @pick="fillBusinessPrompt" />
 
     <el-dialog v-model="bindVisible" title="绑定企业微信个人连接" width="min(400px, 92vw)" :close-on-click-modal="false" @closed="closeBind">
       <div class="bind-body">
@@ -246,7 +246,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { FolderOpened, Grid, TopRight, Files, DataAnalysis, List, Notebook, Reading, Collection, Calendar, Coin } from '@element-plus/icons-vue'
+import { FolderOpened, Grid, TopRight } from '@element-plus/icons-vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
 import PreviewPane from './xiaoju/PreviewPane.vue'
 import ReplyTools from './xiaoju/ReplyTools.vue'
@@ -260,6 +260,7 @@ import TaskExtras from './xiaoju/TaskExtras.vue'
 import XiaojuMark from './xiaoju/XiaojuMark.vue'
 import ReplyContent from './xiaoju/ReplyContent.vue'
 import BusinessMenu from './xiaoju/BusinessMenu.vue'
+import { canOpenPage, quickActions } from './xiaoju/quickActions'
 
 const route = useRoute()
 const router = useRouter()
@@ -287,7 +288,12 @@ const sideOpen = ref(false)
 const sideCollapsed = ref(localStorage.getItem('xj_side') === '0')
 const atBottom = ref(true)
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
-const backTo = computed(() => (typeof route.query.from === 'string' && route.query.from.startsWith('/') ? route.query.from : '/'))
+const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
+const backTo = computed(() => {
+  if (canOpenPage(auth, router, route.query.from)) return route.query.from
+  if (auth.hasMenu('portal')) return '/'
+  return catalog.value.access?.pages?.find(page => canOpenPage(auth, router, page.path))?.path || '/account'
+})
 const firstName = computed(() => auth.profile?.name || '同事')
 const greeting = computed(() => { const h = new Date().getHours(); return h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好' })
 const currentTitle = computed(() => conversations.value.find((c) => c.id === sessionId.value)?.title || (messages.value.length ? '对话' : '新对话'))
@@ -338,22 +344,7 @@ const groups = computed(() => {
   return out.filter((g) => g.items.length)
 })
 
-const suggestions = computed(() => {
-  const list = [
-    { title: '分析文件', desc: '提取要点、核对多份资料', icon: Files, upload: true },
-    { title: '梳理待办', desc: '按期限列出今天要做的事', icon: List, text: '请查询今天我待处理的审批和任务，按截止日期和优先级列出，注明来源与下一步。' },
-  ]
-  const choices = [
-    { menus: ['collections','contracts','board'], title: '经营分析', desc: '对比本月签约与实际回款', icon: DataAnalysis, text: '请查询本月签约与实际回款，和上月同期对比，生成图表并注明数据更新时间和统计口径。预估回款单独列示。' },
-    { menus: ['operations','market','projects'], title: '项目周报', desc: '汇总进展、风险和下周计划', icon: Notebook, text: '请查询本周我参与项目的最新反馈，整理成可下载的 Word 周报，突出进展、风险、负责人和下周计划。' },
-    { menus: ['service'], title: '客服分析', desc: '查看咨询分类和待处理记录', icon: Collection, text: '查询本月日常咨询与校付通咨询，分类对比，并列出待处理事项和数据来源。' },
-    { menus: ['expenses','reports'], title: '支出报表', desc: '查看今天的主要支出和明细', icon: Coin, text: '生成今天的每日支出报表，汇总各类支出金额并核对主要支出项。' },
-    { menus: ['kb'], title: '查公司制度', desc: '从知识库查流程和依据', icon: Reading, text: '请从知识库查找公司报销流程，列明所需材料、时限与制度出处。' },
-    { title: '整理周报', desc: '依据本周工作记录生成文稿', icon: Calendar, text: '请汇总我本周的任务和工作记录，整理为一份 Word 周报，标明尚缺的内容。' },
-    { title: '准备会议', desc: '根据待办提炼议题与决策点', icon: Notebook, text: '根据我当前的待办和通知，整理需要在会上讨论的事项和待决策问题。' },
-  ].filter(s => !s.menus || s.menus.some(k => auth.menus.has(k)))
-  return [...list, ...choices].slice(0, 4)
-})
+const suggestions = computed(() => quickActions(auth, catalog.value, backTo.value))
 function chooseSuggestion(item) {
   if (item.upload) businessInput.value?.click()
   else fillBusinessPrompt(item.text)
@@ -395,7 +386,7 @@ async function onConvCmd(c, cmd) {
   else if (cmd === 'remove') deleteRecord(conversationRemoval(c))
 }
 const toggleSide = () => { sideCollapsed.value = !sideCollapsed.value; localStorage.setItem('xj_side', sideCollapsed.value ? '0' : '1') }
-const openSide = () => { if (window.innerWidth < 900) sideOpen.value = true; else toggleSide() }
+const openSide = () => { if (window.innerWidth <= 900) sideOpen.value = true; else toggleSide() }
 function onScroll() {
   const el = scrollArea.value
   if (el) atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80

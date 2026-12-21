@@ -34,7 +34,7 @@
       </fieldset>
       <el-button :disabled="entries.length >= 20 || saving" plain @click="addEntry">＋ 再填一条</el-button>
     </el-form>
-    <template #footer><div class="form-footer"><el-button link type="primary" :disabled="saving" @click="withXiaoju">用小聚填写</el-button><div class="actions"><el-button :disabled="saving" @click="formOpen = false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存项目进度</el-button></div></div></template>
+    <template #footer><div class="form-footer"><el-button v-if="assistant.available" link type="primary" :disabled="saving" @click="withXiaoju">用小聚填写</el-button><div class="actions"><el-button :disabled="saving" @click="formOpen = false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存项目进度</el-button></div></div></template>
   </el-dialog>
   <el-dialog v-if="!readOnly" v-model="historyOpen" title="项目进度记录" class="ops-progress-history" width="min(1140px, calc(100vw - 24px))" align-center append-to-body destroy-on-close @closed="historyClosed">
     <div v-loading="loading" class="history-list">

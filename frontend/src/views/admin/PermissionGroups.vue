@@ -12,6 +12,7 @@
             <el-checkbox v-if="childCount(group)" :model-value="allSelected(group)"
                          :indeterminate="someSelected(group) && !allSelected(group)"
                          :aria-label="group.label + '全选'" @change="value => selectAll(group, value)">全选</el-checkbox>
+            <span v-if="group.key === 'xiaoju'" class="assistant-state jc-small" aria-live="polite">{{ assistantState }}</span>
           </div>
           <p v-if="group.hint" class="jc-muted jc-small group-hint">{{ group.hint }}</p>
           <div v-if="Object.keys(group.sections).length" class="group-options">
@@ -45,12 +46,13 @@ const props = defineProps({
   systemManagement: Boolean,
   workbenchEnabled: Boolean,
   starter: Boolean,
+  assistantState: String,
 })
 const emit = defineEmits(['update:modelValue'])
 const catalog = computed(() => new Map(props.groups.map(group => [group.key, group])))
 
 // Include routes reached from page actions as well as the sidebar.
-const extraEntries = useRouter().getRoutes().filter(({ meta }) => meta.permissionGroup).map(({ path, meta }) => ({
+const extraEntries = useRouter().getRoutes().filter(({ name, meta }) => meta.permissionGroup && name !== 'xiaoju').map(({ path, meta }) => ({
   path, key: meta.menu, anyMenu: meta.anyMenu, label: meta.title, title: meta.permissionGroup,
   account: !meta.menu && !meta.anyMenu && !meta.feedbackOverlay,
   recordScope: meta.feedbackOverlay,
@@ -79,6 +81,9 @@ const sections = computed(() => {
       const linked = siblings.filter(peer => peer !== item).map(peer => quoted(peer.label))
       let hint = item.hint || ''
       if (item.key === 'admin') hint = '由「系统管理授权」角色开通。'
+      else if (item.key === 'xiaoju') hint = props.starter
+        ? '勾选可单独开通小聚，保留原有业务权限。取消勾选后，已勾选「工作台」的账号仍可使用。'
+        : '工作台启用后默认可用，查询和操作沿用此账号的业务权限。'
       else if (item.account) hint = '账号启用工作台后可使用。'
       else if (item.recordScope) hint = '按业务记录权限及参与人范围开放。'
       else if (item.anyMenu) hint = `随${item.anyMenu.map(key => quoted(menuLabel(key))).join('或')}开通。`
@@ -93,10 +98,12 @@ const sections = computed(() => {
 })
 function menuChecked(group) {
   if (group.key === 'admin') return props.workbenchEnabled && props.systemManagement
+  if (group.key === 'xiaoju') return !props.starter || props.modelValue.menus.includes('xiaoju')
   if (group.account) return props.workbenchEnabled
   return (group.anyMenu || [group.key]).some(key => props.modelValue.menus.includes(key))
 }
-const menuLocked = group => (group.key === 'portal' && !props.starter) || group.key === 'admin' || !!group.anyMenu || !catalog.value.has(group.key)
+const menuLocked = group => (['portal', 'xiaoju'].includes(group.key) && !props.starter) ||
+  group.key === 'admin' || !!group.anyMenu || !catalog.value.has(group.key)
 const childCount = group => Object.keys(group.sections).length + Object.keys(group.buttons).length
 const hasSection = (group, key) => menuChecked(group) &&
   (props.modelValue.sections?.[group.key] || Object.keys(group.sections)).includes(key)
@@ -141,6 +148,7 @@ function toggleButton(key, value) {
 .permission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .permission-group { min-width: 0; border: 1px solid var(--jc-line); border-radius: 8px; padding: 12px 14px; }
 .group-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.assistant-state { color: var(--jc-brand); white-space: nowrap; }
 .group-heading :deep(.el-checkbox__label) { font-weight: 600; font-size: 14px; }
 .group-hint { margin: 2px 0 0; line-height: 1.55; }
 .group-options { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 8px; }

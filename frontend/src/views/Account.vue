@@ -10,7 +10,7 @@
           <el-descriptions-item label="职位">{{ p.position }}</el-descriptions-item>
           <el-descriptions-item label="角色">{{ p.roles?.map((r) => r.name).join('、') }}</el-descriptions-item>
           <el-descriptions-item label="数据范围">{{ { self: '本人', dept: '本部门', all: '全公司' }[p.data_scope] }}</el-descriptions-item>
-          <el-descriptions-item label="MCP 令牌">{{ p.mcp_token_hint ? '尾号 ' + p.mcp_token_hint : '未生成' }}
+          <el-descriptions-item v-if="auth.hasMenu('mcp')" label="MCP 令牌">{{ p.mcp_token_hint ? '尾号 ' + p.mcp_token_hint : '未生成' }}
             <router-link to="/workbuddy" style="margin-left: 8px">管理</router-link></el-descriptions-item>
         </el-descriptions>
       </Panel>
@@ -31,7 +31,7 @@
         <p class="jc-muted jc-small">{{ syncNote }}</p>
         <div class="jc-row">
           <el-button size="small" :loading="syncing" :disabled="!sync.bound" @click="runSync">立即同步</el-button>
-          <el-button v-if="!sync.bound" size="small" type="primary" @click="assistant.open()">去绑定</el-button>
+          <el-button v-if="!sync.bound && assistant.available" size="small" type="primary" @click="assistant.open()">去绑定</el-button>
         </div>
       </div>
       <el-table :data="syncItems" size="small" empty-text="暂无同步数据（绑定后会自动拉取）">

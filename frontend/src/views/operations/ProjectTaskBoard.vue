@@ -50,7 +50,7 @@
       </div>
       <template #footer>
         <el-button @click="copySummary">复制汇总</el-button>
-        <el-button type="primary" @click="assistant.open(projectProgressPrompt(project))">请小聚进一步分析</el-button>
+        <el-button v-if="assistant.available" type="primary" @click="assistant.open(projectProgressPrompt(project))">请小聚进一步分析</el-button>
       </template>
     </el-dialog>
   </div>

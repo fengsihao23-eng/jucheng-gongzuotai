@@ -28,6 +28,7 @@ class PersonalGrantIn(BaseModel):
     role_codes: list[str] = Field(max_length=50)
     permissions: PersonalPermissionsIn | None = None
     expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_role_revisions: dict[str, str] | None = Field(default=None, max_length=50)
     workbench_enabled: bool | None = None
     all_project_access: bool | None = None
     all_business_access: bool | None = None
@@ -40,6 +41,11 @@ def options(db):
             if button != "*":
                 result.setdefault(button, button)
     return result
+
+
+def role_revision(code, overrides):
+    rule = {**ROLE_DEFS[code], **(overrides or {})}
+    return hashlib.sha256(json.dumps(rule, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def configured(principal):
@@ -77,6 +83,11 @@ def update(db, actor, user, body, keep_admin, ip):
     unknown = set(codes) - ROLE_DEFS.keys()
     if unknown:
         raise bad_request(f"未知角色 {min(unknown)}")
+    if body.expected_role_revisions is not None:
+        current = dict(db.execute(select(SysRole.role_code, SysRole.permissions)
+                                  .where(SysRole.role_code.in_(codes))).all())
+        if any(body.expected_role_revisions.get(code) != role_revision(code, current.get(code)) for code in codes):
+            raise conflict("所选角色规则已更新，请重新查看后再保存")
     saved = None
     if body.permissions is not None:
         if "ADMIN-01" in codes:
@@ -108,6 +119,9 @@ def update(db, actor, user, body, keep_admin, ip):
     after = {"role_codes": codes, "permissions": saved, "workbench_enabled": enabled, "all_project_access": project_access,
              "all_business_access": business_access}
     if before == after:
+        if not codes and user.last_login_at is None and saved is None:
+            # 首次登录前明确选择空角色，同样要保留这次选择。
+            log_op(db, actor.id, "user.permissions", "user", user.id, before, after, ip)
         return
     user.workbench_enabled = enabled
     user.all_project_access = project_access

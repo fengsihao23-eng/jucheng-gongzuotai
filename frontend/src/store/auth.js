@@ -8,6 +8,8 @@ export const useAuth = defineStore('auth', {
   getters: {
     loggedIn: () => !!getToken(),
     menus: (s) => new Set(s.profile?.menus || []),
+    canUseXiaoju: (s) => Boolean(s.profile && s.profile.workbench_enabled !== false &&
+      (s.profile.xiaoju_enabled ?? (!s.profile.starter_access || s.profile.menus?.some(k => k === 'portal' || k === 'xiaoju')))),
     hasDeleteGrant: (s) => s.profile?.buttons?.includes('record:delete') === true,
     canAccessKeyProjects: (s) => s.profile?.menus?.includes('market') || s.profile?.key_project_team === true,
     canAccessGeneralProjects: (s) => s.profile?.menus?.includes('general_projects') || s.profile?.general_project_team === true,
@@ -59,7 +61,7 @@ export const useAuth = defineStore('auth', {
     },
     canOpenRoute({ meta, name }) {
       if (this.profile?.workbench_enabled === false && name !== 'forbidden') return false
-      if (name === 'xiaoju' && this.profile?.starter_access && !this.hasMenu('portal')) return false
+      if (name === 'xiaoju' && !this.canUseXiaoju) return false
       if (meta.adminOnly && !this.profile?.is_admin) return false
       if (meta.keyProjects && !this.canAccessKeyProjects && !(name === 'key-project-detail' && this.hasMenu('projects'))) return false
       if (meta.anyMenu && !meta.anyMenu.some(key => this.hasMenu(key))) return false

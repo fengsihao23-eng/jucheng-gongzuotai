@@ -98,6 +98,7 @@ router.beforeEach(async (to) => {
   if (to.name === 'portal' && auth.profile?.starter_access && !auth.hasMenu('portal')) {
     const first = pages.find(page => page.meta.menu && auth.canOpenRoute(page))
     if (first) return { name: first.name }
+    if (auth.canUseXiaoju) return { name: 'xiaoju' }
   }
   if (!auth.canOpenRoute(to)) return { name: 'forbidden' }
   return true

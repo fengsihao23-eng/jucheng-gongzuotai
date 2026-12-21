@@ -4,7 +4,7 @@
     <template v-if="project">
       <PageHeader v-record-delete="projectRemoval" :eyebrow="`${project.category} · ${PROJECT_STATUS[project.status]}`"
         :title="project.name" :desc="project.objective || '明确阶段目标，推进关键任务。'">
-        <el-button @click="ask">问小聚</el-button>
+        <el-button v-if="assistant.available" @click="ask">问小聚</el-button>
         <el-button v-if="project.can_configure" @click="projectForm = true">编辑项目</el-button>
         <el-button v-if="project.can_manage && canSection('tasks') && project.status === 'active'" type="primary" @click="newTask">布置任务</el-button>
         <el-button v-if="projectRemoval" plain type="danger" @click="deleteRecord(projectRemoval)">删除项目</el-button>

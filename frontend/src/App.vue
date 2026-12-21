@@ -1,5 +1,5 @@
 <template>
-  <router-view />
+  <router-view :key="$route.name === 'xiaoju' ? auth.profile?.permission_revision : undefined" />
   <RecordDeletionOutlet />
 </template>
 

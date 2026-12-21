@@ -17,7 +17,7 @@ from app.core.deps import build_principal
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found
 from app.models import SysUser
 from app.services.assistant_service import SECRET_PATTERN
-from app.services.xiaoju_tools import TOOL_SPECS, XiaoJuTools, private_write, redact, safe_value
+from app.services.xiaoju_tools import visible_tools as permitted_tools, XiaoJuTools, private_write, redact, safe_value
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="xiaoju")
 _lock = threading.RLock()
@@ -387,13 +387,29 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             user = db.get(SysUser, user_id)
             if not user or user.status != 1 or user.is_deleted or not user.workbench_enabled:
                 raise ValueError("inactive account")
-            is_admin = build_principal(user).is_admin
+            from app.services import xiaoju_access as access
+            principal = build_principal(user)
+            access.require_access(principal)
+            account = access.summary(db, principal)
+            visible_tools = permitted_tools(principal, account)
         def start(task):
             if task["state"] == "queued" and not task.get("cancel_requested"):
                 task.update(state="running", message="小聚正在分析并调用工具")
         if _change(root, task_id, start)["state"] != "running":
             return
         conversation = sessions.load(user_id, session_id)
+        simple = not previous and not reference and not attachment_ids and initial.get("action") == "prompt"
+        if simple and (access.account_question(message) or access.monthly_question(message)):
+            response = (access.account_answer(account) if access.account_question(message)
+                        else access.monthly_answer(principal, tools.business))
+            def answer(task):
+                if task["state"] == "running" and not task.get("cancel_requested"):
+                    task.update(state="succeeded", message=response)
+                    _sync_business(task, tools)
+                    if tools._business and tools.business.results:
+                        task["links"] = [{"label": "查看回款情况", "path": "/collections"}]
+            _change(root, task_id, answer)
+            return
         session_dir = sessions.folder(user_id, session_id)
         session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         clean_env = {key: os.environ[key] for key in ("PATH", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ}
@@ -401,8 +417,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         process = subprocess.Popen([settings.assistant_node_bin, str(BASE_DIR / "agent_runtime/run.mjs")],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    cwd=BASE_DIR, start_new_session=True, env=clean_env)
-        visible_tools = TOOL_SPECS if is_admin else [tool for tool in TOOL_SPECS if tool["name"] in {"inspect_environment", "find_page", "connect_enterprise", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact", "render_table_artifact", "create_office_document"}]
-        scope_prompt = "\n当前账号是公司管理员，可管理公司接入；不得将当前主机配置当成所有员工的电脑配置。" if is_admin else "\n当前账号是普通员工。企业接入只调用 connect_enterprise 查询和复用公司授权，不读取企业密钥。不要要求员工填写企业 App Secret。"
+        scope_prompt = access.prompt(account)
+        scope_prompt += ("\n当前账号可管理公司接入。不得将主机配置当成所有员工的电脑配置。" if principal.is_admin
+                         else "\n企业接入只调用 connect_enterprise 查询和复用公司授权，不读取或索取企业密钥。")
         from app.core.timeutil import today, week_no, last_week, month_of
         from app.services import xiaoju_business_state as business_state
         file_context = [business_state.file_view(business_state.read("files", file_id, user_id)) for file_id in attachment_ids or []]

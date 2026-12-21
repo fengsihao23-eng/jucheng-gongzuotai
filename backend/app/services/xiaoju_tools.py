@@ -182,6 +182,20 @@ def import_values(provider: str, content: bytes) -> dict:
     return values
 
 
+EMPLOYEE_TOOLS = frozenset({
+    "inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy",
+    "list_business_capabilities", "describe_business_operation", "execute_business_operation",
+    "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact",
+    "render_table_artifact", "create_office_document",
+})
+
+
+def visible_tools(p, access):
+    return [tool for tool in TOOL_SPECS if (p.is_admin or tool["name"] in EMPLOYEE_TOOLS)
+            and (p.has_menu("mcp") or tool["name"] not in {"install_workbuddy", "prepare_personal_workbuddy"})
+            and not (tool["name"] == "prepare_task_feedback" and access["feedback_reason"])]
+
+
 class XiaoJuTools:
     def __init__(self, user_id: int, allow_writes=True, task_id="", workflow_id="", intent="", session_id=""):
         self.user_id = user_id
@@ -289,7 +303,12 @@ class XiaoJuTools:
                     return {"ok": False, "message": "当前账号无法查看和使用工作台，请联系管理员单独配置权限"}
                 if self._credential_version != password_version(user.password_hash):
                     return {"ok": False, "message": "账号密码已更新，请重新发起任务"}
-                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact", "render_table_artifact", "create_office_document"}:
+                from app.services.xiaoju_access import require_access
+                principal = build_principal(user)
+                require_access(principal)
+                if name in {"install_workbuddy", "prepare_personal_workbuddy"} and not principal.has_menu("mcp"):
+                    return {"ok": False, "message": "当前账号未开通 WorkBuddy 接入"}
+                if not principal.is_admin and name not in EMPLOYEE_TOOLS:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
             if name in {"render_chart_artifact", "render_table_artifact", "create_office_document"} and self.unverified_currency(args):
                 return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}
@@ -508,8 +527,8 @@ class XiaoJuTools:
     def find_page(self, query):
         with SessionLocal() as db:
             p = build_principal(db.get(SysUser, self.user_id))
-            found = [{"label": title, "path": path} for menu, title, path, aliases in connectors.PAGES
-                     if p.has_menu(menu) and (title in query or any(alias in query for alias in aliases))]
+            from app.services.xiaoju_access import match_pages, pages
+            found = match_pages(pages(db, p), query)
         self.links.extend(link for link in found if link not in self.links)
         return {"ok": bool(found), "links": found, "message": "仅返回当前账号可访问的页面"}
 

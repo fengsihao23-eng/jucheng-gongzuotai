@@ -13,8 +13,8 @@ from app.core.response import BizError, bad_request, forbidden, not_found, ok
 from app.services import assistant_service as service
 
 def assistant_access(p: Principal = Depends(get_principal)):
-    if p.starter_access and not p.has_menu("portal"):
-        raise forbidden()
+    from app.services.xiaoju_access import require_access
+    require_access(p)
 
 
 router = APIRouter(prefix="/assistant", tags=["小聚"], dependencies=[Depends(assistant_access)])
@@ -32,7 +32,7 @@ def catalog(p: Principal = Depends(get_principal), db: Session = Depends(get_db)
     if info["wecom_cli"]["available"]:
         next(connector for connector in info["connectors"] if connector["key"] == "wecom")["state_label"] = "CLI 个人连接已配置"
     path = settings.assistant_host_home / ".workbuddy/mcp.json"
-    if p.is_admin and settings.assistant_host_access and path.is_file() and path.stat().st_size < 1048576:
+    if p.is_admin and p.has_menu("mcp") and settings.assistant_host_access and path.is_file() and path.stat().st_size < 1048576:
         try:
             entry = json.loads(path.read_text()).get("mcpServers", {}).get(settings.mcp_server_name, {})
             token = entry.get("headers", {}).get("Authorization", "")[7:]
@@ -40,7 +40,7 @@ def catalog(p: Principal = Depends(get_principal), db: Session = Depends(get_db)
                 info["connectors"][0].update(state="installed", state_label="本机已自动配置")
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    return ok({**info, "runtime": runtime_info()})
+    return ok({**info, "runtime": runtime_info()}, headers={"Cache-Control": "private, no-store"})
 
 
 class HistoryTurn(BaseModel):
@@ -111,9 +111,9 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
 
 
 @router.get("/sessions")
-def list_sessions(p: Principal = Depends(get_principal)):
+def list_sessions(p: Principal = Depends(get_principal), active: str | None = Query(None, pattern="^[a-f0-9]{32}$")):
     from app.services import xiaoju_sessions as sessions
-    return ok(sessions.list_for_user(p.id))
+    return ok(sessions.list_for_user(p.id, active), headers={"Cache-Control": "private, no-store"})
 
 
 class SessionBody(BaseModel):
@@ -378,6 +378,8 @@ def confirm_business_action(action_id: str, body: ActionDecision, p: Principal =
 def personal_config(config_id: str, p: Principal = Depends(get_principal)):
     from fastapi.responses import Response
     from app.services.xiaoju_personal import download
+    if not p.has_menu("mcp"):
+        raise forbidden("当前账号未开通 WorkBuddy 接入")
     import json
     return Response(json.dumps(download(p.id, config_id), ensure_ascii=False, indent=2), media_type="application/octet-stream",
                     headers={"Content-Disposition": 'attachment; filename="mcp.json"', "Cache-Control": "no-store"})

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { getToken } from '@/api/client'
 
@@ -13,6 +14,7 @@ export function announcePermissionChange(userId) {
 
 export function usePermissionRefresh() {
   const auth = useAuth(), route = useRoute(), router = useRouter()
+  const assistant = useAssistant()
   let timer, disposed = false
   async function refresh() {
     if (disposed || document.hidden || !getToken()) return
@@ -21,8 +23,14 @@ export function usePermissionRefresh() {
   const foreground = () => { if (!document.hidden) refresh() }
   const saved = event => { if (!event.detail?.userId || event.detail.userId === auth.profile?.id) refresh() }
   const stored = event => { if (event.key === storageKey) refresh() }
+  watch(() => auth.profile?.id, (_, prior) => {
+    if (prior) assistant.$reset()
+  }, { flush: 'sync' })
   watch(() => auth.profile?.permission_revision, (value, prior) => {
     if (!value || !prior || value === prior || route.meta.public) return
+    const keepOpen = assistant.drawerOpen && assistant.available
+    assistant.$reset()
+    assistant.drawerOpen = keepOpen
     if (!auth.canOpenRoute(route)) {
       router.replace('/403')
       return

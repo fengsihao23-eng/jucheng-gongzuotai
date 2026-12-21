@@ -44,13 +44,13 @@
       <div v-if="messages.length === 0 && !attachments.length && automaticMode" class="dr-chips">
         <button
           v-for="chip in contextChips"
-          :key="chip.label"
+          :key="chip.title"
           type="button"
           class="dr-chip"
           :disabled="busy"
-          @click="ask(chip.prompt)"
+          @click="fillBusinessPrompt(chip.text)"
         >
-          {{ chip.label }}
+          {{ chip.title }}
         </button>
       </div>
 
@@ -64,8 +64,12 @@
         <div v-else-if="!messages.length && !chatting && !execution" class="dr-welcome">
           <div class="dr-welcome-icon"><XiaojuMark :size="42" /></div>
           <h3>你好，{{ firstName }}</h3>
-          <p>你正在查看「{{ pageTitle }}」。可以直接提问，也可以添加文件，边看原件边核对数据。</p>
-          <button v-if="automaticMode" type="button" class="dr-btn" :disabled="busy" @click="businessInput?.click()">选择文件</button>
+          <p v-if="automaticMode">你正在查看「{{ pageTitle }}」。选择事项后可先修改问题，也可以添加文件，边看原件边核对数据。</p>
+          <p v-else>当前可查询工作台入口和系统连接。</p>
+          <div v-if="automaticMode" class="dr-start">
+            <button type="button" class="dr-btn" :disabled="composerBusy" @click="businessMenu = true">能办什么</button>
+            <button type="button" class="dr-btn" :disabled="busy" @click="businessInput?.click()">选择文件</button>
+          </div>
         </div>
 
         <template v-for="(m, i) in messages" :key="i">
@@ -82,8 +86,8 @@
             </ProcessBlock>
             <ReplyContent :text="taskFor(m)?.message || m.text" />
             <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" compact />
-            <div v-if="m.links?.length" class="dr-links">
-              <button v-for="l in m.links" :key="l.path" type="button" @click="jumpPage(l.path)">{{ l.label }} →</button>
+            <div v-if="visibleLinks(m).length" class="dr-links">
+              <button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="jumpPage(l.path)">{{ l.label }} →</button>
             </div>
             <ReplyTools :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
           </article>
@@ -124,6 +128,7 @@
         />
         <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
       </footer>
+      <BusinessMenu v-model="businessMenu" :from="route.fullPath" :access="catalog.access" @pick="fillBusinessPrompt" />
       <PreviewPane v-if="panelOpen && visible" overlay @focus-input="focusInput" />
     </div>
   </el-drawer>
@@ -146,6 +151,8 @@ import ThinkingBlock from '@/views/xiaoju/ThinkingBlock.vue'
 import TaskExtras from '@/views/xiaoju/TaskExtras.vue'
 import ReplyContent from '@/views/xiaoju/ReplyContent.vue'
 import XiaojuMark from '@/views/xiaoju/XiaojuMark.vue'
+import BusinessMenu from '@/views/xiaoju/BusinessMenu.vue'
+import { canOpenPage, quickActions } from '@/views/xiaoju/quickActions'
 
 const route = useRoute()
 const router = useRouter()
@@ -171,56 +178,20 @@ const visible = computed({
   set: (v) => { assistant.drawerOpen = v },
 })
 const pageTitle = computed(() => route.meta?.title || '工作台')
-const firstName = computed(() => auth.profile?.name?.slice(-2) || '你好')
+const firstName = computed(() => auth.profile?.name || '同事')
 const currentModelName = computed(() => {
   const list = catalog.value.runtime?.model_catalog || []
   const hit = list.find((m) => m.id === selectedModel.value)
   return hit?.name || selectedModel.value || catalog.value.runtime?.model || 'DeepSeek'
 })
 
-const contextChips = computed(() => {
-  const path = route.path || '/'
-  if (path.startsWith('/collections') || path.startsWith('/receivables')) {
-    return [
-      { label: '回款对比图表', prompt: '查询本月已回款与当月/次月预估回款金额，画一张交互式对比柱状图，并输出未收重点项目 KPI 报表。' },
-      { label: '逐笔回款汇报', prompt: '按最新数据生成逐笔回款汇报摘要，突出已逾期未收原因与下一步跟进重点。' },
-      { label: '超时未反馈节点', prompt: '查看当前已超时未反馈的回款合同节点，输出整改清单报表。' },
-    ]
-  }
-  if (path.startsWith('/contracts') || path.startsWith('/board') || path.startsWith('/performance')) {
-    return [
-      { label: '经营总览 + 图表', prompt: '汇总本月新签合同、累计签约与回款完成情况，画一张交互式图表并输出高管 KPI 指标报表。' },
-      { label: '商机与招标盘点', prompt: '查询当前商机和招标在建项目进展，汇总关键风险与下一步推进建议。' },
-      { label: '项目利润排行', prompt: '查询各项目利润情况，绘制项目利润横向排行图并输出明细报表。' },
-    ]
-  }
-  if (path.startsWith('/operations')) {
-    return [
-      { label: '我的待办与进度', prompt: '查看我的运营项目、待反馈任务和延期节点，输出按优先级排序的结构化清单报表。' },
-      { label: '校园营收趋势图', prompt: '查询运营项目校园实际营收，绘制月度/区域营收对比图表。' },
-      { label: '生成项目周报', prompt: '汇总我负责运营项目的本周进展与问题，整理一份清晰的周报草稿。' },
-    ]
-  }
-  if (path.startsWith('/service')) {
-    return [
-      { label: '日常咨询分析', prompt: '请汇总本月日常咨询数量和类型，列出高频问题及未处理记录。' },
-      { label: '校付通咨询', prompt: '请查询本月校付通咨询，按类别汇总成图表，列出需跟进的问题。' },
-      { label: '客服绩效', prompt: '整理本月客服绩效，注明各项指标统计口径并导出 Excel。' },
-    ]
-  }
-  if (path.startsWith('/hr')) {
-    return [
-      { label: '考勤异常汇总', prompt: '查询近期考勤异常与到期预警，输出结构化人事风控报表。' },
-      { label: '制度快速问答', prompt: '年休假如何计算？请假与报销分别需要走什么审批流程？' },
-    ]
-  }
-  return [
-    { label: '经营数据画图', prompt: '查询本月新签合同和回款情况，画一张交互式对比图表并输出核心 KPI 报表。' },
-    { label: '查我的待办', prompt: '查询我当前所有的待办审批、待反馈任务与提醒事项。' },
-    { label: '每日支出报表', prompt: '生成今天的每日支出报表，提供下载并汇总大额支出明细。' },
-    { label: `洞察「${pageTitle.value}」`, prompt: `结合我当前所在的「${pageTitle.value}」页面，帮我查询核心进展、异常指标与待办事项。` },
-  ]
-})
+const businessMenu = ref(false)
+const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
+const contextChips = computed(() => quickActions(auth, catalog.value, route.fullPath, true))
+function fillBusinessPrompt(prompt) {
+  input.value = input.value.trim() ? `${input.value.trim()}\n${prompt}` : prompt
+  focusInput()
+}
 
 function focusInput() { nextTick(() => composer.value?.focus()) }
 
@@ -246,7 +217,7 @@ function goFullScreen() {
 }
 
 watch(visible, async (open) => {
-  if (!open) { composer.value?.stopVoice(); x.closePreview(); return }
+  if (!open) { businessMenu.value = false; composer.value?.stopVoice(); x.closePreview(); return }
   fromPage.value = route.fullPath
   if (!initialized.value) {
     initialized.value = true
@@ -259,8 +230,8 @@ watch(visible, async (open) => {
     assistant.drawerPrompt = ''
     await ask(q)
   }
-  nextTick(() => composer.value?.focus())
-})
+  focusInput()
+}, { immediate: true })
 
 const pinned = ref(true)
 function trackPosition() {
@@ -329,6 +300,7 @@ onBeforeUnmount(() => dispose())
   margin: auto 0; padding: 24px 18px;
   text-align: center;
 }
+.dr-start { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .dr-welcome-icon { margin-bottom: 14px; }
 .dr-ctx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dr-brand-row b { flex: none; }

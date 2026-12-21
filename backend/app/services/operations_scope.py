@@ -3,7 +3,7 @@ from sqlalchemy import select
 from app.core.audit import log_op
 from app.core.permission_catalog import OPERATION_SECTIONS
 from app.core.response import bad_request, conflict, forbidden
-from app.models import OpsMember, OpsMemberView, OpsProjectControl, OpsProjectFeatures, SysUser
+from app.models import OpsMember, OpsMemberView, OpsProject, OpsProjectControl, OpsProjectFeatures, SysUser
 
 LEGACY_SECTIONS = {"tasks", "progress", "outreach", "procurement", "income", "products",
                    "team", "reports", "funds", "competitors", "warehouse", "settings"}
@@ -56,25 +56,54 @@ def save_features(db, p, project, sections, expected_revision, *, creating, lega
            after=feature_settings(db, project))
 
 
-def view(db, p, project):
+def _view(p, role, enabled, member_view):
+    """单个项目和批量目录复用同一分区交集与任务范围规则。"""
     from app.services import operations_service as ops
-    enabled = enabled_features(db, project)
-    if not ops.has_project_content(db, p, project):
+    if role is None:
         return {"sections": [], "task_scope": "self", "revision": 0, "managed": False}
     if not ops.can_manage_all(p):
         enabled = {key for key in enabled if p.has_section("operations", key)}
-    if ops.role(db, p, project) == "manager":
-        return {"sections": [key for key in SECTIONS if key in enabled], "task_scope": "team", "revision": 0, "managed": True}
-    enabled.discard("settings")
-    if ops.can_view_all(p):
-        return {"sections": [key for key in SECTIONS if key in enabled], "task_scope": "team", "revision": 0, "managed": False}
-    member = db.scalar(select(OpsMember).where(OpsMember.project_id == project.id, OpsMember.user_id == p.id))
-    if not member:
-        return {"sections": [], "task_scope": "self", "revision": 0, "managed": False}
-    row = db.get(OpsMemberView, (project.id, p.id))
-    return {"sections": [key for key in (row.sections if row else SECTIONS) if key in enabled],
-            "task_scope": row.task_scope if row else "team",
-            "revision": row.revision if row else 0, "managed": False}
+    if role != "manager":
+        enabled.discard("settings")
+    if role == "manager" or ops.can_view_all(p):
+        member_view = None
+    return {"sections": [key for key in (member_view.sections if member_view else SECTIONS) if key in enabled],
+            "task_scope": member_view.task_scope if member_view else "team",
+            "revision": member_view.revision if member_view else 0, "managed": role == "manager"}
+
+
+def view(db, p, project):
+    from app.services import operations_service as ops
+    role = ops.role(db, p, project)
+    member_view = None
+    if role and role != "manager" and not ops.can_view_all(p):
+        member_view = db.get(OpsMemberView, (project.id, p.id))
+    return _view(p, role, enabled_features(db, project), member_view)
+
+
+def visible_views(db, p):
+    """按项目编号返回 (id, 分区与任务范围, 本人团队角色)，不加载负责人和其他团队成员。"""
+    from app.services import operations_service as ops
+    if not p.has_menu("operations"):
+        return []
+    query = (ops.visible_projects(p).with_only_columns(
+        OpsProject.id, OpsProject.name, OpsProject.owner_id, OpsProject.status,
+        OpsProjectFeatures.sections.label("features"), OpsMember.role.label("membership"))
+        .select_from(OpsProject)
+        .outerjoin(OpsProjectFeatures, OpsProjectFeatures.project_id == OpsProject.id)
+        .outerjoin(OpsMember, (OpsMember.project_id == OpsProject.id) & (OpsMember.user_id == p.id))
+        .order_by(OpsProject.id))
+    all_projects = ops.can_view_all(p)
+    if not all_projects:
+        query = query.add_columns(OpsMemberView).outerjoin(
+            OpsMemberView, (OpsMemberView.project_id == OpsProject.id) & (OpsMemberView.user_id == p.id))
+    result = []
+    for row in db.execute(query):
+        role = ops.role_from_membership(p, row, row.membership)
+        enabled = set(row.features) if row.features is not None else _legacy_features(row)
+        access = _view(p, role, enabled, None if all_projects else row.OpsMemberView)
+        result.append((row.id, access, "manager" if row.owner_id == p.id else row.membership))
+    return result
 
 
 def can(db, p, project, section):
@@ -171,8 +200,7 @@ def save_controls(db, p, project_id, body):
 
 
 def content_project_ids(db, p, section):
-    from app.services import operations_service as ops
-    return [r.id for r in db.scalars(ops.visible_projects(p)) if can(db, p, r, section)]
+    return [project_id for project_id, access, _ in visible_views(db, p) if section in access["sections"]]
 
 
 def require_settings(p):

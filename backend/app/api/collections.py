@@ -52,6 +52,8 @@ def collection_board(year: int | None = Query(None, ge=2000, le=2099), basis: Li
         cards = data.get("collection_cards") or []
         return ok({
             "source_mode": "workbook",
+            "access_scope": "all" if allowed is None else "owner",
+            "source": {k: data["source"].get(k) for k in ("synced_at", "revision", "stale")},
             "total": data["total"],
             "page": data["page"],
             "size": data["size"],

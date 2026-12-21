@@ -111,6 +111,10 @@ ROLE_DEFS: dict[str, dict] = {
                              "menus": ["admin"], "buttons": []},
 }
 
+# 单独为基础账号开放小聚，不改变既有角色模板、工作台入口或业务授权。
+MENUS["xiaoju"] = "小聚"
+
+
 def default_independent_modules(menus):
     """Defaults that preserve the entry points available before the menu split."""
     grants = set()

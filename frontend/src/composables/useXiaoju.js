@@ -1,6 +1,6 @@
 // 小聚对话：会话、任务执行流（SSE + 轮询兜底）、业务确认单、附件、企业微信个人绑定、旧版接入表单。
 // 原先写在半屏抽屉 IntegrationAssistant.vue 里，现抽出给独立页面 views/Xiaoju.vue 使用；逻辑与接口保持不变。
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { getToken, setToken } from '@/api/client'
@@ -15,7 +15,6 @@ export function useXiaoju() {
   const auth = useAuth()
   const router = useRouter()
   const route = useRoute()
-  const prompts = ['我有哪些待办审批', '生成今天的每日支出报表', '帮我接入 WorkBuddy', '小聚能替我办哪些事', '报销在哪']
   const catalog = ref({ connectors: [], tools_available: 0 })
   const loading = ref(false)
   const loadError = ref(false)
@@ -46,6 +45,7 @@ export function useXiaoju() {
   const cancelling = ref(false)
   let pollTimer
   let pollGeneration = 0
+  let initGeneration = 0
   const refreshedResults = new Set()
   function refreshBusiness(results) {
     let changed = false
@@ -389,13 +389,31 @@ export function useXiaoju() {
       pollTimer = setTimeout(() => pollExecution(id, generation), 2500)
     }
   }
-  async function refreshConversations() {
+  // 任务单独改为指定可见时，账号角色、菜单和项目成员可能都没变。
+  watch(() => auth.profile, (current, prior) => {
+    if (!current || current.id !== prior?.id || current.permission_revision !== prior.permission_revision) return
+    if (!automaticMode.value || restoring.value || !sessionId.value && !conversations.value.length) return
+    refreshConversations(true).catch(() => {})
+  })
+  async function refreshConversations(checkActive = false) {
     const account = auth.profile?.id
     const run = ++sessionRefresh
     clearTimeout(backgroundTimer)
+    const id = checkActive && /^[a-f0-9]{32}$/.test(sessionId.value) ? sessionId.value : ''
     try {
-      const values = await api.get('/assistant/sessions', null, { silent: true })
+      const values = await api.get('/assistant/sessions', id ? { active: id } : null, { silent: true })
       if (run === sessionRefresh && account === auth.profile?.id) conversations.value = values
+    } catch (error) {
+      if (!id || run !== sessionRefresh || account !== auth.profile?.id || id !== sessionId.value ||
+          ![40301, 40401].includes(error.code)) throw error
+      dispose()
+      input.value = ''
+      attachments.value = []
+      context.value = []
+      assistant.draftTransfer = null
+      if (route.name === 'xiaoju' && route.params.id === id) router.replace({ name: 'xiaoju' })
+      ElMessage.warning(error.message || '当前对话已不可用，请新建对话')
+      refreshConversations().catch(() => {})
     } finally {
       if (run === sessionRefresh && conversations.value.some(c => c.active_task_id && c.id !== sessionId.value)) {
         backgroundTimer = setTimeout(() => refreshConversations().catch(() => {}), 7000)
@@ -641,15 +659,22 @@ export function useXiaoju() {
   // ---------------- 独立页面：初始化、路由同步、清理 ----------------
   const fromPage = ref('')  // 从哪个业务页面打开小聚，作为任务上下文
   async function init(routeSessionId, drawer = false) {
+    const current = ++initGeneration
+    const obsolete = () => current !== initGeneration || !auth.canUseXiaoju
     fromPage.value = drawer ? route.fullPath : typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
     await loadCatalog()
+    if (obsolete()) return
     if (automaticMode.value || routeSessionId) {
       try {
         await refreshConversations().catch(() => {})
-        if (routeSessionId) await loadConversation(routeSessionId)
+        if (obsolete()) return
+        // 新建对话跳转时，路由守卫可能先刷新权限，导致本页在新地址生效前挂载。
+        const activeId = drawer ? '' : String(route.params.id || '')
+        if (activeId) await loadConversation(activeId)
         else {
           selectedModel.value = catalog.value.runtime?.model || ''; selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
           const tasks = await api.get('/assistant/tasks', null, { silent: true })
+          if (obsolete()) return
           const pending = tasks.find((task) => !task.session_id && (!TERMINAL.has(task.state) || task.state === 'awaiting_confirmation'))
           if (pending) {
             execution.value = pending
@@ -659,7 +684,11 @@ export function useXiaoju() {
         }
       } catch { /* 状态恢复失败不阻止用户发起新任务 */ }
     }
-    if (drawer) return
+    if (drawer || obsolete()) return
+    if (route.params.id && route.params.id !== sessionId.value && route.params.id !== routeSessionId) {
+      await loadConversation(String(route.params.id))
+      if (obsolete()) return
+    }
     if (assistant.draftTransfer) {
       const draft = assistant.draftTransfer
       assistant.draftTransfer = null
@@ -675,10 +704,17 @@ export function useXiaoju() {
     const initial = assistant.initialMessage || (typeof route.query.q === 'string' ? route.query.q : '')
     if (initial && !loadError.value) {
       assistant.initialMessage = ''
+      if (typeof route.query.q === 'string') {
+        const query = { ...route.query }
+        delete query.q
+        await router.replace({ query })
+        if (obsolete()) return
+      }
       await ask(initial)
     }
   }
   function dispose() {
+    initGeneration++
     detach()
     sessionRefresh++
     clearTimeout(backgroundTimer)
@@ -704,7 +740,6 @@ export function useXiaoju() {
     continuation,
     cardDrafts,
     restoring,
-    prompts,
     catalog,
     loading,
     loadError,

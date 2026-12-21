@@ -63,14 +63,14 @@ def visible_menus(db: Session, p: Principal) -> list[str]:
     menus = set(p.menus)
     if "operations" in menus:
         from app.models import OpsMember, OpsProject
-        from app.services.operations_service import can_view_all
+        from app.services.operations_service import can_create, can_view_all
         from app.core.permissions import ROLE_DEFS
         if p.user.permission_override is not None and not p.is_admin:
             explicit = "operations" in p.user.permission_override.menus
         else:
             explicit = any("operations" in {**ROLE_DEFS.get(role.role_code, {}), **(role.permissions or {})}.get("menus", [])
                            for role in p.user.roles)
-        joined = explicit or can_view_all(p) or db.scalar(
+        joined = explicit or can_create(p) or can_view_all(p) or db.scalar(
             select(OpsProject.id).where(OpsProject.owner_id == p.id, OpsProject.status != "deleted").limit(1)) is not None or db.scalar(
             select(OpsMember.id).join(OpsProject, OpsProject.id == OpsMember.project_id)
             .where(OpsMember.user_id == p.id, OpsProject.status != "deleted").limit(1)) is not None
@@ -83,6 +83,8 @@ def profile(p: Principal, db: Session | None = None) -> dict:
     import hashlib, json
     from app.services.key_projects import has_team
     from app.services.personal_permission_service import view
+    from app.services.permission_revision import grant_revision
+    from app.services.xiaoju_access import can_access
     u = p.user
     menus = visible_menus(db, p) if db is not None else sorted(p.menus, key=list(MENUS).index)
     key_project_team = db is not None and p.workbench_enabled and has_team(db, p)
@@ -90,7 +92,8 @@ def profile(p: Principal, db: Session | None = None) -> dict:
     ledger_project_team = db is not None and p.workbench_enabled and has_team(db, p, is_key=False, ledger=True)
     permission_revision = hashlib.sha256(json.dumps({"configuration": view(u)["permission_revision"], "menus": menus,
         "workbench_enabled": p.workbench_enabled, "sections": p.sections, "key_project_team": key_project_team,
-        "general_project_team": general_project_team, "ledger_project_team": ledger_project_team},
+        "general_project_team": general_project_team, "ledger_project_team": ledger_project_team,
+        "grants": grant_revision(db, p) if db is not None and p.workbench_enabled else None},
         sort_keys=True).encode()).hexdigest()
     return {"id": u.id, "userid": u.wecom_userid, "name": u.name, "position": u.position,
             "dept_code": u.dept_code, "dept_name": u.department.name if u.department else None,
@@ -98,7 +101,7 @@ def profile(p: Principal, db: Session | None = None) -> dict:
             "menus": menus, "buttons": sorted(p.buttons), "data_scope": p.data_scope,
             "portal": p.portal, "is_admin": p.is_admin, "is_system_manager": p.is_system_manager, "preferences": u.preferences or {},
             "workbench_enabled": p.workbench_enabled, "all_project_access": p.can_view_all_projects,
-            "all_business_access": p.can_view_all_business, "starter_access": p.starter_access,
+            "all_business_access": p.can_view_all_business, "starter_access": p.starter_access, "xiaoju_enabled": can_access(p),
             "sections": p.sections, "key_project_team": key_project_team,
             "general_project_team": general_project_team, "ledger_project_team": ledger_project_team,
             "mcp_token_hint": u.access_token_hint, "permission_revision": permission_revision}
