@@ -28,7 +28,8 @@ TITLES = {"inspect_environment": "检查运行环境和现有接入", "discover_
           "run_cli": "调用本机 CLI", "find_page": "查找可访问的操作入口"}
 TITLES["prepare_personal_workbuddy"] = "准备员工个人连接授权并自检"
 TITLES.update({"list_business_capabilities": "查找可执行的业务功能", "describe_business_operation": "读取业务字段和权限",
-               "execute_business_operation": "执行业务操作", "read_business_action": "核对已确认的业务执行单", "read_business_result": "读取业务回执"})
+               "execute_business_operation": "执行业务操作", "read_business_action": "核对已确认的业务执行单", "read_business_result": "读取业务回执",
+               "render_chart_artifact": "生成交互式 ECharts 图表", "render_table_artifact": "生成结构化 KPI 数据报表"})
 
 SYSTEM = """你是「小聚」，广东聚成数智统一工作台里的完整业务执行 Agent，使用 Pi 核心和 DeepSeek。
 用户希望你真正完成操作，不能只给教程或让用户抄配置。
@@ -72,19 +73,71 @@ WorkBuddy 工具成功表示配置已写且服务可达，客户端加载状态�
 多条合同、回款、项目或其他同类记录需要对比时，优先用 Markdown 表格，每条记录占一行，保留理解结果所需的主要字段，金额列右对齐并写清币种或单位。先用一句话给总量、合计与统计时间范围，再给明细；不要把多个字段用竖线串成长句或塞进冗长编号列表。字段较多时只将核心字段放在表格，其余用短段落补充；用户明确要求完整字段时按要求给出。
 说明步骤用有序列表，平行要点用无序列表，引用原文用引用块，代码或命令用标明语言的围栏代码块。不要用代码块包裹普通业务回复，也不要输出原始 HTML。
 所有数字、记录和办理状态都以实际工具结果为准；无法核实的部分直说。区分已完成、待确认和未完成，只有确有必要时才提出一个具体的后续建议。
+当回答涉及多项目/多部门/多月份金额对比、回款占比、进度排行、趋势变化或需要交付高管汇总报表时，在核实真实业务数据后，主动调用 render_chart_artifact 渲染交互式 ECharts 图表，或调用 render_table_artifact 输出带顶部 KPI 指标带与一键 CSV 导出的结构化报表。图表与报表必须严格使用已查得的真实数字，不得编造数据，也不替代实际业务查询。
 文件由下方下载卡片提供，正文只简短说明文件内容，不堆砌 URL、内部工具名称、执行单编号、技术状态码。没有实际生成或导出文件时不能说文件已备好。演示环境在本轮结果中明确标注一次“演示环境数据”。
 """
 
 
 def runtime_info():
     runtime = BASE_DIR / "agent_runtime"
+    from urllib.parse import urlparse
     from app.services import xiaoju_sessions, xiaoju_workspace
     installed = (runtime / "node_modules/@earendil-works/pi-coding-agent/package.json").is_file()
+    endpoint_host = ""
+    try:
+        endpoint_host = urlparse(settings.llm_base_url or "").netloc
+    except ValueError:
+        endpoint_host = ""
     return {"name": "小聚", "engine": "pi-coding-agent", "version": "1.3.0", "model": settings.llm_model,
             "available": bool(shutil.which(settings.assistant_node_bin) and installed and settings.llm_api_key and settings.llm_base_url and settings.llm_model),
             "host_access": settings.assistant_host_access, "models": xiaoju_sessions.models(),
+            "model_catalog": xiaoju_sessions.model_catalog(), "endpoint_host": endpoint_host,
             "thinking": settings.assistant_thinking_level, "workspace": xiaoju_workspace.available(),
-            "features": ["persistent_sessions", "compaction", "skills", "extensions", "mcp", "codemode", "tool_search", "streaming"]}
+            "features": ["persistent_sessions", "compaction", "skills", "extensions", "mcp", "codemode", "tool_search", "streaming", "thinking_stream", "rich_artifacts", "voice_input"]}
+
+
+def ping_model(model_id: str | None = None) -> dict:
+    import httpx
+    from app.services import xiaoju_sessions
+    target = (model_id or settings.llm_model or xiaoju_sessions.models()[0]).strip()
+    if target not in xiaoju_sessions.models():
+        raise bad_request("该模型尚未由管理员启用")
+    if not (settings.llm_api_key and settings.llm_base_url):
+        return {"reachable": False, "model": target, "latency_ms": 0, "reply": "", "error": "服务端尚未配置大模型网关与密钥"}
+    raw_base = settings.llm_base_url.rstrip("/")
+    use_anthropic = raw_base.endswith("/messages") or "ai.ctaigw.cn" in raw_base.lower()
+    started = time.monotonic()
+    try:
+        with httpx.Client(timeout=18) as client:
+            if use_anthropic:
+                url = raw_base if raw_base.endswith("/messages") else f"{raw_base}/messages"
+                resp = client.post(
+                    url,
+                    headers={"x-api-key": settings.llm_api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
+                    json={"model": target, "max_tokens": 256, "messages": [{"role": "user", "content": f"请简短回复：连通正常（{target}）。"}]},
+                )
+            else:
+                url = raw_base if raw_base.endswith("/chat/completions") else f"{raw_base}/chat/completions"
+                resp = client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"},
+                    json={"model": target, "max_tokens": 128, "messages": [{"role": "user", "content": f"请简短回复：连通正常（{target}）。"}]},
+                )
+        latency_ms = max(1, int((time.monotonic() - started) * 1000))
+        body = resp.json() if "json" in resp.headers.get("content-type", "").lower() else {}
+        if resp.status_code >= 400:
+            err = (body.get("error") or {}).get("message") if isinstance(body, dict) else None
+            return {"reachable": False, "model": target, "latency_ms": latency_ms, "reply": "", "error": redact(str(err or f"HTTP {resp.status_code}"))[:240]}
+        reply = ""
+        if isinstance(body, dict):
+            if isinstance(body.get("content"), list):
+                reply = "\n".join(b.get("text", "") for b in body["content"] if isinstance(b, dict) and b.get("type") == "text").strip()
+            if not reply and isinstance(body.get("choices"), list) and body["choices"]:
+                reply = str((body["choices"][0].get("message") or {}).get("content") or "").strip()
+        return {"reachable": True, "model": body.get("model") or target, "latency_ms": latency_ms, "reply": redact(reply)[:200], "error": None}
+    except Exception as exc:  # noqa: BLE001
+        return {"reachable": False, "model": target, "latency_ms": max(1, int((time.monotonic() - started) * 1000)),
+                "reply": "", "error": redact(str(exc))[:240]}
 
 
 def task_root():
@@ -209,7 +262,8 @@ def create(message, context, user_id, history=None, attachment_ids=None, resume_
     task = {"id": task_id, "user_id": user_id, "name": "小聚", "engine": "pi-coding-agent", "state": "queued",
             "runtime_worker": _worker_lease(),
             "session_id": conversation["id"], "model": conversation["model"], "thinking": conversation["thinking"], "action": action,
-            "message": "小聚正在准备执行", "steps": [], "outcomes": [], "links": [], "cancel_requested": False,
+            "message": "小聚正在准备执行", "steps": [], "outcomes": [], "links": [], "artifacts": [],
+            "partial_thinking": "", "thinking": "", "metrics": {}, "cancel_requested": False,
             "workflow_id": workflow_id, "attachment_ids": attachment_ids,
             "business_results": [item for item in previous.get("business_results", []) if item.get("result_id")] if previous else [],
             "business_actions": previous.get("business_actions", []) if previous else [], "business_errors": [],
@@ -267,6 +321,8 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             lease.close()
         return
     live_text, last_text_save = "", 0.0
+    live_thinking, last_thinking_save = "", 0.0
+    run_started = time.monotonic()
     from app.services.xiaoju_business import write_requested
     read_only = any(word in message for word in ("检查", "查看", "查询", "列出", "统计", "状态", "诊断")) and not (
         write_requested(message) or any(word in message for word in ("接入", "接好", "安装", "配置", "继续", "生成", "导出")))
@@ -287,7 +343,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         process = subprocess.Popen([settings.assistant_node_bin, str(BASE_DIR / "agent_runtime/run.mjs")],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    cwd=BASE_DIR, start_new_session=True, env=clean_env)
-        visible_tools = TOOL_SPECS if is_admin else [tool for tool in TOOL_SPECS if tool["name"] in {"inspect_environment", "find_page", "connect_enterprise", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result"}]
+        visible_tools = TOOL_SPECS if is_admin else [tool for tool in TOOL_SPECS if tool["name"] in {"inspect_environment", "find_page", "connect_enterprise", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "render_chart_artifact", "render_table_artifact"}]
         scope_prompt = "\n当前账号是公司管理员，可管理公司接入；不得将当前主机配置当成所有员工的电脑配置。" if is_admin else "\n当前账号是普通员工。企业接入只调用 connect_enterprise 查询和复用公司授权，不读取企业密钥。不要要求员工填写企业 App Secret。"
         from app.core.timeutil import today, week_no, last_week, month_of
         from app.services import xiaoju_business_state as business_state
@@ -352,13 +408,15 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                     if len(_load(root, task_id)["steps"]) >= settings.assistant_max_tool_calls:
                         raise RuntimeError("tool limit")
                     name = frame["name"]
+                    step_started = time.monotonic()
                     step = {"tool": name, "label": "处理工作文件 · " + str(frame.get("args", {}).get("tool", "")) if name == "workspace_tool" else TITLES.get(name, "执行接入操作"), "state": "running"}
                     _change(root, task_id, lambda t: t["steps"].append(step))
                     result = workspace.execute(user_id, session_id, frame["args"].get("tool"), frame["args"].get("args", {}), task_id) if name == "workspace_tool" else tools.execute(name, frame.get("args", {}))
+                    step_duration_ms = max(1, int((time.monotonic() - step_started) * 1000))
                     if name == "connect_enterprise" and result.get("ok"):
                         sessions.refresh_connection_scope(user_id, session_id)
                     def finalized(task):
-                        task["steps"][-1].update(state="succeeded" if result.get("ok", not result.get("isError", False)) else "pending", message=redact(str(result.get("message", "已执行工作文件工具" if name == "workspace_tool" else "已完成检查"))))
+                        task["steps"][-1].update(state="succeeded" if result.get("ok", not result.get("isError", False)) else "pending", duration_ms=step_duration_ms, message=redact(str(result.get("message", "已执行工作文件工具" if name == "workspace_tool" else "已完成检查"))))
                         if name == "workspace_tool":
                             task["workspace_files"] = workspace.list_files(user_id, session_id)
                             errors = task.setdefault("workspace_errors", {})
@@ -368,13 +426,19 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                             else:
                                 errors.pop(native_name, None)
                         task["outcomes"], task["links"] = tools.outcomes, tools.links
+                        task["artifacts"] = list(tools.artifacts)
                         _sync_business(task, tools)
                     _change(root, task_id, finalized)
                     process.stdin.write((json.dumps({"type": "tool_result", "id": frame["id"], "result": result}, ensure_ascii=False) + "\n").encode()); process.stdin.flush()
+                elif frame["type"] == "thinking_delta":
+                    live_thinking += frame.get("delta", "")
+                    if time.monotonic() - last_thinking_save > 0.25:
+                        _change(root, task_id, lambda t: t.update(partial_thinking=redact(live_thinking)[-32000:]))
+                        last_thinking_save = time.monotonic()
                 elif frame["type"] == "text_delta":
                     live_text += frame.get("delta", "")
                     if time.monotonic() - last_text_save > 0.25:
-                        _change(root, task_id, lambda t: t.update(partial_text=redact(live_text)[-64000:]))
+                        _change(root, task_id, lambda t: t.update(partial_text=redact(live_text)[-64000:], partial_thinking=redact(live_thinking)[-32000:]))
                         last_text_save = time.monotonic()
                 elif frame["type"] == "ready":
                     _change(root, task_id, lambda t: t.update(runtime={key: frame.get(key) for key in ("engine", "skills", "tools", "thinking")}))
@@ -425,7 +489,26 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                     def finished(task):
                         if frame.get("budgetExceeded"):
                             task["budget_exceeded"] = True
-                        task.update(state=state, message=summary, outcomes=tools.outcomes, links=tools.links)
+                        usage = frame.get("usage") or {}
+                        task.update(
+                            state=state,
+                            message=summary,
+                            thinking=redact(live_thinking)[-32000:],
+                            partial_thinking=redact(live_thinking)[-32000:],
+                            outcomes=tools.outcomes,
+                            links=tools.links,
+                            artifacts=list(tools.artifacts),
+                            metrics={
+                                "model": conversation["model"],
+                                "thinking": conversation["thinking"],
+                                "latency_ms": max(1, int((time.monotonic() - run_started) * 1000)),
+                                "turns": int(frame.get("turns") or 1),
+                                "tool_count": len(task.get("steps") or []),
+                                "artifact_count": len(tools.artifacts),
+                                "input_tokens": int(usage.get("inputTokens") or 0),
+                                "output_tokens": int(usage.get("outputTokens") or 0),
+                            },
+                        )
                         if workspace.available():
                             task["workspace_files"] = workspace.list_files(user_id, session_id)
                         if frame.get("budgetExceeded") and state == "succeeded":
@@ -440,7 +523,10 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
     except Exception:
         def failed(task):
             task.update(state="partial" if tools.outcomes or tools._business and tools.business.results else "failed",
-                        message="小聚本次执行未全部完成。已执行的步骤保留在下方，可以继续重试。", outcomes=tools.outcomes, links=tools.links)
+                        message="小聚本次执行未全部完成。已执行的步骤保留在下方，可以继续重试。",
+                        thinking=redact(live_thinking)[-32000:],
+                        partial_thinking=redact(live_thinking)[-32000:],
+                        outcomes=tools.outcomes, links=tools.links, artifacts=list(tools.artifacts))
             _sync_business(task, tools)
         _change(root, task_id, failed)
     finally:

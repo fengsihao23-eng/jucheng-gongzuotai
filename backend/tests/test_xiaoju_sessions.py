@@ -128,3 +128,40 @@ def test_fork_cannot_relabel_old_context_after_scope_change(account, monkeypatch
     monkeypatch.setattr(sessions, 'scope', moving_scope)
     with pytest.raises(BizError): sessions.fork(account, source['id'])
     assert sessions.list_for_user(account) == []
+
+
+def test_model_catalog_and_rich_artifacts_and_ping(client, login, db, monkeypatch):
+    from app.services import xiaoju_tools
+    monkeypatch.setattr(settings, 'assistant_models', 'deepseek-v4.1-flash-1214,qwen3.8-max,kimi-k3.1-pro,minimax-m4,glm-5.3-flashx,deepseek-v4.1-flash-1017,kimi-k3')
+    catalog = sessions.model_catalog()
+    assert len(catalog) == 7
+    assert catalog[0]['id'] == 'deepseek-v4.1-flash-1214' and catalog[0]['vendor'] == 'DeepSeek'
+    assert {item['id'] for item in catalog} >= {'qwen3.8-max', 'kimi-k3.1-pro', 'minimax-m4', 'glm-5.3-flashx'}
+
+    # 普通员工也可使用只读可视化图表与 KPI 报表工件工具，且数据经脱敏处理
+    uid = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == 'zengli'))
+    tools = xiaoju_tools.XiaoJuTools(uid, allow_writes=False)
+    chart_res = tools.execute('render_chart_artifact', {
+        'title': '各项目回款对比',
+        'subtitle': '单位：万元',
+        'chartType': 'bar',
+        'unit': '万元',
+        'categories': ['项目A', '项目B'],
+        'series': [{'name': '已回款', 'data': [120, 85.5]}],
+    })
+    assert chart_res['ok'] and chart_res['rendered']
+    table_res = tools.execute('render_table_artifact', {
+        'title': '重点回款明细',
+        'kpis': [{'label': '合计', 'value': '205.5万', 'tone': 'success'}],
+        'columns': [{'key': 'name', 'title': '项目'}, {'key': 'amt', 'title': '金额', 'align': 'right'}],
+        'rows': [{'name': '项目A', 'amt': 120}, {'name': '项目B', 'amt': 85.5}],
+    })
+    assert table_res['ok'] and table_res['rowCount'] == 2
+    assert len(tools.artifacts) == 2
+    assert tools.artifacts[0]['type'] == 'chart' and tools.artifacts[1]['kpis'][0]['tone'] == 'up'
+
+    # 模型探活接口受允许列表约束且在未配置密钥时安全返回
+    monkeypatch.setattr(settings, 'llm_api_key', '')
+    ping_res = data(client.post('/api/v1/assistant/ping', headers=login('admin'), json={'model': 'deepseek-v4.1-flash-1214'}))
+    assert ping_res['reachable'] is False and ping_res['model'] == 'deepseek-v4.1-flash-1214'
+    assert client.post('/api/v1/assistant/ping', headers=login('admin'), json={'model': 'unknown-model'}).status_code == 400

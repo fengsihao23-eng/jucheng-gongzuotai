@@ -1,6 +1,16 @@
-<!-- 小聚输入框：自动增高、拖拽/粘贴文件、模型与思考深度、发送/停止。Enter 发送，Shift+Enter 换行。 -->
+<!-- 小聚旗舰输入框：自动增高、拖拽/粘贴文件、实时中文语音输入、7 款旗舰模型与思考深度、发送/停止。Enter 发送，Shift+Enter 换行。 -->
 <template>
-  <form class="composer" :class="{ drag, large: hero }" @submit.prevent="send" @dragover.prevent="drag = true" @dragleave.self="drag = false" @drop.prevent="onDrop">
+  <form class="composer" :class="{ drag, large: hero, recording: voice.listening.value }" @submit.prevent="send" @dragover.prevent="drag = true" @dragleave.self="drag = false" @drop.prevent="onDrop">
+    <!-- 实时语音输入识别字幕条 -->
+    <div v-if="voice.listening.value" class="voice-bar" role="status" aria-live="polite">
+      <span class="voice-waves" aria-hidden="true"><i /><i /><i /><i /></span>
+      <span class="voice-text">
+        <template v-if="voice.interimText.value">{{ voice.interimText.value }}</template>
+        <template v-else>正在聆听中文语音（{{ formatDuration(voice.durationSec.value) }}）… 请直接说出你的需求</template>
+      </span>
+      <button type="button" class="voice-done" @click="stopVoice">完成语音</button>
+    </div>
+
     <div v-if="attachments.length" class="files">
       <span v-for="f in attachments" :key="f.id" class="file">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
@@ -8,29 +18,78 @@
         <button type="button" aria-label="移除附件" @click="$emit('remove', f.id)">×</button>
       </span>
     </div>
+
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
+
     <div class="bar">
       <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（也可以拖进来或粘贴）" aria-label="添加文件" @click="$emit('attach')">
         <i v-if="uploading" class="spin" />
         <svg v-else viewBox="0 0 20 20" width="18" height="18"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
       </button>
-      <el-dropdown v-if="models.length" trigger="click" :disabled="executing" @command="onOption">
-        <button type="button" class="chip" :disabled="executing" :title="`${modelLabel} · ${THINK[thinking] || '标准'}`" aria-label="选择模型与思考深度"><span class="model-name">{{ modelLabel }}</span><span class="thinking">{{ THINK[thinking] || '标准' }}</span>
+
+      <!-- 语音输入麦克风按钮 -->
+      <button
+        type="button"
+        class="tool voice-btn"
+        :class="{ active: voice.listening.value }"
+        :disabled="disabled"
+        :title="voice.listening.value ? '点击停止语音输入' : '语音输入（中文普通话实时转文字）'"
+        :aria-label="voice.listening.value ? '停止语音输入' : '开始语音输入'"
+        :aria-pressed="voice.listening.value"
+        @click="toggleVoice"
+      >
+        <svg v-if="!voice.listening.value" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="7.5" y="3" width="5" height="9" rx="2.5" />
+          <path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.5M7.5 17.5h5" />
+        </svg>
+        <svg v-else viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
+          <rect x="5.5" y="5.5" width="9" height="9" rx="2" />
+        </svg>
+        <span v-if="voice.listening.value" class="voice-sec jc-num">{{ formatDuration(voice.durationSec.value) }}</span>
+      </button>
+
+      <!-- 7 款旗舰模型 + 思考深度下拉 -->
+      <el-dropdown v-if="displayModels.length" trigger="click" :disabled="executing" @command="onOption">
+        <button type="button" class="chip" :disabled="executing" :title="`${modelLabel} · ${THINK[thinking] || '标准'}`" aria-label="选择模型与思考深度">
+          <span class="model-dot" aria-hidden="true" />
+          <span class="model-name">{{ modelLabel }}</span>
+          <span class="thinking">{{ THINK[thinking] || '标准' }}</span>
           <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M5 6.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
         </button>
         <template #dropdown>
-          <el-dropdown-menu>
+          <el-dropdown-menu class="xj-model-menu">
+            <div class="menu-sec-hd">思考深度</div>
             <el-dropdown-item v-for="t in Object.keys(THINK)" :key="t" :command="{ thinking: t }" :class="{ on: t === thinking }">
-              {{ THINK[t] }}<small class="hint">{{ THINK_HINT[t] }}</small>
+              <div class="think-opt">
+                <span>{{ THINK[t] }}</span>
+                <small class="hint">{{ THINK_HINT[t] }}</small>
+              </div>
             </el-dropdown-item>
-            <template v-if="models.length > 1">
-              <el-dropdown-item v-for="(m, i) in models" :key="m" :divided="i === 0" :command="{ model: m }" :class="{ on: m === selectedModel }">{{ m }}</el-dropdown-item>
+            <template v-if="displayModels.length > 1">
+              <div class="menu-sec-hd divided">旗舰大模型（{{ displayModels.length }} 款可选）</div>
+              <el-dropdown-item
+                v-for="m in displayModels"
+                :key="m.id"
+                :command="{ model: m.id }"
+                :class="{ on: m.id === activeModelId }"
+              >
+                <div class="model-opt">
+                  <div class="model-opt-top">
+                    <b>{{ m.name }}</b>
+                    <span v-if="m.badge" class="m-badge">{{ m.badge }}</span>
+                    <span v-if="m.vendor" class="m-vendor">{{ m.vendor }}</span>
+                  </div>
+                  <small v-if="m.desc" class="m-desc">{{ m.desc }}</small>
+                </div>
+              </el-dropdown-item>
             </template>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+
       <span class="sp" />
+
       <button v-if="executing && !model.trim()" type="button" class="send stop" title="停止" aria-label="停止执行" @click="$emit('stop')">
         <span class="sq" />
       </button>
@@ -44,19 +103,69 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
+import { useVoiceInput } from '@/composables/useVoiceInput'
 
 const THINK = { off: '快速', medium: '标准', high: '深入' }
-const THINK_HINT = { off: '简单查询，回复最快', medium: '大多数业务', high: '复杂分析与多步办理' }
+const THINK_HINT = { off: '简单查询，回复最快', medium: '大多数业务与分析', high: '复杂推演、多步办理与画图' }
+
 const model = defineModel({ type: String, default: '' })
 const selectedModel = defineModel('selectedModel', { type: String, default: '' })
 const thinking = defineModel('thinking', { type: String, default: 'medium' })
-const props = defineProps({ attachments: { type: Array, default: () => [] }, models: { type: Array, default: () => [] },
-  disabled: Boolean, executing: Boolean, uploading: Boolean, canAttach: Boolean, hero: Boolean })
+const props = defineProps({
+  attachments: { type: Array, default: () => [] },
+  models: { type: Array, default: () => [] },
+  modelCatalog: { type: Array, default: () => [] },
+  disabled: Boolean,
+  executing: Boolean,
+  uploading: Boolean,
+  canAttach: Boolean,
+  hero: Boolean,
+})
 const emit = defineEmits(['send', 'stop', 'attach', 'files', 'remove', 'options'])
+
 const box = ref()
 const drag = ref(false)
-const modelLabel = computed(() => (selectedModel.value || props.models[0] || '').replace(/^deepseek-/, 'DeepSeek ').replace(/^claude-/, 'Claude '))
-const placeholder = computed(() => props.executing ? '可以补充要求…' : props.hero ? '向小聚提问，或交代一件事' : '继续向小聚提问')
+
+const voice = useVoiceInput({
+  onFinalText: (chunk) => {
+    const cur = model.value || ''
+    const sep = cur && !/[\s，。！？、；：]$/.test(cur) ? ' ' : ''
+    model.value = `${cur}${sep}${chunk}`
+    nextTick(() => { grow(); box.value?.focus() })
+  },
+})
+
+const displayModels = computed(() => {
+  if (props.modelCatalog?.length) return props.modelCatalog
+  return (props.models || []).map((id) => ({
+    id,
+    name: id.replace(/^deepseek-/, 'DeepSeek ').replace(/^claude-/, 'Claude '),
+    vendor: '',
+    badge: '',
+    desc: '',
+  }))
+})
+
+const activeModelId = computed(() => selectedModel.value || displayModels.value[0]?.id || '')
+const modelLabel = computed(() => {
+  const hit = displayModels.value.find((m) => m.id === activeModelId.value)
+  if (hit?.name) return hit.name
+  return activeModelId.value.replace(/^deepseek-/, 'DeepSeek ').replace(/^claude-/, 'Claude ')
+})
+const placeholder = computed(() => props.executing
+  ? '可以补充要求，或点击麦克风语音补充…'
+  : props.hero
+    ? '向小聚提问、语音口述，或交代一项跨模块任务（查数、画图、出报表、办业务）'
+    : '继续向小聚提问，支持语音输入或拖入文件')
+
+function formatDuration(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+function toggleVoice() { voice.toggle() }
+function stopVoice() { voice.stop(); nextTick(() => box.value?.focus()) }
 
 function grow() {
   const el = box.value
@@ -71,7 +180,10 @@ function onEnter(e) {
   e.preventDefault()
   send()
 }
-function send() { if (model.value.trim() && !props.disabled) emit('send') }
+function send() {
+  if (voice.listening.value) voice.stop()
+  if (model.value.trim() && !props.disabled) emit('send')
+}
 function onDrop(e) { drag.value = false; if (props.canAttach && e.dataTransfer?.files?.length) emit('files', e.dataTransfer.files) }
 function onPaste(e) {
   const files = [...(e.clipboardData?.files || [])]
@@ -82,27 +194,81 @@ function onOption(c) {
   if (c.model) selectedModel.value = c.model
   emit('options')
 }
-defineExpose({ focus: () => box.value?.focus() })
+defineExpose({ focus: () => box.value?.focus(), toggleVoice })
 </script>
 
 <style scoped>
-.composer { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 10px 18px; border: 1px solid #e3e3e3; border-radius: 26px; background: var(--jc-surface); box-shadow: 0 2px 8px rgba(0, 0, 0, .035); transition: border-color .15s, box-shadow .15s; }
-.composer:focus-within { border-color: #c7c7c7; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
+.composer {
+  position: relative; display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 12px 10px 18px; border: 1px solid #dfdCD4; border-radius: 24px;
+  background: var(--jc-surface);
+  box-shadow: 0 3px 14px rgba(27, 50, 117, .055);
+  transition: border-color .16s, box-shadow .16s;
+}
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--jc-brand) 50%, var(--jc-line));
+  box-shadow: 0 4px 18px rgba(27, 50, 117, .1);
+}
+.composer.recording {
+  border-color: #d64545;
+  box-shadow: 0 4px 18px rgba(214, 69, 69, .14);
+}
 .composer.large textarea { min-height: 52px; }
-textarea { width: 100%; min-height: 26px; overflow-y: hidden; max-height: 240px; padding: 4px 2px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--jc-ink); font: inherit; font-size: 15px; line-height: 1.6; }
+
+.voice-bar {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px;
+  border-radius: 12px; background: #fdf2f2; border: 1px solid #f5cfcf;
+  color: #a63d32; font-size: 12.5px;
+}
+.voice-waves { display: inline-flex; align-items: center; gap: 2.5px; height: 14px; flex-shrink: 0; }
+.voice-waves i { width: 2.5px; height: 6px; border-radius: 2px; background: #d64545; animation: wave 1s ease-in-out infinite; }
+.voice-waves i:nth-child(2) { animation-delay: .15s; }
+.voice-waves i:nth-child(3) { animation-delay: .3s; }
+.voice-waves i:nth-child(4) { animation-delay: .45s; }
+@keyframes wave { 0%, 100% { height: 5px; opacity: .55; } 50% { height: 14px; opacity: 1; } }
+.voice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-done {
+  flex-shrink: 0; padding: 3px 10px; border: 0; border-radius: 999px;
+  background: #d64545; color: #fff; font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.voice-done:hover { background: #b93636; }
+
+textarea {
+  width: 100%; min-height: 26px; overflow-y: hidden; max-height: 240px; padding: 4px 2px 0;
+  border: 0; outline: none; resize: none; background: transparent; color: var(--jc-ink);
+  font: inherit; font-size: 15px; line-height: 1.6;
+}
 textarea::placeholder { color: var(--jc-ink-3); }
 .bar { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .sp { flex: 1; }
-.tool, .chip { display: inline-flex; align-items: center; gap: 5px; height: 32px; border: 0; background: transparent; color: var(--jc-ink-2); border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer; }
-.tool { width: 32px; flex-shrink: 0; justify-content: center; }
-.chip { padding: 0 6px; max-width: 100%; min-width: 0; }
-.bar :deep(.el-dropdown) { min-width: 0; max-width: calc(100% - 78px); }
-.model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool, .chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 32px; border: 0;
+  background: transparent; color: var(--jc-ink-2); border-radius: 9px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.tool { min-width: 32px; padding: 0 7px; flex-shrink: 0; justify-content: center; }
+.voice-btn.active {
+  background: #fdf2f2; color: #d64545; padding: 0 10px;
+  box-shadow: inset 0 0 0 1px #f2bcbc;
+}
+.voice-sec { font-size: 11.5px; font-weight: 600; }
+.chip {
+  padding: 0 9px; max-width: 100%; min-width: 0;
+  background: var(--jc-surface-2); border: 1px solid var(--jc-line-2);
+}
+.model-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--jc-up); flex-shrink: 0; }
+.bar :deep(.el-dropdown) { min-width: 0; max-width: calc(100% - 116px); }
+.model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--jc-ink); }
 .thinking { padding-left: 7px; margin-left: 2px; border-left: 1px solid var(--jc-line); color: var(--jc-ink-3); white-space: nowrap; }
 .chip svg { flex-shrink: 0; }
-.tool:hover:not(:disabled), .chip:hover:not(:disabled) { background: var(--jc-surface-2); color: var(--jc-ink); }
+.tool:hover:not(:disabled), .chip:hover:not(:disabled) { background: var(--jc-brand-50); color: var(--jc-brand); border-color: color-mix(in srgb, var(--jc-brand) 25%, var(--jc-line)); }
+.voice-btn.active:hover:not(:disabled) { background: #fbe4e4; color: #b93636; }
 .tool:disabled, .chip:disabled { opacity: .45; cursor: not-allowed; }
-.send { flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--jc-ink); color: #fff; cursor: pointer; transition: opacity .15s, transform .1s; }
+.send {
+  flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px;
+  border: 0; border-radius: 50%; background: var(--jc-brand); color: #fff; cursor: pointer;
+  transition: opacity .15s, transform .1s, background .15s;
+}
+.send:hover:not(:disabled) { background: var(--jc-brand-600); }
 .send:disabled { background: #ececec; color: #aaa; cursor: not-allowed; }
 .send:not(:disabled):active { transform: scale(.94); }
 .send.stop { background: var(--jc-ink); }
@@ -111,10 +277,27 @@ textarea::placeholder { color: var(--jc-ink-3); }
 .file { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; padding: 4px 6px 4px 8px; border: 1px solid var(--jc-line-2); border-radius: 8px; background: var(--jc-surface-2); color: var(--jc-ink-2); font-size: 12px; }
 .fn { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file button { border: 0; background: transparent; color: var(--jc-ink-3); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
-.drop { position: absolute; inset: 0; display: grid; place-items: center; border: 1.5px dashed var(--jc-brand); border-radius: 26px; background: color-mix(in srgb, var(--jc-brand-50) 85%, transparent); color: var(--jc-brand); font-size: 14px; pointer-events: none; }
+.drop { position: absolute; inset: 0; display: grid; place-items: center; border: 1.5px dashed var(--jc-brand); border-radius: 24px; background: color-mix(in srgb, var(--jc-brand-50) 88%, transparent); color: var(--jc-brand); font-size: 14px; pointer-events: none; }
 .spin { width: 14px; height: 14px; border: 1.6px solid var(--jc-line); border-top-color: var(--jc-brand); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-:deep(.on) { color: var(--jc-brand); font-weight: 500; }
-.hint { margin-left: 10px; color: var(--jc-ink-3); font-size: 11px; }
-@media (max-width: 640px) { textarea { font-size: 16px; } .composer { padding: 12px 10px 9px 14px; border-radius: 24px; } }
+
+.menu-sec-hd { padding: 6px 14px 4px; font-size: 11px; font-weight: 600; color: var(--jc-ink-3); letter-spacing: .04em; }
+.menu-sec-hd.divided { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--jc-line-2); }
+.think-opt { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 14px; }
+.model-opt { display: flex; flex-direction: column; gap: 2px; padding: 2px 0; max-width: 310px; }
+.model-opt-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.model-opt-top b { font-size: 13px; font-weight: 600; }
+.m-badge { padding: 0 6px; border-radius: 4px; background: var(--jc-brand-50); color: var(--jc-brand); font-size: 10.5px; line-height: 18px; }
+.m-vendor { color: var(--jc-ink-3); font-size: 11px; margin-left: auto; }
+.m-desc { color: var(--jc-ink-3); font-size: 11px; line-height: 1.4; white-space: normal; }
+:deep(.on) { color: var(--jc-brand); font-weight: 500; background: color-mix(in srgb, var(--jc-brand-50) 60%, transparent); }
+.hint { color: var(--jc-ink-3); font-size: 11px; }
+
+@media (max-width: 640px) {
+  textarea { font-size: 16px; }
+  .composer { padding: 12px 10px 9px 14px; border-radius: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-waves i, .spin { animation: none; }
+}
 </style>

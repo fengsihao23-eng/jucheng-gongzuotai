@@ -42,7 +42,25 @@
         <span class="jc-muted jc-small today">{{ today }}</span>
         <el-button v-if="syncModule" text class="sync-entry" :icon="Connection" @click="router.push({ name: 'wecom-sync', params: { module: syncModule } })">企微同步</el-button>
         <el-button text class="password-entry" @click="router.push('/account')">修改密码</el-button>
-        <el-button v-if="!profile?.starter_access || auth.hasMenu('portal')" class="assistant-entry" @click="assistant.open()">小聚</el-button>
+        <div v-if="!profile?.starter_access || auth.hasMenu('portal')" class="xj-entry-group">
+          <button
+            type="button"
+            class="xj-copilot-btn"
+            title="呼出右侧小聚智能副驾（Alt+J · 支持语音与画图）"
+            @click="assistant.openDrawer()"
+          >
+            <span class="xj-trigger-dot" aria-hidden="true" />
+            <span>小聚副驾</span>
+          </button>
+          <button
+            type="button"
+            class="assistant-entry xj-full-btn"
+            title="进入全屏小聚工作台"
+            @click="assistant.open()"
+          >
+            小聚
+          </button>
+        </div>
         <el-popover placement="bottom-end" :width="360" trigger="click" @show="loadNotify">
           <template #reference>
             <button class="icon-btn" aria-label="消息通知">
@@ -86,6 +104,7 @@
         <RecordRouteOutlet />
       </main>
     </div>
+    <XiaojuDrawer v-if="!profile?.starter_access || auth.hasMenu('portal')" />
   </div>
 </template>
 
@@ -100,6 +119,7 @@ import { MENU_GROUPS, canSeeMenu } from '@/config/menu'
 import { fromNow } from '@/utils/format'
 import { useAssistant } from '@/store/assistant'
 import RecordRouteOutlet from '@/components/records/RecordRouteOutlet.vue'
+import XiaojuDrawer from '@/components/XiaojuDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -185,14 +205,21 @@ async function onCmd(c) {
   } else router.push('/' + c)
 }
 
+function onGlobalKey(e) {
+  if (e.altKey && e.key.toLowerCase() === 'j' && (!profile.value?.starter_access || auth.hasMenu('portal'))) {
+    e.preventDefault()
+    assistant.drawerOpen = !assistant.drawerOpen
+  }
+}
 let timer
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKey)
   pollUnread()
   loadAlarmEntry()
   timer = setInterval(pollUnread, 60000)
   try { mode.value = (await fetch('/health').then((r) => r.json())).mode } catch { /* ignore */ }
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => { window.removeEventListener('keydown', onGlobalKey); clearInterval(timer) })
 </script>
 
 <style scoped>
@@ -232,6 +259,23 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
 .sep { margin: 0 8px; color: var(--jc-ink-4); }
 .icon-btn { position: relative; border: 0; background: transparent; color: var(--jc-ink-2); cursor: pointer; padding: 6px; border-radius: 6px; display: flex; }
 .icon-btn:hover { background: var(--jc-surface); }
+.xj-entry-group {
+  display: inline-flex; align-items: center; border-radius: 999px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--jc-brand) 30%, var(--jc-line));
+  box-shadow: 0 2px 8px rgba(27, 50, 117, .16);
+}
+.xj-copilot-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px 0 12px;
+  border: 0; background: linear-gradient(135deg, var(--jc-brand), #2c4fa8); color: #fff;
+  font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: opacity .15s;
+}
+.xj-copilot-btn:hover { opacity: .92; }
+.xj-full-btn {
+  height: 32px; padding: 0 11px; border: 0; border-left: 1px solid rgba(255, 255, 255, .24);
+  background: var(--jc-surface); color: var(--jc-brand); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+}
+.xj-full-btn:hover { background: var(--jc-brand-50); }
+.xj-trigger-dot { width: 6px; height: 6px; border-radius: 50%; background: #7ff0b6; box-shadow: 0 0 6px rgba(127, 240, 182, .8); }
 .badge { position: absolute; top: 0; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--jc-down); color: #fff; font-size: 10px; font-style: normal; line-height: 16px; text-align: center; }
 .me { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--jc-brand); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; }
@@ -253,6 +297,8 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
   .top { gap: 8px; }
   .top .password-entry { display: none; }
   .top .sync-entry { padding-inline: 5px; }
+  .xj-copilot-btn { padding: 0 8px; font-size: 12px; }
+  .xj-full-btn { padding: 0 8px; font-size: 12px; }
   .sync-layout .me-t, .sync-layout .top .jc-spacer { display: none; }
   .sync-layout .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .me-t, :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .top .jc-spacer { display: none; }

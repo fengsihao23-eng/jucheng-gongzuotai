@@ -58,6 +58,47 @@ TOOL_SPECS = [
     spec("run_cli", "直接调用本机接入 CLI 获取 --help 或 --version。传入独立参数数组，无需用户手动运行命令；连接操作使用 API 和配置工具。", {
         "program": {"type": "string", "enum": list(CLI_NAMES)}, "args": {"type": "array", "items": {"type": "string"}, "maxItems": 5}}, ["program", "args"]),
     spec("find_page", "查找用户有权访问的工作台页面，返回可点击的操作入口。", {"query": {"type": "string", "maxLength": 200}}, ["query"]),
+    spec("render_chart_artifact", "在对话回复中渲染可交互 ECharts 可视化图表（柱状图 bar / 折线图 line / 饼环图 pie / 横向排行 horizontal_bar）。仅用于可视化已从业务接口核查的真实数据，禁止编造数字。", {
+        "title": {"type": "string", "maxLength": 120},
+        "subtitle": {"type": "string", "maxLength": 160},
+        "chartType": {"type": "string", "enum": ["bar", "line", "pie", "horizontal_bar"]},
+        "unit": {"type": "string", "maxLength": 24},
+        "categories": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+        "series": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "maxLength": 60},
+                "data": {"type": "array", "items": {"type": "number"}, "maxItems": 50},
+            },
+            "required": ["name", "data"],
+            "additionalProperties": False,
+        }},
+    }, ["title", "chartType", "categories", "series"]),
+    spec("render_table_artifact", "在对话回复中渲染带顶部 KPI 指标卡与一键导出 CSV 的企业级结构化数据报表。仅用于呈现已从业务接口核查的真实数据，禁止编造数字。", {
+        "title": {"type": "string", "maxLength": 120},
+        "subtitle": {"type": "string", "maxLength": 160},
+        "kpis": {"type": "array", "maxItems": 6, "items": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "maxLength": 40},
+                "value": {"type": "string", "maxLength": 48},
+                "tone": {"type": "string", "enum": ["default", "up", "warn", "down", "success", "warning", "danger"]},
+            },
+            "required": ["label", "value"],
+            "additionalProperties": False,
+        }},
+        "columns": {"type": "array", "minItems": 1, "maxItems": 20, "items": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "maxLength": 48},
+                "title": {"type": "string", "maxLength": 48},
+                "align": {"type": "string", "enum": ["left", "right", "center"]},
+            },
+            "required": ["key", "title"],
+            "additionalProperties": False,
+        }},
+        "rows": {"type": "array", "maxItems": 200, "items": {"type": "object", "additionalProperties": True}},
+    }, ["title", "columns", "rows"]),
 ]
 
 
@@ -129,6 +170,7 @@ class XiaoJuTools:
         self.allow_writes = allow_writes
         self.outcomes = []
         self.links = []
+        self.artifacts = []
         self.task_id, self.workflow_id, self.intent = task_id, workflow_id, intent
         self._business = None
         self.business_errors = []
@@ -189,7 +231,7 @@ class XiaoJuTools:
                     return {"ok": False, "message": "当前账号无法查看和使用工作台，请联系管理员单独配置权限"}
                 if self._credential_version != password_version(user.password_hash):
                     return {"ok": False, "message": "账号密码已更新，请重新发起任务"}
-                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result"}:
+                if not build_principal(user).is_admin and name not in {"inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy", "list_business_capabilities", "describe_business_operation", "execute_business_operation", "read_business_action", "read_business_result", "render_chart_artifact", "render_table_artifact"}:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
             result = getattr(self, name)(**args)
             # 即使工具返回意外字段，也不允许凭证穿过进程边界。
@@ -410,6 +452,81 @@ class XiaoJuTools:
                      if p.has_menu(menu) and (title in query or any(alias in query for alias in aliases))]
         self.links.extend(link for link in found if link not in self.links)
         return {"ok": bool(found), "links": found, "message": "仅返回当前账号可访问的页面"}
+
+    def render_chart_artifact(self, title, chartType, categories, series, subtitle="", unit=""):
+        if len(self.artifacts) >= 12:
+            return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
+        ctype = chartType if chartType in {"bar", "line", "pie", "horizontal_bar"} else "bar"
+        clean_cats = [redact(str(c))[:60] for c in (categories or [])[:50]]
+        if not clean_cats:
+            return {"ok": False, "message": "图表缺少有效类目数据"}
+        clean_series = []
+        for s in (series or [])[:8]:
+            if not isinstance(s, dict):
+                continue
+            vals = []
+            for v in (s.get("data") or [])[:len(clean_cats)]:
+                try:
+                    vals.append(float(v))
+                except (TypeError, ValueError):
+                    vals.append(0.0)
+            clean_series.append({"name": redact(str(s.get("name") or title))[:60], "data": vals})
+        if not clean_series:
+            return {"ok": False, "message": "图表缺少有效数据系列"}
+        artifact = {
+            "id": f"art_{secrets.token_hex(6)}",
+            "type": "chart",
+            "title": redact(str(title))[:120],
+            "subtitle": redact(str(subtitle or ""))[:160],
+            "chartType": ctype,
+            "unit": redact(str(unit or ""))[:24],
+            "categories": clean_cats,
+            "series": clean_series,
+        }
+        self.artifacts.append(artifact)
+        return {"ok": True, "rendered": True, "artifact_id": artifact["id"], "message": f"已渲染交互式图表《{artifact['title']}》"}
+
+    def render_table_artifact(self, title, columns, rows, subtitle="", kpis=None):
+        if len(self.artifacts) >= 12:
+            return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
+        tone_map = {"success": "up", "warning": "warn", "danger": "down", "up": "up", "warn": "warn", "down": "down", "default": "default"}
+        clean_kpis = []
+        for k in (kpis or [])[:6]:
+            if isinstance(k, dict) and k.get("label") and k.get("value") is not None:
+                clean_kpis.append({
+                    "label": redact(str(k["label"]))[:40],
+                    "value": redact(str(k["value"]))[:48],
+                    "tone": tone_map.get(str(k.get("tone") or "default"), "default"),
+                })
+        clean_cols = []
+        for c in (columns or [])[:20]:
+            if isinstance(c, dict) and c.get("key") and c.get("title"):
+                align = c.get("align") if c.get("align") in {"left", "right", "center"} else "left"
+                clean_cols.append({"key": str(c["key"])[:48], "title": redact(str(c["title"]))[:48], "align": align})
+        if not clean_cols:
+            return {"ok": False, "message": "报表缺少有效列定义"}
+        col_keys = [c["key"] for c in clean_cols]
+        clean_rows = []
+        for r in (rows or [])[:200]:
+            if not isinstance(r, dict):
+                continue
+            row_out = {}
+            for key in col_keys:
+                val = r.get(key, "")
+                row_out[key] = "" if val is None else (val if isinstance(val, (int, float, bool)) else redact(str(val))[:240])
+            clean_rows.append(row_out)
+        artifact = {
+            "id": f"art_{secrets.token_hex(6)}",
+            "type": "table",
+            "title": redact(str(title))[:120],
+            "subtitle": redact(str(subtitle or ""))[:160],
+            "kpis": clean_kpis,
+            "columns": clean_cols,
+            "rows": clean_rows,
+        }
+        self.artifacts.append(artifact)
+        return {"ok": True, "rendered": True, "artifact_id": artifact["id"], "rowCount": len(clean_rows),
+                "message": f"已生成结构化报表《{artifact['title']}》（{len(clean_rows)} 行）"}
 
 
 def check_mcp(endpoint: str, token: str) -> dict:

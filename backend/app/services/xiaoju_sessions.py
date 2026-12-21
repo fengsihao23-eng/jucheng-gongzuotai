@@ -113,8 +113,88 @@ def refresh_connection_scope(user_id, session_id):
         save(value)
 
 
+AUTHORIZED_MODEL_CATALOG = [
+    {
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek v4.1 Flash (1214)",
+        "vendor": "DeepSeek",
+        "badge": "默认旗舰",
+        "desc": "最新 1214 推理旗舰，极速响应 + 强工具调用 + 深度思维链",
+        "reasoning": True,
+    },
+    {
+        "id": "qwen3.8-max",
+        "name": "Qwen 3.8 Max",
+        "vendor": "通义千问",
+        "badge": "综合旗舰",
+        "desc": "中文公文、经营分析与复杂多步业务规划旗舰模型",
+        "reasoning": True,
+    },
+    {
+        "id": "kimi-k3.1-pro",
+        "name": "Kimi K3.1 Pro",
+        "vendor": "月之暗面",
+        "badge": "长文推理",
+        "desc": "超长上下文知识汇总、合同排雷与深度方案写作专家",
+        "reasoning": True,
+    },
+    {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "vendor": "MiniMax",
+        "badge": "新一代主力",
+        "desc": "均衡高效的多轮业务对话与多工具编排模型",
+        "reasoning": True,
+    },
+    {
+        "id": "glm-5.3-flashx",
+        "name": "GLM-5.3 FlashX",
+        "vendor": "智谱 AI",
+        "badge": "极速低延迟",
+        "desc": "低延迟快速响应与高频日常业务查询执行模型",
+        "reasoning": True,
+    },
+    {
+        "id": "deepseek-v4.1-flash-1017",
+        "name": "DeepSeek v4.1 Flash (1017)",
+        "vendor": "DeepSeek",
+        "badge": "稳定长测",
+        "desc": "DeepSeek v4.1 1017 稳定长测版本",
+        "reasoning": True,
+    },
+    {
+        "id": "kimi-k3",
+        "name": "Kimi K3",
+        "vendor": "月之暗面",
+        "badge": "经典均衡",
+        "desc": "Kimi K3 经典长上下文对话与知识整理模型",
+        "reasoning": True,
+    },
+]
+_MODEL_META_BY_ID = {item["id"]: item for item in AUTHORIZED_MODEL_CATALOG}
+
+
+def model_meta(model_id: str) -> dict:
+    clean = str(model_id or "").strip()
+    if clean in _MODEL_META_BY_ID:
+        return dict(_MODEL_META_BY_ID[clean])
+    return {
+        "id": clean,
+        "name": clean,
+        "vendor": "授权网关",
+        "badge": "已启用",
+        "desc": "管理员已启用的大模型",
+        "reasoning": True,
+    }
+
+
 def models():
-    return list(dict.fromkeys(x.strip() for x in (settings.assistant_models or settings.llm_model or "deepseek-v4.1-flash-1017").split(",") if x.strip()))
+    raw = settings.assistant_models or settings.llm_model or "deepseek-v4.1-flash-1214"
+    return list(dict.fromkeys(x.strip() for x in raw.split(",") if x.strip()))
+
+
+def model_catalog():
+    return [model_meta(m) for m in models()]
 
 
 def validate_options(model=None, thinking=None):

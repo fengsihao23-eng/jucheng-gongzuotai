@@ -1,4 +1,4 @@
-<!-- 工作过程默认收起，用一行呈现当前步骤；按需展开时间线，结束后自动收起。 -->
+<!-- 工作过程默认收起，用一行呈现当前步骤；按需展开时间线（含步骤分类徽标与精确耗时），结束后自动收起。 -->
 <template>
   <div class="proc execution-card" :class="[state, { open }]" :data-task-id="task.id" :data-task-state="task.state">
     <button type="button" class="proc-hd" :aria-expanded="open" :aria-controls="`process-${task.id}`" @click="open = !open">
@@ -8,7 +8,7 @@
         <svg v-else viewBox="0 0 16 16" width="14" height="14"><path d="M8 4.5v4.2M8 11.3v.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
       </span>
       <span class="ttl" :title="title">{{ title }}</span>
-      <span class="meta">{{ meta }}</span>
+      <span v-if="meta" class="meta jc-num">{{ meta }}</span>
       <svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M5 6.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button>
     <div v-show="open" :id="`process-${task.id}`" class="proc-bd">
@@ -16,10 +16,16 @@
         <li v-for="(s, i) in task.steps" :key="i" :class="s.state">
           <span class="dot" aria-hidden="true" />
           <div class="body">
-            <span class="lbl">{{ s.label }}</span>
+            <div class="lbl-row">
+              <span class="lbl">{{ s.label }}</span>
+              <span v-if="stepKind(s)" class="kind" :class="stepKind(s).tone">{{ stepKind(s).text }}</span>
+            </div>
             <span v-if="s.message" class="msg">{{ s.message }}</span>
           </div>
-          <span class="st">{{ s.state === 'running' ? '进行中' : s.state === 'succeeded' ? '完成' : '待处理' }}</span>
+          <div class="right-meta">
+            <span v-if="s.duration_ms" class="dur jc-num">{{ formatMs(s.duration_ms) }}</span>
+            <span class="st">{{ s.state === 'running' ? '进行中' : s.state === 'succeeded' ? '完成' : '待处理' }}</span>
+          </div>
         </li>
       </ol>
       <p v-else class="empty">{{ live ? '正在理解你的需求，准备执行…' : '本轮没有额外的执行步骤。' }}</p>
@@ -53,34 +59,56 @@ const meta = computed(() => {
   if (!props.live && sec > 0) parts.push(sec >= 60 ? `${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `${sec} 秒`)
   return parts.join(' · ')
 })
+function formatMs(ms) {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
+}
+function stepKind(s) {
+  if (s.tool === 'render_chart_artifact') return { text: '图表', tone: 'brand' }
+  if (s.tool === 'render_table_artifact') return { text: '报表', tone: 'up' }
+  if (s.tool === 'workspace_tool') return { text: '沙箱文件', tone: 'info' }
+  if (s.tool === 'execute_business_operation') return { text: '业务接口', tone: 'brand' }
+  return null
+}
 </script>
 
 <style scoped>
-.proc { margin: 0 0 20px; font-size: 13px; }
-.proc-hd { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 30px; margin-left: -5px; padding: 4px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--jc-ink-3); font: inherit; text-align: left; cursor: pointer; }
-.proc-hd:hover { background: #f5f5f5; color: var(--jc-ink); }
+.proc { margin: 0 0 16px; font-size: 13px; }
+.proc-hd {
+  display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;
+  min-height: 30px; padding: 4px 10px 4px 8px; border: 1px solid var(--jc-line-2); border-radius: 999px;
+  background: var(--jc-surface-2); color: var(--jc-ink-2); font: inherit; text-align: left; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.proc-hd:hover { background: var(--jc-surface); border-color: var(--jc-line); color: var(--jc-ink); }
 .ic { flex-shrink: 0; display: grid; place-items: center; width: 15px; height: 15px; color: var(--jc-up); }
 .failed .ic, .cancelled .ic, .waiting_input .ic, .waiting_admin .ic, .awaiting_confirmation .ic, .partial .ic { color: var(--jc-warn); }
 .spin { width: 12px; height: 12px; border: 1.6px solid var(--jc-line); border-top-color: var(--jc-brand); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.ttl { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.running .ttl { color: var(--jc-ink-2); }
-.meta { color: var(--jc-ink-3); font-size: 12px; white-space: nowrap; }
+.ttl { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.running .ttl { color: var(--jc-brand); }
+.meta { color: var(--jc-ink-3); font-size: 11.5px; white-space: nowrap; }
 .chev { color: var(--jc-ink-3); transition: transform .15s; }
 .open .chev { transform: rotate(180deg); }
-.proc-bd { margin-top: 8px; padding: 0 12px 2px 30px; }
+.proc-bd { margin-top: 8px; padding: 8px 14px 8px 30px; border: 1px solid var(--jc-line-2); border-radius: 12px; background: #fcfcfb; }
 .steps { list-style: none; margin: 0; padding: 0; position: relative; }
 .steps::before { content: ''; position: absolute; left: -17px; top: 8px; bottom: 8px; width: 1px; background: var(--jc-line); }
 .steps li { position: relative; display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
-.dot { position: absolute; left: -20px; top: 12px; width: 7px; height: 7px; border-radius: 50%; background: var(--jc-line); box-shadow: 0 0 0 3px #fff; }
+.dot { position: absolute; left: -20px; top: 12px; width: 7px; height: 7px; border-radius: 50%; background: var(--jc-line); box-shadow: 0 0 0 3px #fcfcfb; }
 .succeeded .dot { background: var(--jc-up); }
 .running .dot { background: var(--jc-brand); animation: pulse 1.2s ease-in-out infinite; }
 .pending .dot { background: var(--jc-warn); }
 @keyframes pulse { 50% { opacity: .35; } }
 .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.lbl { color: var(--jc-ink); }
-.msg { color: var(--jc-ink-3); font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.st { color: var(--jc-ink-3); font-size: 11px; white-space: nowrap; padding-top: 2px; }
+.lbl-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lbl { color: var(--jc-ink); font-weight: 500; }
+.kind { padding: 0 6px; border-radius: 4px; font-size: 10.5px; line-height: 17px; }
+.kind.brand { background: var(--jc-brand-50); color: var(--jc-brand); }
+.kind.up { background: var(--jc-up-bg); color: var(--jc-up); }
+.kind.info { background: var(--jc-info-bg); color: var(--jc-info); }
+.msg { color: var(--jc-ink-3); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.right-meta { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding-top: 2px; }
+.dur { color: var(--jc-ink-4); font-size: 11px; }
+.st { color: var(--jc-ink-3); font-size: 11px; white-space: nowrap; }
 .empty, .warn { margin: 6px 0; color: var(--jc-ink-3); font-size: 12px; }
 .warn { color: var(--jc-warn); }
 @media (prefers-reduced-motion: reduce) { .spin, .running .dot { animation: none; } .chev { transition: none; } }

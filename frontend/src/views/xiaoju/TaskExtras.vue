@@ -1,4 +1,4 @@
-<!-- 一次任务的附属内容。part=outcomes：接入类结果（放在工作过程里）；part=business：确认单、业务回执、工作文件（放在回复下方）。 -->
+<!-- 一次任务的附属内容。part=outcomes：接入类结果（放在工作过程里）；part=business：交互式图表/报表工件、确认单、业务回执、工作文件（放在回复下方）。 -->
 <template>
   <template v-if="part === 'outcomes'">
     <div v-for="o in task.outcomes || []" :key="o.provider" class="outcome">
@@ -18,6 +18,9 @@
     </div>
   </template>
   <template v-else>
+    <!-- 交互式 ECharts 图表与 KPI/CSV 报表工件 -->
+    <ArtifactDeck v-if="task.artifacts?.length" :artifacts="task.artifacts" :compact="compact" />
+
     <div v-if="task.business_actions?.length || task.business_results?.length || task.business_errors?.length" class="biz">
       <BusinessActionCard v-for="a in task.business_actions || []" :key="a.id" :action="a" :disabled="x.busy" @decision="x.handleDecision" />
       <details v-if="task.business_results?.length" class="receipts">
@@ -47,8 +50,13 @@ import { computed, inject } from 'vue'
 import { openFile } from '@/api/client'
 import BusinessActionCard from '@/components/BusinessActionCard.vue'
 import BusinessResultCard from '@/components/BusinessResultCard.vue'
+import ArtifactDeck from './ArtifactDeck.vue'
 
-const props = defineProps({ task: { type: Object, required: true }, part: { type: String, default: 'business' } })
+const props = defineProps({
+  task: { type: Object, required: true },
+  part: { type: String, default: 'business' },
+  compact: Boolean,
+})
 const x = inject('xiaoju')
 const downloadableFiles = computed(() => {
   const business = (props.task.business_results || []).flatMap((result) => result.files || []).filter((file) => file.url)
@@ -87,8 +95,8 @@ ol.sub { padding-left: 18px; margin: 4px 0; }
 .receipts[open] summary { margin-bottom: 4px; }
 .err { color: var(--jc-down); font-size: 13px; line-height: 1.8; }
 .files { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-.file-card { display: flex; align-items: center; gap: 11px; width: 300px; max-width: 100%; padding: 12px 14px; border: 1px solid var(--jc-line); border-radius: 14px; background: var(--jc-surface); color: var(--jc-ink); font: inherit; text-align: left; cursor: pointer; }
-.file-card:hover { background: #fafafa; border-color: #cfcfcf; }
+.file-card { display: flex; align-items: center; gap: 11px; width: 300px; max-width: 100%; padding: 12px 14px; border: 1px solid var(--jc-line); border-radius: 14px; background: var(--jc-surface); color: var(--jc-ink); font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, transform .12s, box-shadow .15s; }
+.file-card:hover { background: #fafafa; border-color: color-mix(in srgb, var(--jc-brand) 35%, var(--jc-line)); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(27, 50, 117, .06); }
 .file-icon { flex-shrink: 0; display: grid; place-items: center; width: 38px; height: 42px; border-radius: 9px; background: #f0f0f3; color: #757580; }
 .file-icon.xlsx, .file-icon.csv { background: #edf5ef; color: #388454; }
 .file-icon.docx { background: #edf2fa; color: #4879b4; }

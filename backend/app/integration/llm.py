@@ -34,6 +34,8 @@ def vision_enabled() -> bool:
 
 def _endpoint() -> str:
     base = settings.llm_base_url.rstrip("/")
+    if base.endswith("/messages"):
+        base = base[:-len("/messages")]
     return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
 
 

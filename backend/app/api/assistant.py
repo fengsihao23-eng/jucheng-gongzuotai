@@ -61,6 +61,16 @@ class ChatBody(BaseModel):
     action: Literal["prompt", "compact"] = "prompt"
 
 
+class PingBody(BaseModel):
+    model: str | None = Field(default=None, max_length=120)
+
+
+@router.post("/ping")
+def ping_assistant(body: PingBody, p: Principal = Depends(get_principal)):
+    from app.services.xiaoju_service import ping_model
+    return ok(ping_model(body.model))
+
+
 @router.post("/chat")
 def chat(body: ChatBody, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     return ok(service.chat(body.message.strip(), body.context, p, db=db))
@@ -165,7 +175,7 @@ async def stream_task(task_id: str, request: Request):
                     yield ": keepalive\n\n"
                 if task["state"] in TERMINAL:
                     return
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.25)
             except BizError:
                 yield 'event: error\ndata: {"message":"当前任务已不可访问，请新建对话。"}\n\n'
                 return
