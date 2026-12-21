@@ -38,7 +38,9 @@ def test_node_evidence_permissions_and_completion(client, login, db, setup):
     path = f"{BASE}/tasks/{task['id']}"
     body = {"content": "需求已确认", "status": "doing", "node_id": task["nodes"][0]["id"],
             "completed_node_ids": [task["nodes"][0]["id"]], "expected_revision": task["revision"]}
-    assert client.post(path + "/feedback", headers=login("xuhao"), json=body).status_code == 403
+    # 团队权限已开放给有反馈按钮的项目成员；团队外仍不能反馈。
+    assert data(client.get(path, headers=login("xuhao")))["can_feedback"]
+    assert client.post(path + "/feedback", headers=login("chenjing"), json=body).status_code == 404
     assert client.post(path + "/feedback", headers=login("xiekai"), json=body | {"node_id": 9999999}).status_code == 400
     result = data(client.post(path + "/feedback", headers=login("xiekai"), json=body))
     event = result["updates"][0]

@@ -5,6 +5,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -70,11 +71,20 @@ def _fixture_pdf(ext, content):
         source.write_bytes(content)
         exporter = "impress" if ext.startswith("ppt") else "writer"
         options = '{"ExportHiddenSlides":{"type":"boolean","value":"true"},"UseLosslessCompression":{"type":"boolean","value":"true"}}'
+        env = {"PATH": os.environ["PATH"], "HOME": temp, "LANG": "en_US.UTF-8"}
+        if sys.platform == "darwin":
+            # 独立的 macOS 无界面安装可能缺少系统字体配置，导致能提取文字却渲染出空白。
+            fonts = path / "fonts.conf"
+            fonts.write_text("""<fontconfig>
+                <dir>/System/Library/Fonts</dir>
+                <dir>/System/Library/AssetsV2/com_apple_MobileAsset_Font8</dir>
+                <cachedir prefix="xdg">fontconfig</cachedir>
+                </fontconfig>""")
+            env["FONTCONFIG_FILE"] = str(fonts)
         subprocess.run(["soffice", "-env:UserInstallation=" + (path / "profile").as_uri(),
                         "--headless", "--norestore", "--nologo", "--nodefault", "--convert-to",
                         f"pdf:{exporter}_pdf_Export:{options}", "--outdir", temp, str(source)],
-                       cwd=temp, env={"PATH": os.environ["PATH"], "HOME": temp, "LANG": "en_US.UTF-8"},
-                       check=True, capture_output=True, timeout=TIMEOUT)
+                       cwd=temp, env=env, check=True, capture_output=True, timeout=TIMEOUT)
         output = path / "input.pdf"
         if output.stat().st_size > MAX_PDF:
             raise RenderUnavailable()
@@ -95,11 +105,19 @@ def _conversion_slot(root):
     raise BizError(42901, "正在为其他文件排版，请稍后重试")
 
 
+def _complete_pdf(data):
+    # 只缓存已写完的转换结果，避免不完整的 PDF 在有效期内持续被复用。
+    return len(data) <= MAX_PDF and data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]
+
+
 def _cached(path):
     try:
-        if time.time() - path.stat().st_mtime < TTL:
-            return path.read_bytes()
-    except FileNotFoundError:
+        stat = path.stat()
+        if stat.st_size <= MAX_PDF and time.time() - stat.st_mtime < TTL:
+            data = path.read_bytes()
+            if _complete_pdf(data):
+                return data
+    except OSError:
         pass
     return None
 
@@ -124,19 +142,19 @@ def office_pdf(ext, content, user_id):
     """每次在上游重新检查原件权限，再按账号和实际内容复用转换结果。"""
     _validate(ext, content)
     local = settings.environment == "test" and not settings.assistant_sandbox_enabled and shutil.which("soffice")
-    engine = "test-soffice" if local else settings.assistant_office_image
+    engine = "test-soffice-v2" if local else settings.assistant_office_image
     key = hashlib.sha256(f"{int(user_id)}:{engine}:{ext}:".encode())
     key.update(content)
     digest = key.hexdigest()
     root = Path(tempfile.gettempdir()) / f"xiaoju-office-{os.geteuid()}"
-    root.mkdir(mode=0o700, exist_ok=True)
-    if root.is_symlink() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077:
-        raise RenderUnavailable()
-    path = root / (digest + ".pdf")
-    cached = _cached(path)
-    if cached:
-        return cached
     try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        if root.is_symlink() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077:
+            raise RenderUnavailable()
+        path = root / (digest + ".pdf")
+        cached = _cached(path)
+        if cached:
+            return cached
         # 有界分片锁，同一文件同时打开只转换一次。
         with (root / ("lock-" + digest[:2])).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -145,12 +163,20 @@ def office_pdf(ext, content, user_id):
                 return cached
             with _conversion_slot(root):
                 pdf = _fixture_pdf(ext, content) if local else _docker_pdf(ext, content)
-            if not pdf.startswith(b"%PDF-") or len(pdf) > MAX_PDF:
+            if not _complete_pdf(pdf):
                 raise RenderUnavailable()
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
-                tmp.write(pdf)
-            os.replace(tmp.name, path)
-            _prune(root, path)
+            # 缓存写入或回收失败不影响本次已完成的预览，临时副本在关闭时自动清理。
+            try:
+                with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+                    try:
+                        tmp.write(pdf)
+                        tmp.flush()
+                        os.replace(tmp.name, path)
+                    finally:
+                        Path(tmp.name).unlink(missing_ok=True)
+                _prune(root, path)
+            except OSError:
+                pass
             return pdf
     except (OSError, subprocess.SubprocessError):
         raise RenderUnavailable() from None

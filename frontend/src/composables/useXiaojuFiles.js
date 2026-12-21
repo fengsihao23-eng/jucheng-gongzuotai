@@ -28,6 +28,7 @@ export function taskFiles(task) {
 
 export function useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing }) {
   const panelOpen = ref(false)
+  const forkFiles = shallowRef([])
   const reference = shallowRef(null)
   function removeAttachment(id) {
     if (selectedFile.value?.id === id) closePreview()
@@ -60,6 +61,9 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
       if (m.role === 'assistant') addTask(taskFor(m))
     }
     addTask(execution.value)
+    for (const file of forkFiles.value) {
+      if (!files.has(file.key)) files.set(file.key, file)
+    }
     for (const f of attachments.value) {
       const file = uploadFile(f)
       files.set(file.key, file)
@@ -114,6 +118,6 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
     input.value = [input.value.trim(), '针对' + name + location + '，' + prompt].filter(Boolean).join('\n')
     expanded.value = false
   }
-  return { reference, removeAttachment, panelOpen, selectedFile, expanded, sessionFiles, sessionArtifacts, taskFor, outputFiles,
+  return { forkFiles, reference, removeAttachment, panelOpen, selectedFile, expanded, sessionFiles, sessionArtifacts, taskFor, outputFiles,
     openPreview, closePreview, downloadFile, downloadReport, previewReply, referenceFile }
 }

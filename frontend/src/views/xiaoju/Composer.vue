@@ -97,10 +97,10 @@
 
       <span class="sp" />
 
-      <button v-if="executing && !model.trim()" type="button" class="send stop" title="停止" aria-label="停止执行" @click="$emit('stop')">
+      <button v-if="executing" type="button" :disabled="x.cancelling" class="send stop" title="停止" aria-label="停止执行" @click="$emit('stop')">
         <span class="sq" />
       </button>
-      <button v-else type="submit" class="send" :disabled="disabled || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
+      <button v-if="!executing || model.trim()" type="submit" class="send" :disabled="disabled || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
         <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 15.5v-11M5.5 9L10 4.5 14.5 9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
@@ -196,7 +196,7 @@ function onEnter(e) {
   send()
 }
 function send() {
-  if (voice.listening.value) voice.stop()
+  if (voice.listening.value) { stopVoice(); return }
   if (model.value.trim() && !props.disabled) emit('send')
 }
 function onDrop(e) { drag.value = false; if (props.canAttach && e.dataTransfer?.files?.length) emit('files', e.dataTransfer.files) }
@@ -209,7 +209,7 @@ function onOption(c) {
   if (c.model) selectedModel.value = c.model
   emit('options')
 }
-defineExpose({ focus: () => box.value?.focus(), toggleVoice })
+defineExpose({ focus: () => box.value?.focus(), toggleVoice, stopVoice })
 </script>
 
 <style scoped>
@@ -318,6 +318,7 @@ textarea::placeholder { color: var(--jc-ink-3); }
 @media (max-width: 640px) {
   textarea { font-size: 16px; }
   .thinking { display: none; }
+  .bar:has(.stop + .send) :deep(.el-dropdown) { max-width: calc(100% - 159px); }
   .chip { padding: 0 6px; }
   .composer { padding: 12px 10px 9px 14px; border-radius: 22px; }
 }

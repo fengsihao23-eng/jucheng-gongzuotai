@@ -175,7 +175,7 @@ def validate(op, request, user_id):
     if not isinstance(request, dict) or not request.keys() <= {"path", "query", "body", "files"}:
         raise bad_request("业务参数只能包含 path、query、body 和 files")
     request = {"path": request.get("path") or {}, "query": request.get("query") or {},
-               "body": request.get("body"), "files": request.get("files") or {}}
+               "body": copy.deepcopy(request.get("body")), "files": request.get("files") or {}}
     request["query"] = defaults(request["query"], op.schema["query"])
     if request["body"] is None and op.schema["body"].get("type") == "object": request["body"] = {}
     # Omitted PATCH/PUT fields must stay omitted: many original routes use
@@ -333,7 +333,8 @@ def _snapshot(op, request, user_id):
     except BizError as exc:
         if exc.http_status in {403, 404}: raise
         return None
-    return {"operation_id": target.id, "path": values, "data": compact(data)}
+    # 展示只传摘要，判断并发变化时必须覆盖全部原始内容。
+    return {"operation_id": target.id, "path": values, "data": compact(data), "snapshot_hash": digest(_stable(data))}
 
 
 def _concrete_targets(op, request, user_id):
@@ -458,7 +459,7 @@ def operation_data_mode(op):
     return settings.data_source_mode
 
 
-def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None, *, changed=None):
+def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None, *, changed=None, action=None):
     failed = isinstance(data, dict) and (data.get("ok") is False or (data.get("status") in ("failed", "error") and bool(data.get("error"))))
     error = (data.get("error") or data.get("errmsg") or data.get("message") or "业务操作未完成") if failed else None
     page = op.page
@@ -476,6 +477,9 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
               "data": encode(safe_value(data)), "actor_signature": actor_signature(user_id),
               "data_mode": operation_data_mode(op),
               "data_source": op.source, "created_at": time.time()}
+    if action is not None:
+        record.update(action_id=action["id"], action_version=action.get("version", 0),
+                      action_fingerprint=action["fingerprint"], verified=encode(safe_value(action.get("verified"))))
     state.write("results", record)
     with SessionLocal() as db:
         log_op(db, user_id, "xiaoju.business", "business", op.id,
@@ -487,6 +491,8 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
 def action_view(record):
     view = {key: record.get(key) for key in ("id", "task_id", "operation_id", "title", "page", "state", "request", "before",
                                              "created_at", "expires_at", "result_id", "error", "data_mode", "targets")}
+    if view["before"]:
+        view["before"] = {key: value for key, value in view["before"].items() if key != "snapshot_hash"}
     if view["state"] == "pending" and record["expires_at"] < time.time():
         view["state"] = "expired"
     view["version"] = record.get("version", 0)
@@ -503,10 +509,59 @@ def action_view(record):
     return view
 
 
+def _check_action_access(record, user_id):
+    op = current_operation(record["operation_id"], user_id)
+    # 对话归档、密码或个人连接变更后不能再提交旧卡片，不能等业务写入后才发现会话失效。
+    signature = None
+    if re.fullmatch("[0-9a-f]{32}", record.get("task_id") or ""):
+        from app.services import xiaoju_service as service, xiaoju_sessions as sessions
+        task = service._load(service.task_root(), record["task_id"])
+        if task["user_id"] != user_id:
+            raise forbidden("执行单不属于当前账号")
+        if task.get("session_id"):
+            signature = sessions.load(user_id, task["session_id"])["scope"]["actor"]
+    if record.get("actor_signature") != (signature or actor_signature(user_id)):
+        raise forbidden("账号权限已变化，请重新准备业务执行单")
+    request = record["request"]
+    if op.module == "operations":
+        ident = request["path"].get("task_id")
+        if not ident and op.source == "mcp":
+            ident = (request.get("body") or {}).get("task_id")
+        if ident:
+            drafts.require_task_access(user_id, ident)
+    return op
+
+
+def _persist_decision(record, receipt):
+    record.update(state="executed" if receipt["ok"] else "failed", result_id=receipt["id"],
+                  error=None if receipt["ok"] else receipt["message"], verified=receipt.get("verified"))
+    state.write("actions", record)
+    state.write("receipts", {"id": record["fingerprint"], "user_id": record["user_id"],
+                             "result_id": receipt["id"], "action_id": record["id"]})
+
+
+def _reserved_receipt(record):
+    # 仅恢复已生成且精确绑定本次确认版本的结果。没有回执时保持阻断，绝不再次调用写接口。
+    reserved = record.get("reserved_result_id")
+    if (record.get("result_id") or record["state"] not in {"executing", "failed"} or not reserved
+            or not state.path("results", reserved).exists()):
+        return None
+    receipt = state.read("results", reserved, record["user_id"])
+    if (receipt.get("action_id") != record["id"] or receipt.get("action_version") != record.get("version", 0)
+            or receipt.get("action_fingerprint") != record["fingerprint"]
+            or any(receipt.get(k) != record.get(k) for k in ("task_id", "workflow_id", "operation_id"))):
+        raise conflict("回执与本次确认内容不一致，请先查看业务记录，不要重复提交")
+    return receipt
+
+
 def read_action(action_id, user_id):
     record = state.read("actions", action_id, user_id)
-    current_operation(record["operation_id"], user_id)
-    if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，请重新准备业务执行单")
+    _check_action_access(record, user_id)
+    if _reserved_receipt(record):
+        with state.locked("action:" + action_id):
+            record = state.read("actions", action_id, user_id)
+            if receipt := _reserved_receipt(record):
+                _persist_decision(record, receipt)
     return action_view(record)
 
 
@@ -523,8 +578,12 @@ def _refresh_file_links(value, db):
 
 def read_result(result_id, user_id, full=False):
     record = state.read("results", result_id, user_id)
-    current_operation(record["operation_id"], user_id)
+    op = current_operation(record["operation_id"], user_id)
     if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，请重新查询业务数据")
+    if op.module == "operations" and isinstance(record["data"], dict):
+        task = record["data"].get("data") if op.source == "mcp" else record["data"]
+        if isinstance(task, dict):
+            drafts.check_task_receipt(user_id, task)
     with SessionLocal() as db: record["data"] = _refresh_file_links(record["data"], db)
     result = result_view(record)
     if full:
@@ -542,13 +601,17 @@ def _fingerprint(record, request):
                    "operation": record["operation_id"], "request": request})[:32]
 
 
+def _feedback_key(user_id, workflow_id, request):
+    return digest({"user": user_id, "workflow": workflow_id, "feedback": drafts.feedback_identity(request)})[:32]
+
+
 def revise(action_id, user_id, version, changes, *, reopen=False):
     """修改只保存到当前确认单。处理对象、任务版本和幂等记录均在服务端核验。"""
     with state.locked("action:" + action_id):
         record = state.read("actions", action_id, user_id)
-        op = current_operation(record["operation_id"], user_id)
+        op = _check_action_access(record, user_id)
         _validate_version(record, version)
-        if (record["actor_signature"] != actor_signature(user_id) or record["source_signature"] != source_signature()
+        if (record["source_signature"] != source_signature()
                 or (record.get("connection_id") and record["connection_id"] != op.connection_id)):
             raise forbidden("账号权限或来源已变化，请重新发起任务")
         if record["state"] == "pending" and record["expires_at"] < time.time():
@@ -572,12 +635,17 @@ def revise(action_id, user_id, version, changes, *, reopen=False):
             request, targets = _concrete_targets(op, request, user_id)
         drafts.check_form(op, request)
         key = _fingerprint(record, request)
+        keys = {key}
+        if op.id in drafts.FEEDBACK:
+            keys.add(_feedback_key(user_id, record["workflow_id"], request))
         with state.locked("workflow:" + str(user_id) + ":" + record["workflow_id"]):
-            if state.path("receipts", key).exists():
-                saved = state.read("receipts", key, user_id)
-                if saved.get("action_id") != action_id or saved.get("result_id"):
-                    raise conflict("同一流程已有相同的操作，请核对已有回执")
-            state.write("receipts", {"id": key, "user_id": user_id, "action_id": action_id})
+            for alias in keys:
+                if state.path("receipts", alias).exists():
+                    saved = state.read("receipts", alias, user_id)
+                    if saved.get("action_id") != action_id or saved.get("result_id"):
+                        raise conflict("同一流程已有相同的操作，请核对已有回执")
+            for alias in keys:
+                state.write("receipts", {"id": alias, "user_id": user_id, "action_id": action_id})
             previous = record["fingerprint"]
             if reopen:
                 record.update(before=_snapshot(op, request, user_id), expires_at=time.time() + 1800)
@@ -594,11 +662,14 @@ def revise(action_id, user_id, version, changes, *, reopen=False):
 def confirm(action_id, user_id, approve=True, version=0):
     with state.locked("action:" + action_id):
         record = state.read("actions", action_id, user_id)
-        op = current_operation(record["operation_id"], user_id)
-        if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，不能执行之前的业务单")
-        if record["state"] == "executed":
-            return {"action": action_view(record), "result": read_result(record["result_id"], user_id), "reused": True}
+        op = _check_action_access(record, user_id)
+        if receipt := _reserved_receipt(record):
+            _persist_decision(record, receipt)
         _validate_version(record, version)
+        if record["state"] == "executed":
+            if not approve:
+                raise conflict("已执行的操作不能取消，请核对业务回执")
+            return {"action": action_view(record), "result": read_result(record["result_id"], user_id), "reused": True}
         if record["state"] != "pending": raise conflict("该执行单已处理，不能重复执行")
         if record["expires_at"] < time.time():
             record["state"] = "expired"; state.write("actions", record)
@@ -634,29 +705,33 @@ def confirm(action_id, user_id, approve=True, version=0):
             previous = record["before"]
             target = current_operation(previous["operation_id"], user_id)
             actual, _ = invoke(target, {"path": previous["path"], "query": {}, "body": None, "files": {}}, user_id)
-            if digest(_stable(compact(actual))) != digest(_stable(previous["data"])):
+            expected = previous.get("snapshot_hash") or digest(_stable(previous["data"]))
+            current = actual if previous.get("snapshot_hash") else compact(actual)
+            if digest(_stable(current)) != expected:
                 record["state"] = "stale"; state.write("actions", record)
                 raise conflict("记录在预览后已变化，请重新读取并确认，避免覆盖他人的修改")
-        record["state"] = "executing"; state.write("actions", record)
+        record.update(state="executing", reserved_result_id=uuid.uuid4().hex)
+        state.write("actions", record)
         try:
             data, message = invoke(op, request, user_id, confirmed=True) if op.id == "wecom_console.call" else invoke(op, request, user_id)
             if op.id in drafts.FEEDBACK:
-                record["verified"] = drafts.verified_feedback(op, request, data)
+                record["verified"] = drafts.verified_feedback(op, request, data, user_id)
                 if not record["verified"]:
                     raise conflict("提交已返回，但还不能核实新反馈。请先打开任务检查，不要重复提交")
                 message = "已回读并核对《" + record["verified"]["任务"] + "》的新反馈。"
-            receipt = save_result(op, user_id, record["task_id"], record["workflow_id"], data, message)
-            record.update(state="executed" if receipt["ok"] else "failed", result_id=receipt["id"],
-                          error=None if receipt["ok"] else receipt["message"])
-            state.write("actions", record)
-            state.write("receipts", {"id": record["fingerprint"], "user_id": user_id, "result_id": receipt["id"], "action_id": record["id"]})
-            return {"action": action_view(record), "result": result_view(receipt)}
-        except BizError as exc:
-            record.update(state="failed", error=redact(exc.message)); state.write("actions", record)
-            raise
-        except Exception:
-            record.update(state="failed", error="业务操作未完成，请检查状态后再重试"); state.write("actions", record)
-            raise BizError(50001, record["error"]) from None
+            receipt = save_result(op, user_id, record["task_id"], record["workflow_id"], data, message,
+                                  result_id=record["reserved_result_id"], action=record)
+        except Exception as exc:
+            receipt = _reserved_receipt(record)
+            if not receipt:
+                error = redact(exc.message) if isinstance(exc, BizError) else "暂未核实写入结果，请先查看业务记录，不要重复提交"
+                record.update(state="failed", error=error)
+                state.write("actions", record)
+                if isinstance(exc, BizError):
+                    raise
+                raise BizError(50001, error) from None
+        _persist_decision(record, receipt)
+        return {"action": action_view(record), "result": result_view(receipt)}
 
 
 def _draft(op):
@@ -749,6 +824,34 @@ class BusinessExecutor:
         return {"ok": True, **self.brief(op), "request_schema": schema,
                 "description": inspect_doc(op), "instructions": "文件字段使用已上传附件 id；body 按接口结构传值，不能额外包一层 body。先查选项和记录，不能猜测人员/项目/记录编号。"}
 
+    def _replay(self, key):
+        """同一流程重试只复用同一张卡或其真实回执，包括人工改动前的指令。"""
+        if not state.path("receipts", key).exists():
+            return None
+        saved = state.read("receipts", key, self.user_id)
+        result_id = saved.get("result_id")
+        if not result_id and saved.get("action_id"):
+            # 持有流程锁时不得再嵌套卡片锁，避免与保存修改互相等待。
+            existing = state.read("actions", saved["action_id"], self.user_id)
+            _check_action_access(existing, self.user_id)
+            receipt = _reserved_receipt(existing)
+            result_id = existing.get("result_id") or (receipt or {}).get("id")
+            if existing["state"] == "pending" and existing["expires_at"] >= time.time():
+                if existing["source_signature"] != source_signature():
+                    raise conflict("数据源环境已变化，请重新发起任务")
+                view = action_view(existing)
+                self.actions.append(view)
+                self.confirmation_pending = True
+                return {"ok": True, "requires_confirmation": True, "action": view, "message": "已准备确认卡，等待本人确认，尚未写入"}
+            if not result_id and existing["state"] not in {"executing", "failed"}:
+                raise conflict("这项业务步骤已取消或失效，请重新发起明确的业务任务")
+        if not result_id or not state.path("results", result_id).exists():
+            raise conflict("上一轮写入状态尚未核实，请先查询业务记录，不能自动重复提交")
+        result = read_result(result_id, self.user_id)
+        result["reused"] = True
+        self.results.append(result)
+        return result
+
     def execute(self, operation_id, request=None, *, next_action=""):
         if self.confirmation_pending:
             return {"ok": False, "requires_confirmation": True, "message": "请先等待用户处理当前执行单，再继续依赖它的业务步骤"}
@@ -760,29 +863,23 @@ class BusinessExecutor:
             raise forbidden("用户尚未要求这项记录变更，请先说明目标和拟修改内容")
         if effect == "execute" and self.confirm_writes and not _draft(op):
             effect = "confirm"
-        request, targets = _concrete_targets(op, request, self.user_id) if effect == "confirm" else (request, None)
-        fingerprint = digest({"user": self.user_id, "workflow": self.workflow_id, "operation": op.id, "request": request})[:32]
         with state.locked("workflow:" + str(self.user_id) + ":" + self.workflow_id):
-            receipt_path = state.path("receipts", fingerprint)
-            if effect != "query" and receipt_path.exists():
-                saved = state.read("receipts", fingerprint, self.user_id)
-                if saved.get("result_id"):
-                    if not state.path("results", saved["result_id"]).exists():
-                        raise conflict("上一轮写入状态尚未核实，请先查询业务记录，不能自动重复提交")
-                    result = read_result(saved["result_id"], self.user_id)
-                    result["reused"] = True
-                    self.results.append(result); return result
-                if saved.get("action_id"):
-                    existing = state.read("actions", saved["action_id"], self.user_id)
-                    if existing["state"] == "executed" and existing.get("result_id"):
-                        result = read_result(existing["result_id"], self.user_id)
-                        result["reused"] = True
-                        self.results.append(result)
-                        return result
-                    if existing["state"] == "pending" and existing["expires_at"] >= time.time():
-                        self.actions.append(action_view(existing)); self.confirmation_pending = True
-                        return {"ok": True, "requires_confirmation": True, "action": action_view(existing), "message": "执行单已准备好，等待本人确认，尚未写入"}
-                    raise conflict("这项业务步骤已取消或失效，请重新发起明确的业务任务")
+            aliases = set()
+            if op.id in drafts.FEEDBACK:
+                # 先按原指令查找，以免提交后的新版本号、状态或自动补充的原因导致二次办理。
+                initial_key = _feedback_key(self.user_id, self.workflow_id, request)
+                if replay := self._replay(initial_key):
+                    return replay
+                aliases.add(initial_key)
+            request, targets = _concrete_targets(op, request, self.user_id) if effect == "confirm" else (request, None)
+            if op.id in drafts.FEEDBACK:
+                normalized_key = _feedback_key(self.user_id, self.workflow_id, request)
+                if normalized_key != initial_key and (replay := self._replay(normalized_key)):
+                    return replay
+                aliases.add(normalized_key)
+            fingerprint = digest({"user": self.user_id, "workflow": self.workflow_id, "operation": op.id, "request": request})[:32]
+            if effect != "query" and (replay := self._replay(fingerprint)):
+                return replay
             if effect == "confirm":
                 record = {"id": uuid.uuid4().hex, "user_id": self.user_id, "task_id": self.task_id, "workflow_id": self.workflow_id,
                           "fingerprint": fingerprint, "operation_id": op.id, "title": op.title, "page": op.page, "request": request,
@@ -794,7 +891,8 @@ class BusinessExecutor:
                           "next_action": next_action.strip()[:160],
                           "state": "pending", "created_at": time.time(), "expires_at": time.time() + 1800}
                 state.write("actions", record)
-                state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "action_id": record["id"]})
+                for key in aliases | {fingerprint}:
+                    state.write("receipts", {"id": key, "user_id": self.user_id, "action_id": record["id"]})
                 self.actions.append(action_view(record)); self.confirmation_pending = True
                 return {"ok": True, "status": "awaiting_confirmation", "requires_confirmation": True, "action": action_view(record),
                         "message": "已准备具体执行单。尚未修改业务数据，须由当前用户点击确认后执行。"}

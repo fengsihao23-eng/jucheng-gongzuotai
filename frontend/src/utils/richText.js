@@ -50,3 +50,46 @@ md.renderer.rules.image = (tokens, idx) => {
 export function richText(text) {
   return md.render(String(text ?? '').replace(/\r\n?/g, '\n'))
 }
+
+// 图表明细、复制和文件导出复用同一组类目与系列。空白值始终保留为空。
+export function artifactTable(art) {
+  if (art.type === 'chart') {
+    const series = art.series || []
+    const unit = art.unit ? '（' + art.unit + '）' : ''
+    return {
+      header: ['类别', ...series.map(s => s.name + unit)],
+      rows: (art.categories || []).map((name, i) => [name, ...series.map(s => s.data?.[i] ?? '')]),
+    }
+  }
+  const columns = art.columns || []
+  return {
+    header: columns.map(c => c.title),
+    rows: (art.rows || []).map(r => columns.map(c => r[c.key] ?? '')),
+  }
+}
+
+// 用户资料中的公式按原文传给表格软件，保留普通负数。复制到剪贴板时也要处理表头和制表符。
+export function spreadsheetCell(value, clipboard = false) {
+  const raw = String(value ?? '')
+  const text = clipboard ? raw.replace(/[\r\n\t]+/g, ' ') : raw
+  if (typeof value !== 'string' || !/^\s*[=+@-]/.test(text) || /^[+-]?\d+(?:\.\d+)?$/.test(text)) return text
+  return "'" + text
+}
+
+export function copyGrid(rows) {
+  return rows.map(row => row.map(v => spreadsheetCell(v, true)).join('\t')).join('\n')
+}
+
+export function reportMarkdown(text, artifacts) {
+  const escapeCell = value => String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\|*_[\]<>\x60~])/g, '\\$1')
+  const row = list => '| ' + list.map(escapeCell).join(' | ') + ' |'
+  const parts = [text]
+  for (const art of artifacts || []) {
+    const { header, rows } = artifactTable(art)
+    parts.push('## ' + escapeCell(art.title))
+    if (art.subtitle) parts.push(escapeCell(art.subtitle))
+    if (art.kpis?.length) parts.push(art.kpis.map(k => '- **' + escapeCell(k.label) + '** ' + escapeCell(k.value)).join('\n'))
+    parts.push([row(header), row(header.map(() => '---')), ...rows.map(row)].join('\n'))
+  }
+  return parts.join('\n\n')
+}

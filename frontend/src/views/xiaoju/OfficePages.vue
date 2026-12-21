@@ -12,7 +12,8 @@
       <button v-if="page.pages > 1" type="button" :aria-pressed="showThumbs" title="缩略图" aria-label="缩略图" @click="showThumbs = !showThumbs"><el-icon><Grid /></el-icon></button>
     </div>
     <div class="canvas">
-      <div ref="scroll" class="scroll-page" :class="{ movable: zoom > 100, dragging }" tabindex="0" aria-label="文档页面，方向键翻页"
+      <div ref="scroll" class="scroll-page" :class="{ movable: zoom > 100, dragging }" tabindex="0" aria-label="文档页面，左右滑动或按方向键翻页"
+        @touchstart.passive="beginSwipe" @touchend.passive="endSwipe" @touchcancel="swipe = null"
         @pointerdown="beginPan" @pointermove="pan" @lostpointercapture="dragging = false">
         <img :src="url(page.image)" :style="{ width: imageWidth + 'px' }" draggable="false"
           :alt="filename + ' 第 ' + page.page + ' 页'" />
@@ -20,19 +21,25 @@
       <div v-if="loading" class="switching" role="status"><el-icon class="is-loading"><Loading /></el-icon> 正在翻页</div>
     </div>
     <nav v-if="showThumbs && thumbs.length" class="strip" aria-label="页面缩略图">
+      <button v-if="thumbs[0].page > 1" type="button" class="group" aria-label="上一组缩略图"
+        :disabled="loading" @click="go(thumbs[0].page - 1)"><el-icon><ArrowLeft /></el-icon></button>
       <button v-for="thumb in thumbs" :key="thumb.page" type="button" :class="{ portrait: !slides }"
         :aria-current="thumb.page === page.page ? 'page' : undefined" :aria-label="'转到第 ' + thumb.page + ' 页'"
         :disabled="loading" @click="go(thumb.page)">
         <img :src="url(thumb.image)" alt="" /><span>{{ thumb.page }}</span>
       </button>
+      <button v-if="thumbs.at(-1).page < page.pages" type="button" class="group" aria-label="下一组缩略图"
+        :disabled="loading" @click="go(thumbs.at(-1).page + 1)"><el-icon><ArrowRight /></el-icon></button>
     </nav>
     <footer>
       <div class="counter">
         <button type="button" aria-label="上一页" :disabled="loading || page.page === 1" @click="go(page.page - 1)"><el-icon><ArrowLeft /></el-icon></button>
-        <input :value="page.page" type="text" inputmode="numeric" aria-label="页码" :disabled="loading" @focus="$event.target.select()" @keydown.enter.prevent="$event.target.blur()" @change="jump" />
+        <input :value="page.page" type="text" inputmode="numeric" maxlength="5" aria-label="页码" :disabled="loading" @focus="$event.target.select()" @keydown.enter.prevent="$event.target.blur()" @change="jump" />
         <span>/ {{ page.pages }}</span>
+        <span class="sr" role="status">第 {{ page.page }} 页，共 {{ page.pages }} 页</span>
         <button type="button" aria-label="下一页" :disabled="loading || !page.more" @click="go(page.page + 1)"><el-icon><ArrowRight /></el-icon></button>
       </div>
+      <small v-if="!page.text" class="no-text">本页无文字层</small>
       <button v-if="page.text" type="button" class="extract" :disabled="loading || x.busy" @click="emit('ask', false)">提取要点</button>
       <button type="button" class="ask" :disabled="loading || x.busy" @click="emit('ask', true)">问小聚<el-icon><TopRight /></el-icon></button>
     </footer>
@@ -55,19 +62,35 @@ const imageWidth = computed(() => {
   const fit = fitWidth.value ? width : Math.min(width, height * props.page.width / props.page.height)
   return Math.max(1, Math.floor(fit * zoom.value / 100))
 })
-let observer, origin
+let observer, origin, swipe
 function measure() {
   const el = scroll.value
   if (el) area.value = { width: Math.max(1, el.clientWidth - 24), height: Math.max(1, el.clientHeight - 24) }
 }
 function go(n) {
   if (props.loading || n === props.page.page || n < 1 || n > props.page.pages) return
+  // 翻页时当前按钮会短暂禁用，先把焦点移回页面，保留连续键盘操作。
+  scroll.value?.focus({ preventScroll: true })
   emit('turn', n)
 }
 function jump(e) {
-  const value = Number(e.target.value)
+  const value = e.target.value.trim()
   e.target.value = props.page.page
-  if (Number.isInteger(value)) go(Math.max(1, Math.min(props.page.pages, value)))
+  if (/^[0-9]+$/.test(value)) go(Math.max(1, Math.min(props.page.pages, Number(value))))
+}
+function beginSwipe(e) {
+  const el = scroll.value
+  // 多指缩放、放大后的自由拖动和纵向滚动都交给浏览器。
+  swipe = e.touches.length === 1 && !props.loading && zoom.value <= 100 && el.scrollWidth <= el.clientWidth + 1
+    ? e.touches[0] : null
+}
+function endSwipe(e) {
+  const from = swipe
+  swipe = null
+  const to = e.changedTouches[0]
+  if (!from || !to || from.identifier !== to.identifier || e.touches.length) return
+  const dx = to.clientX - from.clientX, dy = to.clientY - from.clientY
+  if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 2) go(props.page.page + (dx < 0 ? 1 : -1))
 }
 function setFit(wide) {
   fitWidth.value = wide
@@ -136,11 +159,13 @@ button:not(:disabled):hover,button[aria-pressed=true] { color: var(--jc-brand); 
 .scroll-page { position: absolute; inset: 0; overflow: auto; display: flex; padding: 12px; scrollbar-width: thin; overscroll-behavior: contain; }
 .scroll-page:focus-visible { outline: 2px solid #b4c4de; outline-offset: -2px; }
 .scroll-page img { margin: auto; flex: none; max-width: none; align-self: flex-start; background: white; box-shadow: 0 2px 9px #1c274324; user-select: none; }
+.scroll-page:not(.movable) { touch-action: pan-y pinch-zoom; }
 .movable { cursor: grab; }
 .dragging { cursor: grabbing; }
 .switching { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 7px 13px; background: #1c2536db; border-radius: 16px; font-size: 12px; color: white; pointer-events: none; }
 .strip { flex: none; gap: 8px; border-top: 1px solid #dde3eb; background: #f6f8fb; overflow-x: auto; padding: 8px 10px; scrollbar-width: thin; }
 .strip button { flex: none; width: 94px; height: 58px; padding: 2px; border: 1px solid #cfd7e4; border-radius: 5px; position: relative; background: white; }
+.strip button.group { width: 30px; height: 40px; border: 0; background: transparent; }
 .strip button:first-child { margin-left: auto; }
 .strip button:last-child { margin-right: auto; }
 .strip button.portrait { width: 46px; }
@@ -149,7 +174,9 @@ button:not(:disabled):hover,button[aria-pressed=true] { color: var(--jc-brand); 
 .strip span { position: absolute; left: 2px; bottom: 2px; padding: 0 4px; border-radius: 3px; background: #11223ecc; font: 11px/16px system-ui; color: #fff; }
 footer { border-top: 1px solid #dfe4eb; padding-block: 9px max(9px,env(safe-area-inset-bottom)); }
 .counter { gap: 5px; margin-right: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.counter input { width: 40px; text-align: center; padding: 5px 2px; border: 1px solid #dce2eb; border-radius: 5px; font: inherit; }
+.sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.no-text { color: #64728b; font-size: 11px; }
+.counter input { width: 44px; text-align: center; padding: 5px 2px; border: 1px solid #dce2eb; border-radius: 5px; font: inherit; }
 footer .ask { background: var(--jc-brand); color: white; padding-inline: 12px; }
 footer .ask:hover:not(:disabled) { color: white; background: #28488b; }
 @container (max-width: 395px) {
@@ -157,9 +184,12 @@ footer .ask:hover:not(:disabled) { color: white; background: #28488b; }
   .controls button,footer button { padding-inline: 5px; }
   .kind .el-icon { display: none; }
   .counter { gap: 2px; }
+  .controls button,footer button { min-height: 36px; min-width: 32px; }
+  .counter input { font-size: 16px; }
+  .no-text { display: none; }
   .strip button { height: 48px; width: 80px; }
   .strip button.portrait { width: 38px; }
 }
 @container (max-width: 305px) { .extract,.kind { display: none; } }
-@media(max-height: 550px) { .strip { display: none; } }
+@media(max-height: 550px) { .strip,.controls button[aria-label="缩略图"] { display: none; } }
 </style>

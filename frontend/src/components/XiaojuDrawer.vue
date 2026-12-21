@@ -247,7 +247,7 @@ function goFullScreen() {
 }
 
 watch(visible, async (open) => {
-  if (!open) { x.closePreview(); return }
+  if (!open) { composer.value?.stopVoice(); x.closePreview(); return }
   fromPage.value = route.fullPath
   if (!initialized.value) {
     initialized.value = true

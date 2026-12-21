@@ -1,6 +1,7 @@
 """按页生成只读预览。解析进程只接收文件字节和格式，不接收路径、登录态或远程链接。"""
 import base64
 import csv
+import hashlib
 import io
 import json
 import os
@@ -20,7 +21,19 @@ OFFICE = {"doc", "docx", "ppt", "pptx"}
 SUPPORTED = TEXT | TABLE | RASTER | OFFICE | {"pdf"}
 
 
-def preview(filename, content, *, page=1, sheet=0, agent=False, user_id=0, thumbnails=False):
+def _parse(ext, content, page, sheet, agent, thumbnails):
+    result = subprocess.run(
+        [sys.executable, "-I", str(Path(__file__).resolve()), ext, str(page), str(sheet),
+         str(int(agent)), str(int(thumbnails))],
+        input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", timeout=15,
+        env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1"},
+    )
+    if result.returncode:
+        raise Unavailable("未能读取文件，请检查文件是否完整、加密或过于复杂。可下载原件查看")
+    return json.loads(result.stdout)
+
+
+def preview(filename, content, *, page=1, sheet=0, agent=False, user_id=0, thumbnails=False, layout=None):
     from app.core.response import bad_request, BizError
     ext = Path(filename).suffix.lower()[1:]
     if ext not in SUPPORTED:
@@ -32,41 +45,75 @@ def preview(filename, content, *, page=1, sheet=0, agent=False, user_id=0, thumb
     if not SLOTS.acquire(timeout=2):
         raise BizError(42901, "当前预览较多，请稍后重试")
     try:
-        original_size = len(content)
-        if ext in OFFICE:
+        data = None
+        # 已进入简版的文档翻页、引用都沿用原分段。排版服务恢复后仍由用户选择重新排版。
+        if ext in OFFICE and not (layout is False and ext in {"docx", "pptx"}):
             from app.services.xiaoju_office_render import office_pdf, RenderUnavailable
             try:
-                content = office_pdf(ext, content, user_id)
-                ext = "office-slides" if ext.startswith("ppt") else "office-document"
-            except RenderUnavailable:
+                pdf = office_pdf(ext, content, user_id)
+                kind = "office-slides" if ext.startswith("ppt") else "office-document"
+                data = _parse(kind, pdf, page, sheet, agent, thumbnails)
+            except (RenderUnavailable, Unavailable, subprocess.TimeoutExpired, ValueError):
+                if layout:
+                    raise bad_request("原版式暂不可用，请重新预览并核对页码后再引用") from None
                 if ext in {"doc", "ppt"}:
                     raise bad_request("排版暂时不可用，请稍后重试") from None
-                # 原件仍可提取文字时显式标明简版，不把它当作排版成功。
-        result = subprocess.run(
-            [sys.executable, "-I", str(Path(__file__).resolve()), ext, str(page), str(sheet),
-             str(int(agent)), str(int(thumbnails))],
-            input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", timeout=15,
-            env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1"},
-        )
-        if result.returncode:
-            raise bad_request("未能读取文件，请检查文件是否完整、加密或过于复杂。可下载原件查看")
-        data = json.loads(result.stdout)
+        if data is None:
+            data = _parse(ext, content, page, sheet, agent, thumbnails)
         if "error" in data:
             raise bad_request(data["error"])
-        return {"filename": filename, "size": original_size, **data}
+        if not agent:
+            data["file_revision"] = hashlib.sha256(content).hexdigest()
+        return {"filename": filename, "size": len(content), **data}
+    except Unavailable as exc:
+        raise bad_request(str(exc)) from None
     except (subprocess.TimeoutExpired, OSError, ValueError):
         raise bad_request("预览超时或文件过于复杂，可以下载原件查看") from None
     finally:
         SLOTS.release()
 
 
-def excerpt(filename, content, *, page, sheet, row=None, user_id=0, layout=False):
+def _quote_json(value, budget=6000):
+    """在单元格、段落或字符边界截取，不把未闭合的 JSON 当作引用传给模型。"""
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) <= budget:
+        return text, False
+    if isinstance(value, str):
+        low, high = 0, min(len(value), budget)
+        while low < high:
+            end = (low + high + 1) // 2
+            if len(json.dumps(value[:end], ensure_ascii=False)) <= budget:
+                low = end
+            else:
+                high = end - 1
+        return json.dumps(value[:low], ensure_ascii=False), True
+    # 引用由行、列映射或系统生成的段落列表组成，优先保留完整项。
+    mapping = isinstance(value, dict)
+    opening, closing = ("{", "}") if mapping else ("[", "]")
+    chunks, remaining = [], budget - 2
+    for key, child in (value.items() if mapping else enumerate(value)):
+        prefix = json.dumps(key, ensure_ascii=False) + ": " if mapping else ""
+        entry = json.dumps(child, ensure_ascii=False)
+        if len(prefix) + len(entry) > remaining:
+            if not chunks and remaining > len(prefix) + 2:
+                chunks.append(prefix + _quote_json(child, remaining - len(prefix))[0])
+            break
+        chunks.append(prefix + entry)
+        remaining -= len(prefix) + len(entry) + 2
+    return opening + ", ".join(chunks) + closing, True
+
+
+def excerpt(filename, content, *, page, sheet, row=None, user_id=0, layout=None, file_revision=None):
     """仅在发送引用时从原文件重读。引用行号对应界面页码，不受筛选、排序影响。"""
-    from app.core.response import bad_request
+    from app.core.response import bad_request, conflict
+    if file_revision and hashlib.sha256(content).hexdigest() != file_revision:
+        raise conflict("文件已更新，请重新预览并选择要引用的内容")
     ext = Path(filename).suffix.lower()[1:]
-    item = preview(filename, content, page=page, sheet=sheet, user_id=user_id, agent=ext in RASTER | OFFICE | {"pdf"})
-    if layout and not item.get("layout"):
-        raise bad_request("原版式暂不可用，请重新预览并核对页码后再引用")
+    # 简版 Word 的界面每段 65 个内容块，不能按模型每段 10 个内容块的页码重新定位。
+    agent = ext in RASTER | OFFICE | {"pdf"} and not (ext in {"docx", "pptx"} and layout is False)
+    item = preview(filename, content, page=page, sheet=sheet, user_id=user_id, agent=agent, layout=layout)
+    if row is not None and item["kind"] != "table":
+        raise bad_request("只能引用表格中的原始行号")
     reference = {"filename": filename, "page": page, "kind": item["kind"]}
     if item["kind"] == "table":
         # 模型每页行数小于界面，引用使用物理行号而非界面页码。
@@ -80,7 +127,7 @@ def excerpt(filename, content, *, page, sheet, row=None, user_id=0, layout=False
             from openpyxl.utils import get_column_letter
             value = {f"{get_column_letter(n)}{row}": cell for n, cell in enumerate(item["rows"][index], 1)}
             reference["row_numbering"] = "按原表从 1 起编号，包含表头。单元格坐标已经定位到所选行。"
-            first = item if page == 1 else preview(filename, content, page=1, sheet=sheet)
+            first = item if page == 1 else preview(filename, content, page=1, sheet=sheet, user_id=user_id)
             if first["rows"] and row != 1:
                 reference["first_row"] = [v[:80] for v in first["rows"][0][:40]]
         else:
@@ -88,9 +135,11 @@ def excerpt(filename, content, *, page, sheet, row=None, user_id=0, layout=False
             value = {str(n): cells for n, cells in enumerate(item["rows"][:12], item["start"] + 1)}
     else:
         value = item.get("text") or item.get("blocks") or item.get("note") or "当前页未提取出正文"
-    text = json.dumps(value, ensure_ascii=False)
-    reference["excerpt"] = text[:6000]
-    reference["partial"] = bool(item.get("more") or item.get("clipped") or len(text) > 6000
+    if item.get("layout") is False and item["kind"] == "document":
+        reference["segment"] = reference.pop("page")
+        reference["note"] = item["note"]
+    reference["excerpt"], truncated = _quote_json(value)
+    reference["partial"] = bool(page > 1 or item.get("more") or item.get("clipped") or truncated
                                 or item["kind"] == "table" and (row or len(item["rows"]) > 12))
     return reference
 
@@ -132,6 +181,8 @@ def _grid(ext, content, page, sheet, agent):
         import xlrd
         book = xlrd.open_workbook(file_contents=content, on_demand=True)
         names = book.sheet_names()
+        if sheet >= len(names):
+            raise Unavailable("找不到该工作表")
         ws = book.sheet_by_index(sheet)
         total, cols = ws.nrows, ws.ncols
 
@@ -197,6 +248,8 @@ def _document(content, page, agent):
 def _slides(content, page):
     from pptx import Presentation
     deck = Presentation(io.BytesIO(content))
+    if page > len(deck.slides):
+        raise Unavailable("页码超出范围")
     slide = deck.slides[page - 1]
     blocks = []
 
@@ -268,9 +321,11 @@ def _render(ext, content, page, sheet, agent, thumbnails=False):
         with pymupdf.open(stream=content, filetype="pdf") as doc:
             if doc.needs_pass:
                 raise Unavailable("这是加密 PDF，请下载原件后输入密码查看")
+            if page > len(doc):
+                raise Unavailable("页码超出范围")
             item = doc[page - 1]
             if agent:
-                text = item.get_text().strip()
+                text = item.get_text(sort=True).strip()
                 return dict(kind="pdf", pages=len(doc), text=text[:1500], clipped=len(text) > 1500,
                             note="" if text else "本页没有可提取的文字，不能推断扫描内容")
             scale = min(2.5, 2000 / max(item.rect.width, item.rect.height))
@@ -281,7 +336,10 @@ def _render(ext, content, page, sheet, agent, thumbnails=False):
         with Image.open(io.BytesIO(content), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as source:
             if source.width * source.height > 36000000:
                 raise Unavailable("图片分辨率过大，请下载原件查看")
-            data = dict(kind="image", width=source.width, height=source.height)
+            width, height = source.size
+            if source.getexif().get(274) in {5, 6, 7, 8}:
+                width, height = height, width
+            data = dict(kind="image", width=width, height=height)
             if agent:
                 return {**data, "note": "仅取得图片尺寸，未识别图中文字。请使用已授权的图像识别功能。"}
             source.thumbnail((2200, 2200))

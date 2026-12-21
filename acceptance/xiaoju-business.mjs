@@ -8,6 +8,10 @@ const API = process.env.API || 'http://127.0.0.1:18100'
 const WEB = process.env.WEB || 'http://localhost:5180'
 const OUT = process.env.OUT || '/tmp/jc-xiaoju-business-evidence'
 assert.equal(new URL(API).port, '18100', '请使用独立测试 API 和测试库')
+for (const endpoint of [API, WEB]) {
+  assert.ok(['127.0.0.1', 'localhost'].includes(new URL(endpoint).hostname))
+  assert.equal((await (await fetch(endpoint + '/health')).json()).env, 'test')
+}
 fs.mkdirSync(OUT, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const terminal = new Set(['succeeded', 'partial', 'awaiting_confirmation', 'waiting_input', 'waiting_admin', 'failed', 'cancelled'])
@@ -26,11 +30,6 @@ async function pageFor(username = 'admin', width = 1440) {
   const headers = { Authorization: `Bearer ${login.token}`, 'Content-Type': 'application/json' }
   const context = await browser.newContext({ viewport: { width, height: 1100 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
   await context.addInitScript((value) => localStorage.setItem('jc_token', value), login.token)
-  await context.route('**/api/v1/**', async (route) => {
-    const url = new URL(route.request().url()), api = new URL(API)
-    url.host = api.host; url.protocol = api.protocol
-    await route.fulfill({ response: await route.fetch({ url: url.href }) })
-  })
   const page = await context.newPage()
   page.headers = headers
   page.on('pageerror', (e) => errors.push(e.message))
@@ -64,11 +63,11 @@ async function approveCard(page, task) {
   assert.equal(task.state, 'awaiting_confirmation')
   const action = task.business_actions.find(a => a.state === 'pending')
   assert.ok(action)
-  const next = action.continue_workflow && page.waitForResponse(r => r.url().endsWith('/assistant/tasks') && r.request().method() === 'POST')
-  const decision = page.waitForResponse(r => r.url().endsWith('/actions/' + action.id + '/confirm'))
+  const decision = page.waitForResponse(r => r.url().endsWith('/actions/' + action.id + '/confirm'), { timeout: 65000 })
   await page.locator('.business-action.pending').getByRole('button', { name: '确认执行', exact: true }).click()
-  assert.equal((await (await decision).json()).data.action.state, 'executed')
-  return finish(page, next ? (await (await next).json()).data.id : task.id)
+  const result = (await (await decision).json()).data
+  assert.equal(result?.action?.state, 'executed')
+  return finish(page, result.next_task?.id || task.id)
 }
 function actual(task) { return (task.business_results || []).filter((item) => item.ok && item.result_id) }
 
@@ -93,7 +92,9 @@ try {
   const files = actual(report).flatMap((r) => r.files || [])
   check('Pi 生成实际报表文件', report.state === 'succeeded' && files.some((f) => f.filename.endsWith('.xlsx')))
   for (const file of files) {
-    const response = await fetch(new URL(file.url, API))
+    const { pathname, search } = new URL(file.url, API)
+    assert.match(pathname, /^\/api\/v1\/files\/\d+\/download$/)
+    const response = await fetch(API + pathname + search, { headers: page.headers })
     assert.equal(response.status, 200)
     assert.ok((await response.arrayBuffer()).byteLength > 1000)
   }
@@ -110,11 +111,7 @@ try {
   check('确认卡默认展开', await confirmationCard.getByRole('button', { name: /等待你确认/ }).getAttribute('aria-expanded') === 'true')
   check('展开确认单展示实际金额与目标内容', (await confirmationCard.innerText()).includes('12000'))
   await page.screenshot({ path: path.join(OUT, 'contract-confirmation.png'), animations: 'disabled' })
-  const continuationResponse = page.waitForResponse((r) => r.url().endsWith('/assistant/tasks') && r.request().method() === 'POST')
-  await page.getByRole('button', { name: '确认执行', exact: true }).click()
-  const continued = await (await continuationResponse).json()
-  assert.equal(continued.code, 0)
-  const done = await finish(page, continued.data.id)
+  const done = await approveCard(page, prepared)
   contracts = await request(`/contracts?keyword=${number}`, page.headers)
   check('本人确认后真实写入一次', contracts.total === 1 && Number(contracts.items[0].amount) === 12000)
   check('确认后自动接着处理剩余任务且保留回执', done.state === 'succeeded' && done.workflow_id === prepared.workflow_id && actual(done).some((r) => r.operation_id === 'contracts.create'))

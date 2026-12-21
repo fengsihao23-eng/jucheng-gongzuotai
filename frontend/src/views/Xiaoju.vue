@@ -11,7 +11,7 @@
           <svg viewBox="0 0 20 20" width="18" height="18"><rect x="3" y="4" width="14" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 4v12" stroke="currentColor" stroke-width="1.4" /></svg>
         </button>
       </div>
-      <button type="button" class="new" :disabled="busy" @click="startNew">
+      <button type="button" class="new" :disabled="composerBusy" @click="startNew">
         <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
         新对话<kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
       </button>
@@ -19,12 +19,16 @@
         <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="9" cy="9" r="5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M13 13l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         <input v-model="keyword" placeholder="搜索对话" aria-label="搜索对话" />
       </div>
+      <button v-if="attentionCount || attentionOnly" class="attention" type="button" :aria-pressed="attentionOnly" @click="attentionOnly = !attentionOnly">
+        <span>{{ attentionOnly ? '查看全部对话' : '待我处理' }}</span><b>{{ attentionCount }}</b>
+      </button>
       <nav class="list">
         <template v-for="g in groups" :key="g.label">
           <div class="gl">{{ g.label }}</div>
           <div v-for="c in g.items" :key="c.id" v-record-delete="conversationRemoval(c)" class="conv" :class="{ on: c.id === sessionId }">
-            <button type="button" class="ct" :disabled="busy && c.id !== sessionId" @click="openConv(c.id)">
-              <i v-if="c.active_task_id" class="live" title="正在执行" />{{ c.title || '新对话' }}
+            <button type="button" class="ct" :title="c.title" :disabled="composerBusy && c.id !== sessionId" @click="openConv(c.id)">
+              <i v-if="c.active_task_id" class="live" title="正在执行" /><span>{{ c.title || '新对话' }}</span>
+              <small v-if="c.pending">{{ Object.values(c.pending).includes('confirm') ? '待确认' : '待选择' }}</small>
             </button>
             <el-dropdown trigger="click" @command="(cmd) => onConvCmd(c, cmd)">
               <button type="button" class="more" aria-label="对话操作" @click.stop>⋯</button>
@@ -73,7 +77,7 @@
         <button type="button" class="bar-action" aria-label="对话文件" :aria-pressed="panelOpen" @click="panelOpen ? x.closePreview() : x.openPreview()">
           <el-icon><FolderOpened /></el-icon>文件<span v-if="sessionFiles.length + sessionArtifacts.length">{{ sessionFiles.length + sessionArtifacts.length }}</span>
         </button>
-        <button v-if="messages.length" type="button" class="icon" title="新对话" aria-label="新对话" :disabled="busy" @click="startNew">
+        <button v-if="messages.length" type="button" class="icon" title="新对话" aria-label="新对话" :disabled="composerBusy" @click="startNew">
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M11.5 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h8a1.5 1.5 0 0 0 1.5-1.5V8.5M9 11l6.5-6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         </button>
       </header>
@@ -315,12 +319,16 @@ async function pingModel() {
   }
 }
 
+const attentionOnly = ref(false)
+const attentionCount = computed(() => conversations.value.filter(c => c.pending).length)
+watch(attentionCount, count => { if (!count) attentionOnly.value = false })
 const groups = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   const now = new Date(); const day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000
   const buckets = [['今天', day0], ['昨天', day0 - 86400], ['近 7 天', day0 - 6 * 86400], ['更早', -Infinity]]
   const out = buckets.map(([label]) => ({ label, items: [] }))
   for (const c of conversations.value) {
+    if (attentionOnly.value && !c.pending) continue
     if (kw && !(c.title || '').toLowerCase().includes(kw)) continue
     const t = c.updated_at || c.created_at || 0
     out[buckets.findIndex(([, start]) => t >= start)].items.push(c)
@@ -360,7 +368,7 @@ function fillBusinessPrompt(prompt) {
   nextTick(() => composer.value?.focus())
 }
 function startNew() {
-  if (busy.value) return
+  if (composerBusy.value) return
   newConversation()
   sideOpen.value = false
   if (route.params.id) router.push({ name: 'xiaoju', query: route.query.from ? { from: route.query.from } : {} })
@@ -396,8 +404,8 @@ watch(sessionId, (id) => {
   if (id && route.params.id !== id) router.replace({ name: 'xiaoju', params: { id }, query: route.query.from ? { from: route.query.from } : {} })
 })
 watch(() => route.params.id, (id) => {
-  if (id && id !== sessionId.value && !busy.value) loadConversation(String(id))
-  else if (!id && sessionId.value && !busy.value) newConversation()
+  if (id && id !== sessionId.value && !composerBusy.value) loadConversation(String(id))
+  else if (!id && sessionId.value && !composerBusy.value) newConversation()
 })
 watch(() => messages.value.length, (n) => { if (!n) atBottom.value = true; else if (atBottom.value) scrollDown() })
 watch(() => [execution.value?.partial_text, execution.value?.partial_thinking, execution.value?.artifacts?.length], () => { if (atBottom.value) scrollDown() })
@@ -444,6 +452,10 @@ watch(() => auth.profile?.id, (id, old) => { if (old && id !== old) { dispose();
 .conv:hover, .conv.on { background: rgba(20, 24, 40, .055); }
 .conv.on { background: #e5eaf3; }
 .ct { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; background: transparent; color: var(--jc-ink-2); font: inherit; font-size: 13px; text-align: left; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ct > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct small,.attention b { flex: none; font-size: 11px; color: #805314; border-radius: 6px; padding: 2px 5px; background: #fff0d4; }
+.attention { display: flex; align-items: center; justify-content: space-between; font: inherit; font-size: 13px; color: var(--jc-brand); background: none; padding: 7px 10px; border: 0; border-radius: 8px; cursor: pointer; }
+.attention:hover,.attention[aria-pressed=true] { background: #e7ecf6; }
 .conv.on .ct { color: var(--jc-ink); font-weight: 500; }
 .live { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--jc-brand); animation: pulse 1.2s infinite; }
 .more { width: 26px; height: 26px; margin-right: 4px; border: 0; border-radius: 6px; background: transparent; color: var(--jc-ink-3); font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; }

@@ -21,8 +21,9 @@
     <!-- 交互式 ECharts 图表与 KPI/CSV 报表工件 -->
     <ArtifactDeck v-if="task.artifacts?.length" :artifacts="task.artifacts" :compact="compact" />
 
+    <TaskChoice v-if="task.selection?.matches?.length && task.state === 'waiting_input'" :task="task" :selection="task.selection" />
     <div v-if="task.business_actions?.length || task.business_results?.length || task.business_errors?.length" class="biz">
-      <BusinessActionCard v-for="a in (task.business_actions || []).filter(item => !item.task_id || item.task_id === task.id || item.state === 'pending')" :key="a.id" :action="a" :disabled="x.busy" @decision="(result, approved) => x.handleDecision(result, approved, task.id)" />
+      <BusinessActionCard v-for="a in (task.business_actions || []).filter(item => !item.task_id || item.task_id === task.id || (item.state === 'pending' && !x.taskCache[item.task_id]))" :key="a.id" :action="a" :disabled="x.busy" @decision="(result, approved) => x.handleDecision(result, approved, a.task_id || task.id)" />
       <details v-if="task.business_results?.length" class="receipts">
         <summary>
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h8v11l-2-1.2-2 1.2-2-1.2-2 1.2z M6 6h4M6 8.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
@@ -41,6 +42,7 @@
 
 <script setup>
 import { inject } from 'vue'
+import TaskChoice from './TaskChoice.vue'
 import FileCards from './FileCards.vue'
 import BusinessActionCard from '@/components/BusinessActionCard.vue'
 import BusinessResultCard from '@/components/BusinessResultCard.vue'

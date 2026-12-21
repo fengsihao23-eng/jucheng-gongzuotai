@@ -62,6 +62,19 @@ def load(user_id, session_id, check=True):
     value = _read(user_id, session_id)
     if check and value["scope"] != scope(user_id):
         raise forbidden("账号权限或连接已变化，请新建对话；旧对话内容不会继续传给模型")
+    if check and value.get("feedback_task_ids"):
+        # 项目的成员名单不变时，单条任务也可能被改为指定可见。
+        from app.core.db import SessionLocal
+        from app.models import OpsTask
+        from app.services.operations_policy import task_access
+        from app.services.xiaoju_business import principal
+        from sqlalchemy import select
+        p = principal(user_id)
+        ids = set(value["feedback_task_ids"])
+        with SessionLocal() as db:
+            allowed = db.scalars(select(OpsTask.id).where(OpsTask.id.in_(ids), task_access(p)))
+            if ids != set(allowed):
+                raise forbidden("任务可见范围已变化，请新建对话")
     if value.get("active_task_id"):
         from app.services.xiaoju_service import _load, task_root, TERMINAL
         try:
@@ -219,8 +232,14 @@ def create(user_id, title="新对话", model=None, thinking=None):
 def view(value, full=False):
     keys = ("id", "title", "model", "thinking", "active_task_id", "last_task_id", "created_at", "updated_at")
     result = {key: value.get(key) for key in keys}
+    pending = {key: meta["state"] for key, meta in value.get("pending", {}).items()
+               if meta.get("expires_at", 0) > time.time()}
+    if pending:
+        result["pending"] = pending
     if full:
         result["messages"] = value.get("messages", [])[-200:]
+        if value.get("forked"):
+            result["forked"] = True
     return result
 
 
@@ -234,21 +253,35 @@ def list_for_user(user_id):
         try:
             value = json.loads(target.read_text())
             if value["scope"] == current and not value.get("archived"):
-                values.append(value)
+                if value.get("active_task_id"):
+                    from app.services.xiaoju_service import _load, task_root, TERMINAL
+                    try:
+                        task = _load(task_root(), value["active_task_id"])
+                        if task["state"] in TERMINAL:
+                            index_status(value, task)
+                            value["active_task_id"] = None
+                    except BizError:
+                        value["active_task_id"] = None
+                values.append(view(value))
         except (OSError, ValueError, KeyError):
             continue
-    return [view(value) for value in sorted(values, key=lambda s: s["updated_at"], reverse=True)[:100]]
+    return [s for i, s in enumerate(sorted(values, key=lambda s: s["updated_at"], reverse=True))
+            if i < 100 or s.get("active_task_id") or s.get("pending")]
 
 
-def reserve(user_id, session_id, task_id, message, model=None, thinking=None, attachments=None):
+def reserve(user_id, session_id, task_id, message, model=None, thinking=None, attachments=None, *, initialize=None, expected_parent=None):
     with locked(user_id, session_id):
         value = load(user_id, session_id)
+        if expected_parent and value.get("last_task_id") != expected_parent:
+            raise conflict("该对话已有更新，请在最新对话中继续办理")
         active = value.get("active_task_id")
         if active:
             from app.services.xiaoju_service import read, TERMINAL
             try:
                 previous = read(active, user_id)
-            except Exception:
+            except BizError as exc:
+                if exc.http_status != 404:
+                    raise
                 previous = {"state": "failed"}
             if previous["state"] not in TERMINAL:
                 raise conflict("当前对话还在执行，请等待完成或先停止")
@@ -261,8 +294,32 @@ def reserve(user_id, session_id, task_id, message, model=None, thinking=None, at
         value["messages"].append(turn)
         value["active_task_id"] = task_id
         value["last_task_id"] = task_id
+        if initialize:
+            initialize(value)
         save(value)
         return value
+
+
+def index_status(value, task):
+    """对话列表只存任务指针和有效期，具体内容仍通过业务权限检查后加载。"""
+    task_id = task["id"]
+    pending = value.setdefault("pending", {})
+    pending.pop(task_id, None)
+    actions = [a for a in task.get("business_actions", []) if a.get("task_id") == task_id]
+    guarded = set(value.get("feedback_task_ids", []))
+    for action in actions:
+        if action.get("operation_id") in {"operations.operation_feedback", "mcp.ops.task_feedback"}:
+            request = action.get("request") or {}
+            ident = (request.get("path") or {}).get("task_id") or (request.get("body") or {}).get("task_id")
+            if ident:
+                guarded.add(ident)
+    if guarded:
+        value["feedback_task_ids"] = sorted(guarded)
+    own = [a for a in actions if a.get("state") == "pending"]
+    if own:
+        pending[task_id] = {"state": "confirm", "expires_at": own[-1]["expires_at"]}
+    elif task.get("selection") and task["state"] == "waiting_input":
+        pending[task_id] = {"state": "choose", "expires_at": task["updated_at"] + 86400}
 
 
 def finish(user_id, session_id, task_id, message):
@@ -270,8 +327,19 @@ def finish(user_id, session_id, task_id, message):
         return
     with locked(user_id, session_id):
         value = _read(user_id, session_id, include_archived=True)
+        from app.services.xiaoju_service import _load, task_root
+        try:
+            task = _load(task_root(), task_id)
+            index_status(value, task)
+            if task.get("business_actions"):
+                message = task.get("message") or message
+        except BizError:
+            pass
         if not any(m.get("task_id") == task_id and m["role"] == "assistant" for m in value["messages"]):
-            value["messages"].append({"role": "assistant", "text": redact(message), "task_id": task_id})
+            # 若上一轮的 finally 晚于下一轮入队，回复仍应排在原问题后。
+            index = max((i + 1 for i, m in enumerate(value["messages"]) if m.get("task_id") == task_id),
+                        default=len(value["messages"]))
+            value["messages"].insert(index, {"role": "assistant", "text": redact(message), "task_id": task_id})
         if value.get("active_task_id") == task_id:
             value["active_task_id"] = None
         save(value)
@@ -307,7 +375,10 @@ def fork(user_id, session_id):
                                     env={"PATH": os.environ.get("PATH", ""), "PI_OFFLINE": "1"})
             if result.returncode:
                 raise bad_request("未能复制对话，请稍后重试")
-        target["messages"] = source["messages"].copy()
+        # 副本沿用内容和账号范围，不复用原工作流的可执行确认单。
+        target["messages"] = [{k: v for k, v in m.items() if k != "task_id"} for m in source["messages"]]
+        target["feedback_task_ids"] = list(source.get("feedback_task_ids", []))
+        target["forked"] = True
         from app.services import xiaoju_workspace as workspace
         for item in workspace.list_files(user_id, session_id):
             content, _ = workspace.read_file(user_id, session_id, item["path"])

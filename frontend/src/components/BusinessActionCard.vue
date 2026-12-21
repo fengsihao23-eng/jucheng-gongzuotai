@@ -126,11 +126,22 @@ function reset() {
   initial.value = JSON.parse(JSON.stringify(values))
   form.value = JSON.parse(JSON.stringify(values))
   error.value = ''
+  x?.cardDrafts?.delete(props.action.id)
 }
 watch(() => [props.action.id, props.action.state, props.action.version].join(':'), () => {
+  const draft = x?.cardDrafts?.get(props.action.id)
   reset()
+  if (pending.value && draft && draft.version === props.action.version) {
+    form.value = JSON.parse(JSON.stringify(draft.form))
+  }
   expanded.value = pending.value || !!props.action.can_reopen || !!props.action.verified || props.action.state === 'failed'
 }, { immediate: true })
+watch(form, () => {
+  if (!x?.cardDrafts) return
+  if (pending.value && dirty.value) {
+    x.cardDrafts.set(props.action.id, { version: props.action.version, form: JSON.parse(JSON.stringify(form.value)) })
+  } else x.cardDrafts.delete(props.action.id)
+}, { deep: true, immediate: true })
 async function save(reopen) {
   if (locked.value) return
   deciding.value = true
@@ -150,7 +161,7 @@ async function decide(approve) {
   deciding.value = true
   error.value = ''
   try {
-    const result = await api.post('/assistant/business/actions/' + props.action.id + '/confirm', { approve, version: props.action.version || 0 }, { silent: true })
+    const result = await api.post('/assistant/business/actions/' + props.action.id + '/confirm', { approve, version: props.action.version || 0, continue_workflow: !!(approve && props.action.continue_workflow && x?.execution?.id === props.action.task_id) }, { silent: true, timeout: 90000 })
     emit('decision', result, approve)
   } catch (e) {
     error.value = e.message || '未取得执行结果，请先核对业务记录'

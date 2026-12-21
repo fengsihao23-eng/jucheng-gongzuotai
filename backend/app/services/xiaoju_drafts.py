@@ -1,12 +1,15 @@
 """小聚写入草稿。只允许修改业务表单内容，记录、接收人、权限和并发版本由服务端锁定。"""
 import copy
 import re
+import unicodedata
 
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.response import bad_request, conflict, forbidden
 from app.core.timeutil import today
+from app.models import OpsTask, OpsTaskUpdate
 from app.schemas.operations import FeedbackIn
 from app.services import operations_service as ops
 
@@ -22,32 +25,82 @@ LABELS = {
 
 
 def _normalized(value):
-    text = re.sub(r"[\s·，。/、_-]+", "", value).lower()
-    return re.sub(r"欠费催收|费用催收|催缴欠费|欠费催缴|催费", "催费", text)
+    return re.sub(r"[\s·，。/、_-]+", "", unicodedata.normalize("NFKC", value)).casefold()
 
 
-def find_feedback_task(user_id, project_name, task_title):
-    """先走可见范围，再做名称匹配，不能用第一条结果猜任务。"""
+def _task_name(value):
+    return re.sub(r"欠费催收|费用催收|催缴欠费|欠费催缴|催费", "催费", _normalized(value))
+
+
+def find_feedback_task(user_id, project_name, task_title, task_id=None):
+    """先固定可访问项目，再匹配任务。精确项目没有该任务时绝不能转到名称相近的项目。"""
     from app.services.xiaoju_business import current_operation, principal
     current_operation("operations.operation_feedback", user_id)
     p = principal(user_id)
-    project, title = _normalized(project_name), _normalized(task_title)
+    project, title = _normalized(project_name), _task_name(task_title)
     if not project or not title:
         raise bad_request("请说明项目和要反馈的任务")
     with SessionLocal() as db:
-        rows = ops.tasks(db, p)
-    rows = [t for t in rows if project in _normalized(t["project_name"]) and title in _normalized(t["title"])]
-    for key, target in (("project_name", project), ("title", title)):
-        exact = [t for t in rows if _normalized(t[key]) == target]
-        if exact:
-            rows = exact
+        projects = {row.id: _normalized(row.name) for row in db.scalars(ops.visible_projects(p))}
+        exact = {i for i, name in projects.items() if name == project}
+        matches = exact or {i for i, name in projects.items() if project in name}
+        rows = ops.tasks(db, p, project_id=next(iter(matches)) if len(matches) == 1 else None) if matches else []
+    rows = [t for t in rows if t["project_id"] in matches and title in _task_name(t["title"])]
+    if task_id is not None:
+        rows = [t for t in rows if t["id"] == task_id]
+    elif len(matches) == 1:
+        literal = [t for t in rows if _normalized(t["title"]) == _normalized(task_title)]
+        exact_titles = [t for t in rows if _task_name(t["title"]) == title]
+        rows = literal or exact_titles or rows
     if len(rows) != 1:
-        return {"ok": False, "message": "找到多个匹配任务，请让用户选定一项。不要自行选取。" if rows else "未找到当前账号可见的匹配任务，请核对项目名和任务名。",
-                "matches": [{k: t[k] for k in ("project_name", "title", "owner_name", "due_date", "status")} for t in rows[:10]]}
+        fields = ("project_id", "project_name", "id", "title", "owner_name", "due_date", "status", "can_feedback")
+        return {"ok": False, "match_count": len(rows),
+                "message": "找到多个匹配任务，请先让用户选定，再带 task_id 办理。" if rows else "当前账号未找到与项目、任务名称和指定编号相符的任务，请核对。",
+                "matches": [dict({k: t[k] for k in fields}, task_id=t["id"]) for t in rows[:10]]}
     task = rows[0]
     if not task["can_feedback"]:
         raise forbidden("该任务已结束、未生效或当前账号没有反馈权限，未准备写入")
     return {"ok": True, "task": task}
+
+
+def feedback_identity(request):
+    """同一工作流中用原始意图识别重试。API 与 MCP 表达相同操作，自动补入的版本不改变意图。"""
+    body = request["body"]
+    return {"task_id": body.get("task_id", request["path"].get("task_id")), "content": body["content"].strip(),
+            "status": body["status"], "node_id": body.get("node_id"), "progress": body.get("progress"),
+            "completed_node_ids": sorted(set(body.get("completed_node_ids") or [])),
+            "next_step": body.get("next_step", "").strip(), "incomplete_reason": body.get("incomplete_reason", "").strip()}
+
+
+def require_task_access(user_id, task_id):
+    """项目成员仍可能失去某条任务的可见权限，读取历史卡片及回执时也要检查。"""
+    from app.services.xiaoju_business import principal
+    p = principal(user_id)
+    with SessionLocal() as db:
+        ops.get_task(db, p, task_id)
+
+
+def check_task_receipt(user_id, data):
+    """读取历史任务列表时也核对逐条可见范围，避免撤销指定可见后还能从旧摘要读取。"""
+    from app.services import operations_policy as policy
+    from app.services.xiaoju_business import principal
+    candidates = [data]
+    for key in ("items", "tasks", "todos"):
+        if isinstance(data.get(key), list):
+            candidates.extend(data[key])
+    rows = [t for t in candidates if isinstance(t, dict) and "plan_month" in t and t.get("project_id") and t.get("id")]
+    if not rows:
+        return
+    p = principal(user_id)
+    with SessionLocal() as db:
+        active = {t["id"] for t in rows if not t.get("archived_at")}
+        if active:
+            visible = db.scalars(select(OpsTask.id).where(OpsTask.id.in_(active), policy.task_access(p)))
+            if active != set(visible):
+                raise forbidden("任务可见范围已变化，请重新查询")
+        for row in rows:
+            if row.get("archived_at"):
+                ops.read_task(db, p, row["id"], archived=True)
 
 
 def feedback_target(op, request, user_id, *, strict=False, refresh=False):
@@ -65,6 +118,8 @@ def feedback_target(op, request, user_id, *, strict=False, refresh=False):
             body.update(expected_revision=task.revision, status=task.status, next_step=task.next_step or "",
                         completed_node_ids=[], progress=None, incomplete_reason="")
             body.pop("node_id", None)
+        if strict and body.get("expected_revision") is None:
+            raise conflict("旧确认卡缺少任务版本，请重新读取并核对")
         if body.get("expected_revision") not in (None, task.revision):
             raise conflict("任务已变化，请重新读取后确认")
         body["expected_revision"] = task.revision
@@ -83,6 +138,8 @@ def feedback_target(op, request, user_id, *, strict=False, refresh=False):
         if strict:
             ops.validate_feedback(task, validated)
         body.update(validated.model_dump(mode="json", exclude_unset=True))
+        if validated.status == "done":
+            body["progress"] = 100
         return {"项目": project.name, "任务": task.title, "负责人": task.owner.name, "当前进度": task.progress,
                 "当前状态": ops.STATUS_LABELS[task.status], "截止日期": task.due_date.isoformat(),
                 "逾期": requires_reason, "任务超期": overdue, "已有原因": task.incomplete_reason or "",
@@ -90,7 +147,7 @@ def feedback_target(op, request, user_id, *, strict=False, refresh=False):
                 "反馈节点": next((node.name for node in task.nodes if node.id == validated.node_id), "")}
 
 
-def verified_feedback(op, request, data):
+def verified_feedback(op, request, data, user_id):
     """原业务接口提交事务后已重新查出反馈列表，按版本及当次内容校验回执。"""
     body = request["body"]
     detail = data.get("data") if op.source == "mcp" else data
@@ -100,8 +157,19 @@ def verified_feedback(op, request, data):
     if detail.get("id") != ident or detail.get("revision") != body["expected_revision"] + 1:
         return None
     event = next((u for u in detail.get("updates", []) if u.get("kind") == "feedback"), None)
-    if not event or not (event["content"] == body["content"] or event["content"].startswith(body["content"] + "\n")):
+    if not event or event.get("node_id") != body.get("node_id"):
         return None
+    if not (event["content"] == body["content"] or event["content"].startswith(body["content"] + "\n")):
+        return None
+    if (event.get("next_step") != body.get("next_step", "") or event.get("status") != body["status"]
+            or detail.get("status") != event["status"] or detail.get("progress") != event["progress"]):
+        return None
+    # 回执必须对应实际落库的本人反馈，不能仅凭标题与最新一条文本相似就判定成功。
+    with SessionLocal() as db:
+        saved = db.get(OpsTaskUpdate, event["id"])
+        if (not saved or saved.author_id != user_id or saved.task_id != ident or saved.kind != "feedback"
+                or any(getattr(saved, k) != event[k] for k in ("content", "next_step", "status", "progress"))):
+            return None
     return {"项目": detail["project_name"], "任务": detail["title"], "反馈内容": event["content"],
             "下一步": event["next_step"], "进度": detail["progress"], "状态": ops.STATUS_LABELS[detail["status"]],
             "反馈编号": event["id"], "记录时间": event["created_at"]}

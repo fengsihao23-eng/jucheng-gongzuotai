@@ -237,10 +237,11 @@ def build_reply(t: CsTicket, steps: list[str], script: str | None, history: list
     if not llm.enabled():
         return rule_text, "rule"
     src = (kb_top or {}).get("title", "")
+    # 工单已具备完整规则回复，等待润色不能长时间阻塞写入事务。
     polished = llm.complete(
         "你是教育信息化公司的客服专员。请把给定的回复草稿润色为礼貌、简洁、口语化的中文回复，"
         "保留全部排查步骤与工单号，不得新增草稿中没有的技术结论或承诺。只输出回复正文。",
-        f"参考手册：{src}\n回复草稿：\n{rule_text}")
+        f"参考手册：{src}\n回复草稿：\n{rule_text}", timeout_seconds=6.0, max_tokens=1200)
     return (polished, "llm") if polished and t.ticket_no in polished else (rule_text, "rule")
 
 

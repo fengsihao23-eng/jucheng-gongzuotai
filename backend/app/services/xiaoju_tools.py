@@ -40,6 +40,7 @@ TOOL_SPECS = [
     spec("prepare_task_feedback", "根据运营项目名称和任务名称直接查找有权反馈的真实任务，核对进展并准备可编辑确认卡。未确认绝不提交。用户已指定反馈原文时逐字保留，不用补造原因、完成情况或百分比。", {
         "next_action": {"type": "string", "maxLength": 160, "description": "用户原始要求中必须等本步确认后才能办理的下一步，单步任务留空。"},
         "project_name": {"type": "string", "minLength": 1, "maxLength": 128},
+        "task_id": {"type": "integer", "minimum": 1, "description": "只有用户明确指定或从同名候选中选定时填写。"},
         "task_title": {"type": "string", "minLength": 1, "maxLength": 160},
         "content": {"type": "string", "minLength": 1, "maxLength": 6000},
         "next_step": {"type": "string", "maxLength": 6000},
@@ -194,6 +195,7 @@ class XiaoJuTools:
         self.task_id, self.workflow_id, self.intent = task_id, workflow_id, intent
         self._business = None
         self.business_errors = []
+        self.selection = None
         with SessionLocal() as db:
             user = db.get(SysUser, user_id)
             self._credential_version = password_version(user.password_hash if user else None)
@@ -206,11 +208,21 @@ class XiaoJuTools:
         return self._business
 
     def prepare_task_feedback(self, project_name, task_title, content, next_step=None, incomplete_reason=None,
-                              status=None, progress=None, next_action=""):
+                              status=None, progress=None, next_action="", task_id=None):
         from app.services.xiaoju_drafts import find_feedback_task
-        found = find_feedback_task(self.user_id, project_name, task_title)
+        from app.core.response import encode
+        if not self.allow_writes:
+            return {"ok": False, "message": "本轮只允许查询，请明确需要填写的反馈"}
+        found = find_feedback_task(self.user_id, project_name, task_title, task_id=task_id)
         if not found["ok"]:
-            return found
+            if found.get("matches"):
+                self.selection = safe_value(encode({
+                    "matches": found["matches"], "count": found.get("match_count", len(found["matches"])),
+                    "draft": {"project_name": project_name, "task_title": task_title, "content": content,
+                              "status": status, "progress": progress, "next_step": next_step,
+                              "incomplete_reason": incomplete_reason, "next_action": next_action},
+                }))
+            return encode(found)
         task = found["task"]
         body = {"content": content, "status": status or task["status"], "expected_revision": task["revision"]}
         for key, value in (("next_step", next_step), ("incomplete_reason", incomplete_reason), ("progress", progress)):
@@ -225,6 +237,10 @@ class XiaoJuTools:
         return self.business.describe(operation_id)
 
     def execute_business_operation(self, operation_id, request=None, next_action=""):
+        if not next_action and "\n" not in self.intent:
+            follow = re.search(r"(?:登记|提交|完成|确认|保存|更新)后[，, ]*(?:再)?((?:查询|核对|检查|生成|整理|导出).{1,140})", self.intent)
+            if follow:
+                next_action = follow[1]
         result = self.business.execute(operation_id, request, next_action=redact(next_action or "")[:160])
         self.business_errors = [item for item in self.business_errors if item.get("operation_id") != operation_id]
         return result
@@ -510,6 +526,8 @@ class XiaoJuTools:
     def render_chart_artifact(self, title, chartType, categories, series, subtitle="", unit=""):
         if len(self.artifacts) >= 12:
             return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
+        if len(categories or []) > 50 or len(series or []) > 8:
+            return {"ok": False, "message": "图表最多 50 个类目、8 个系列，请分组展示，不能丢弃剩余数据。"}
         ctype = chartType if chartType in {"bar", "line", "pie", "horizontal_bar"} else "bar"
         clean_cats = [redact(str(c))[:60] for c in (categories or [])[:50]]
         if not clean_cats:
@@ -524,10 +542,10 @@ class XiaoJuTools:
             for v in s["data"]:
                 try:
                     number = float(v)
-                    if not math.isfinite(number):
+                    if isinstance(v, bool) or not math.isfinite(number) or abs(number) > 9007199254740991:
                         raise ValueError()
                     vals.append(number)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return {"ok": False, "message": "图表需要有效数值，缺失数据请保留在表格中"}
             clean_series.append({"name": redact(str(s.get("name") or title))[:60], "data": vals})
         if not clean_series:
@@ -548,6 +566,8 @@ class XiaoJuTools:
     def render_table_artifact(self, title, columns, rows, subtitle="", kpis=None):
         if len(self.artifacts) >= 12:
             return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
+        if len(rows or []) > 200 or len(columns or []) > 20:
+            return {"ok": False, "message": "单份报表最多 200 行、20 列，请拆分或生成完整工作簿。"}
         tone_map = {"success": "up", "warning": "warn", "danger": "down", "up": "up", "warn": "warn", "down": "down", "default": "default"}
         clean_kpis = []
         for k in (kpis or [])[:6]:
@@ -565,13 +585,20 @@ class XiaoJuTools:
         if not clean_cols:
             return {"ok": False, "message": "报表缺少有效列定义"}
         col_keys = [c["key"] for c in clean_cols]
+        if len(col_keys) != len(set(col_keys)) or len(col_keys) != len(columns) or any(
+                not key.strip() or len(str(c["key"])) > 48 for c, key in zip(columns, col_keys)):
+            return {"ok": False, "message": "每列需要唯一、非空且不超过 48 字的字段名。"}
         clean_rows = []
         for r in (rows or [])[:200]:
-            if not isinstance(r, dict):
-                continue
+            if not isinstance(r, dict) or not set(r).intersection(col_keys):
+                return {"ok": False, "message": "存在与表头不匹配的行，请核实字段名。"}
             row_out = {}
             for key in col_keys:
                 val = r.get(key, "")
+                if isinstance(val, float) and not math.isfinite(val):
+                    return {"ok": False, "message": "报表包含无效数值，请使用空白表示缺失数据。"}
+                if isinstance(val, int) and abs(val) > 9007199254740991:
+                    val = str(val)
                 row_out[key] = "" if val is None else (val if isinstance(val, (int, float, bool)) else redact(str(val))[:240])
             clean_rows.append(row_out)
         artifact = {

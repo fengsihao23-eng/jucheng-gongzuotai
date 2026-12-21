@@ -57,10 +57,12 @@ class PreviewBody(BaseModel):
     sheet: int = Field(default=0, ge=0, lt=1000)
     row: int | None = Field(default=None, ge=1, le=800000)
     thumbnails: bool = False
-    layout: bool = False
+    layout: bool | None = None
+    file_revision: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 
 class ChatBody(BaseModel):
+    request_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     message: str = Field(min_length=1, max_length=16000)
     context: list[Literal["workbuddy", "wecom", "lemoncloud"]] = Field(default_factory=list, max_length=3)
     history: list[HistoryTurn] = Field(default_factory=list, max_length=12)
@@ -101,10 +103,11 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
         if ref.source == "upload" and ref.id not in body.attachment_ids:
             raise bad_request("请重新选择要引用的附件")
         filename, content = _preview_content(ref, request, p, db)
-        reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout)
+        reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout,
+                            file_revision=ref.file_revision)
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
-                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference))
+                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id))
 
 
 @router.get("/sessions")
@@ -127,7 +130,11 @@ def create_session(body: SessionBody, p: Principal = Depends(get_principal)):
 @router.get("/sessions/{session_id}")
 def read_session(session_id: str, p: Principal = Depends(get_principal)):
     from app.services import xiaoju_sessions as sessions
-    return ok(sessions.view(sessions.load(p.id, session_id), True))
+    result = sessions.view(sessions.load(p.id, session_id), True)
+    if result.get("forked"):
+        from app.services.xiaoju_workspace import list_files
+        result["workspace_files"] = list_files(p.id, session_id)
+    return ok(result, headers={"Cache-Control": "private, no-store"})
 
 
 @router.patch("/sessions/{session_id}")
@@ -196,26 +203,31 @@ async def stream_task(task_id: str, request: Request):
     # StreamingResponse 生命周期内不占用数据库连接，避免排队任务耗尽连接池。
     with SessionLocal() as db:
         user_id = get_principal(request, db).id
-    initial = read(task_id, user_id)
-    if initial.get("session_id"):
-        sessions.load(user_id, initial["session_id"])
+    initial = await asyncio.to_thread(read, task_id, user_id)
 
     async def events():
-        last = None
+        current = initial
+        ticks = 0
         while not await request.is_disconnected():
             try:
-                task = await asyncio.to_thread(read, task_id, user_id)
-                if task.get("session_id"):
-                    await asyncio.to_thread(sessions.load, user_id, task["session_id"])
-                revision = (task["updated_at"], task["state"])
-                if revision != last:
-                    yield "event: task\ndata: " + json.dumps(task, ensure_ascii=False) + "\n\n"
-                    last = revision
-                else:
+                if current is not None:
+                    yield "event: task\ndata: " + json.dumps(current, ensure_ascii=False) + "\n\n"
+                    if current["state"] in TERMINAL:
+                        return
+                    mtime = current["updated_at"]
+                    ticks = 0
+                    current = None
+                await asyncio.sleep(0.3)
+                ticks += 1
+                # 不变时只看任务的更新时间，避免每秒重复查权限和所有历史回执。
+                from app.services.xiaoju_service import _load, task_root
+                raw = await asyncio.to_thread(_load, task_root(), task_id)
+                if raw["updated_at"] != mtime or raw["state"] in TERMINAL:
+                    current = await asyncio.to_thread(read, task_id, user_id)
+                elif ticks % 15 == 0:
+                    if raw.get("session_id"):
+                        await asyncio.to_thread(sessions.load, user_id, raw["session_id"])
                     yield ": keepalive\n\n"
-                if task["state"] in TERMINAL:
-                    return
-                await asyncio.sleep(0.25)
             except BizError:
                 yield 'event: error\ndata: {"message":"当前任务已不可访问，请新建对话。"}\n\n'
                 return
@@ -264,7 +276,8 @@ def preview_assistant_file(body: PreviewBody, request: Request, p: Principal = D
                            db: Session = Depends(get_db)):
     from app.services.xiaoju_preview import preview
     filename, content = _preview_content(body, request, p, db)
-    return ok(preview(filename, content, page=body.page, sheet=body.sheet, user_id=p.id, thumbnails=body.thumbnails),
+    return ok(preview(filename, content, page=body.page, sheet=body.sheet, user_id=p.id, thumbnails=body.thumbnails,
+                      layout=body.layout),
               headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
@@ -313,7 +326,18 @@ def business_action(action_id: str, p: Principal = Depends(get_principal)):
     return ok(read_action(action_id, p.id))
 
 
+class FeedbackChoice(BaseModel):
+    task_id: int = Field(gt=0)
+
+
+@router.post("/tasks/{task_id}/choose-feedback")
+def choose_feedback_task(task_id: str, body: FeedbackChoice, p: Principal = Depends(get_principal)):
+    from app.services.xiaoju_service import choose_feedback
+    return ok(choose_feedback(task_id, p.id, body.task_id))
+
+
 class ActionDecision(BaseModel):
+    continue_workflow: bool = False
     approve: bool
     version: int = Field(default=0, ge=0)
 
@@ -340,6 +364,13 @@ def confirm_business_action(action_id: str, body: ActionDecision, p: Principal =
     from app.services.xiaoju_service import record_confirmation
     result = confirm(action_id, p.id, body.approve, body.version)
     record_confirmation(result["action"], result["result"], p.id)
+    if body.approve and body.continue_workflow and (result.get("result") or {}).get("ok"):
+        from app.services.xiaoju_service import continue_after_confirmation
+        try:
+            result["next_task"] = continue_after_confirmation(result["action"], p.id)
+        except BizError as exc:
+            # 原操作已有回执。后续排队异常不能把已办结的步骤标为失败。
+            result["continuation_error"] = exc.message
     return ok(result)
 
 

@@ -22,7 +22,7 @@
     <button v-if="message.task_id && !task" type="button" title="查看工作过程" aria-label="查看工作过程" @click="x.loadTask(message.task_id)">
       <el-icon><Clock /></el-icon><span>过程与文件</span>
     </button>
-    <button v-if="last && x.lastInstruction && !x.busy && ['failed','cancelled'].includes(task?.state)" type="button" title="重试" aria-label="重试" @click="retry">
+    <button v-if="last && x.lastInstruction && !x.busy && !x.input && !x.attachments.length && !task?.business_actions?.length && ['failed','cancelled'].includes(task?.state)" type="button" title="重试" aria-label="重试" @click="retry">
       <el-icon><RefreshRight /></el-icon><span>重试</span>
     </button>
     <small v-if="task?.metrics?.model" :title="details">{{ model }}</small>
@@ -38,7 +38,7 @@
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { ArrowDown, Check, Clock, CopyDocument, Download, Reading, RefreshRight, TopRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { richText } from '@/utils/richText'
+import { artifactTable, reportMarkdown, richText } from '@/utils/richText'
 
 const props = defineProps({ message: Object, last: Boolean })
 const emit = defineEmits(['focus-input'])
@@ -77,6 +77,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 function exportReply(format) {
   if (['docx','xlsx'].includes(format)) return x.downloadReport(task.value, format)
   let body = task.value?.message || props.message.text || ''
+  if (format === 'md') body = reportMarkdown(body, task.value?.artifacts)
   if (format === 'html') {
     const content = document.createElement('section')
     content.innerHTML = richText(body)
@@ -85,12 +86,16 @@ function exportReply(format) {
       const heading = document.createElement('h2')
       heading.textContent = art.title
       content.append(heading)
-      const chart = art.type === 'chart'
+      for (const label of [art.subtitle, ...(art.kpis || []).map(k => k.label + ' · ' + k.value)]) {
+        if (!label) continue
+        const note = document.createElement('p')
+        note.textContent = label
+        content.append(note)
+      }
       const table = document.createElement('table')
-      const head = chart ? ['类别', ...art.series.map(s => s.name + (art.unit ? '（' + art.unit + '）' : ''))] : art.columns.map(c => c.title)
-      const rows = chart ? art.categories.map((name, i) => [name, ...art.series.map(s => s.data[i])]) : art.rows.map(r => art.columns.map(c => r[c.key]))
+      const { header: head, rows } = artifactTable(art)
       for (const [i, values] of [head, ...rows].entries()) {
-        const row = table.insertRow()
+        const row = (i ? table.tBodies[0] || table.createTBody() : table.createTHead()).insertRow()
         for (const v of values) {
           const cell = document.createElement(i ? 'td' : 'th')
           cell.textContent = v ?? ''
@@ -100,7 +105,7 @@ function exportReply(format) {
       content.append(table)
     }
     body = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>小聚工作报告</title>' +
-      '<style>body{font:15px/1.75 system-ui,sans-serif;color:#253144;max-width:920px;margin:40px auto;padding:0 22px;overflow-wrap:anywhere}h1,h2,h3{color:#1b3275}table{border-collapse:collapse;font-size:13px;width:100%}th,td{padding:8px;border:1px solid #dde3ed}th,pre,blockquote{background:#f2f5fa}pre{white-space:pre-wrap}blockquote,pre{padding:14px}small{color:#61728b}</style></head>' +
+      '<style>@page{margin:14mm}thead{display:table-header-group}tr{break-inside:avoid}h1,h2,h3{break-after:avoid}body{font:15px/1.75 system-ui,sans-serif;color:#253144;max-width:920px;margin:40px auto;padding:0 22px;overflow-wrap:anywhere}h1,h2,h3{color:#1b3275}table{border-collapse:collapse;font-size:13px;width:100%;table-layout:fixed}th,td{padding:8px;border:1px solid #dde3ed}th,pre,blockquote{background:#f2f5fa}pre{white-space:pre-wrap}blockquote,pre{padding:14px}small{color:#61728b}</style></head>' +
       '<body><small>聚成数智　/　小聚</small>' + content.innerHTML + '</body></html>'
   }
   const url = URL.createObjectURL(new Blob([body], { type: (format === 'html' ? 'text/html' : 'text/markdown') + ';charset=utf-8' }))
@@ -117,7 +122,7 @@ function exportReply(format) {
 button { display: inline-flex; align-items: center; gap: 5px; background: none; padding: 6px 7px; border: 0; border-radius: 7px; color: #677285; font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
 button:hover { color: var(--jc-brand); background: #f0f4fa; }
 button > .el-icon:first-child { font-size: 15px; }
-small { margin-left: auto; font-size: 11px; color: #758297; }
+small { overflow-wrap: anywhere; margin-left: auto; font-size: 11px; color: #758297; }
 .continue { margin: 10px 0 0; gap: 8px; }
 .continue button { padding: 6px 10px; color: var(--jc-brand); border: 1px solid #dfe5ef; border-radius: 9px; }
 @media (max-width:640px) { small { display: none; } }

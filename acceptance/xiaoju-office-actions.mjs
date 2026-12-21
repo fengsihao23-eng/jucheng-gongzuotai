@@ -24,7 +24,7 @@ const user = await api('/auth/login', { username: 'admin', password: process.env
 token = user.token
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const ctx = await browser.newContext({ viewport: { width: 1480, height: 1010 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read','clipboard-write'] })
-await ctx.addInitScript(t => localStorage.setItem('jc_token', t), token)
+await ctx.addInitScript(t => { if (location.hostname === '127.0.0.1') localStorage.setItem('jc_token', t) }, token)
 const errors = []
 const page = await ctx.newPage()
 page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
@@ -93,7 +93,7 @@ try {
     const owner_id = user.profile.id
     const project = (await api('/operations')).items.find(p => p.name === '一键报警') || await api('/operations', { name: '一键报警', owner_id })
     const task = (await api('/operations/tasks?project_id=' + project.id)).items.find(t => t.title === '移动欠费催收落地') ||
-      await api('/operations/' + project.id + '/tasks', { owner_id, title: '移动欠费催收落地', due_date: '2026-12-10' })
+      await api('/operations/' + project.id + '/tasks', { owner_id, title: '移动欠费催收落地', due_date: process.env.CASE_DUE_DATE || '2026-12-10' })
     const read = () => api('/operations/tasks/' + task.id)
     const before = await read()
     const chain = process.env.RUN_CHAIN === '1'
@@ -122,7 +122,18 @@ try {
     await card.waitFor()
     check(await page.getByLabel('反馈内容', { exact: true }).inputValue() === content, '刷新保留人工修改')
     await shot('action-edited')
+    const confirmed = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST')
     await button('确认执行').click()
+    const decision = (await (await confirmed).json()).data
+    if (chain) {
+      check(!!decision.next_task && decision.next_task.state !== 'failed', '服务器已接手后续任务')
+      await page.goto('about:blank')
+      const readTask = () => api('/assistant/tasks/' + decision.next_task.id)
+      const end = Date.now() + 110000
+      while (Date.now() < end && ['queued', 'running'].includes((await readTask()).state)) await page.waitForTimeout(1000)
+      check((await readTask()).state === 'succeeded', '关闭页面后服务端仍完成后续任务')
+      await page.goto(base + '/xiaoju/' + decision.next_task.session_id)
+    }
     await page.locator('.business-action.executed .verified').waitFor()
     const final = await read()
     check(final.revision === before.revision + 1 && final.updates[0].content.includes(content) && final.next_step === '核对移动回款清单', '确认后回读真实任务，写入一次且采用修改稿')

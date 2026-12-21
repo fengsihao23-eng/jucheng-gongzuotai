@@ -1,6 +1,6 @@
 <!-- 工作过程默认收起，用一行呈现当前步骤；按需展开时间线（含步骤分类徽标与精确耗时），结束后自动收起。 -->
 <template>
-  <div class="proc execution-card" :class="[state, { open }]" :data-task-id="task.id" :data-task-state="task.state">
+  <div class="proc execution-card" :class="[state, { open, live }]" :data-task-id="task.id" :data-task-state="task.state">
     <button type="button" class="proc-hd" :aria-expanded="open" :aria-controls="`process-${task.id}`" @click="open = !open">
       <span class="ic" aria-hidden="true">
         <i v-if="live" class="spin" />
@@ -24,7 +24,7 @@
           </div>
           <div class="right-meta">
             <span v-if="s.duration_ms" class="dur jc-num">{{ formatMs(s.duration_ms) }}</span>
-            <span class="st">{{ s.state === 'running' ? '进行中' : s.state === 'succeeded' ? '完成' : '待处理' }}</span>
+            <span class="st">{{ stepStatus(s) }}</span>
           </div>
         </li>
       </ol>
@@ -32,7 +32,7 @@
       <slot />
     </div>
     <p v-if="pollError" class="warn" role="status">连接短暂中断，正在重新获取进度…</p>
-    <p v-if="task.runtime_event === 'auto_compaction_start'" class="warn" role="status">正在整理较早的上下文，随后继续…</p>
+    <p v-if="live && task.runtime_event === 'auto_compaction_start'" class="warn" role="status">正在整理较早的上下文，随后继续…</p>
   </div>
 </template>
 
@@ -55,14 +55,22 @@ const title = computed(() => {
 const meta = computed(() => {
   const parts = []
   if (steps.value.length) parts.push(`${steps.value.length} 步`)
-  const sec = Math.round((props.task.updated_at || 0) - (props.task.created_at || 0))
+  // 确认、保存修改会更新 updated_at，不能把用户核对草稿的时间算进模型执行耗时。
+  const sec = Math.round(props.task.metrics?.latency_ms != null ? props.task.metrics.latency_ms / 1000
+    : props.task.created_at && props.task.updated_at ? props.task.updated_at - props.task.created_at : 0)
   if (!props.live && sec > 0) parts.push(sec >= 60 ? `${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `${sec} 秒`)
   return parts.join(' · ')
 })
 function formatMs(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
 }
+function stepStatus(s) {
+  if (s.state === 'running') return props.live ? '进行中' : '已中止'
+  return { succeeded: '完成', failed: '失败', cancelled: '已取消', pending: '待处理' }[s.state] || '待处理'
+}
 function stepKind(s) {
+  if (s.tool === 'create_office_document') return { text: '文档', tone: 'info' }
+  if (s.tool === 'prepare_task_feedback') return { text: '任务反馈', tone: 'brand' }
   if (s.tool === 'render_chart_artifact') return { text: '图表', tone: 'brand' }
   if (s.tool === 'render_table_artifact') return { text: '报表', tone: 'up' }
   if (s.tool === 'workspace_tool') return { text: '沙箱文件', tone: 'info' }
@@ -94,13 +102,13 @@ function stepKind(s) {
 .steps::before { content: ''; position: absolute; left: -17px; top: 8px; bottom: 8px; width: 1px; background: var(--jc-line); }
 .steps li { position: relative; display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
 .dot { position: absolute; left: -20px; top: 12px; width: 7px; height: 7px; border-radius: 50%; background: var(--jc-line); box-shadow: 0 0 0 3px #fcfcfb; }
-.succeeded .dot { background: var(--jc-up); }
-.running .dot { background: var(--jc-brand); animation: pulse 1.2s ease-in-out infinite; }
-.pending .dot { background: var(--jc-warn); }
+.steps li.succeeded .dot { background: var(--jc-up); }
+.live .steps li.running .dot { background: var(--jc-brand); animation: pulse 1.2s ease-in-out infinite; }
+.steps li.pending .dot,.steps li.failed .dot { background: var(--jc-warn); }
 @keyframes pulse { 50% { opacity: .35; } }
 .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lbl-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.lbl { color: var(--jc-ink); font-weight: 500; }
+.lbl { overflow-wrap: anywhere; color: var(--jc-ink); font-weight: 500; }
 .kind { padding: 0 6px; border-radius: 4px; font-size: 10.5px; line-height: 17px; }
 .kind.brand { background: var(--jc-brand-50); color: var(--jc-brand); }
 .kind.up { background: var(--jc-up-bg); color: var(--jc-up); }
@@ -111,5 +119,5 @@ function stepKind(s) {
 .st { color: var(--jc-ink-3); font-size: 11px; white-space: nowrap; }
 .empty, .warn { margin: 6px 0; color: var(--jc-ink-3); font-size: 12px; }
 .warn { color: var(--jc-warn); }
-@media (prefers-reduced-motion: reduce) { .spin, .running .dot { animation: none; } .chev { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .spin, .live .steps li.running .dot { animation: none; } .chev { transition: none; } }
 </style>

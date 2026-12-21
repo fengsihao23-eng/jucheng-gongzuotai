@@ -31,7 +31,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
   }
 
   function start() {
-    if (listening.value) return
+    if (recognition || listening.value) return
     errorMessage.value = ''
 
     if (!SpeechRecognition) {
@@ -56,6 +56,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
 
       manualStop = false
       rec.onstart = () => {
+        if (recognition !== rec || manualStop) return
         listening.value = true
         interimText.value = ''
         durationSec.value = 0
@@ -64,6 +65,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       }
 
       rec.onresult = (event) => {
+        if (recognition !== rec) return
         let interim = ''
         let finalChunk = ''
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -79,6 +81,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       }
 
       rec.onerror = (event) => {
+        if (recognition !== rec) return
         const code = event?.error || ''
         if (code === 'aborted' && manualStop) return
         const map = {
@@ -95,6 +98,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       }
 
       rec.onend = () => {
+        if (recognition !== rec) return
         // 如果仍有未定稿的中间结果，结束时一并落入输入框，避免丢字
         if (interimText.value.trim()) {
           onFinalText?.(interimText.value.trim())

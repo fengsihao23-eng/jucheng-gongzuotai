@@ -195,3 +195,54 @@ def test_preview_row_is_identical_across_agent_and_screen(account):
     rows = page["sheets"][0]["rows"]
     assert rows[8] == {"原始行号": 81, "A": "80区", "B": "400", "C": "457"}
     assert rows[9]["原始行号"] == 82 and rows[9]["A"] == "81区"
+
+
+def test_quotes_are_complete_json_and_reject_replaced_files():
+    import json
+    from app.services.xiaoju_preview import excerpt
+    text = ("长文本，包含引号、制表符和换行符。\t\"\n" * 1600).encode()
+    first = preview("资料.md", text)
+    quote = excerpt("资料.md", text, page=1, sheet=0, file_revision=first["file_revision"])
+    assert quote["partial"] and len(quote["excerpt"]) <= 6000
+    assert text.decode().startswith(json.loads(quote["excerpt"]))
+    with pytest.raises(BizError, match="文件已更新"):
+        excerpt("资料.md", text + b"changed", page=1, sheet=0, file_revision=first["file_revision"])
+    wide = (",".join("x" * 600 for _ in range(80)) + "\n").encode()
+    row = excerpt("宽表.csv", wide, page=1, sheet=0, row=1)
+    assert row["partial"] and len(row["excerpt"]) <= 6000
+    assert json.loads(row["excerpt"])["A1"] == "x" * 600
+
+
+def test_rotation_metadata_and_out_of_range_pages():
+    import base64
+    import pymupdf
+    from PIL import Image
+    image = Image.new("RGB", (28, 60))
+    meta = Image.Exif()
+    meta[274] = 6
+    buf = BytesIO()
+    image.save(buf, "JPEG", exif=meta)
+    shown = preview("手机照片.jpg", buf.getvalue())
+    actual = Image.open(BytesIO(base64.b64decode(shown["image"])))
+    assert (shown["width"], shown["height"]) == actual.size == (60, 28)
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        with pytest.raises(BizError, match="页码"):
+            preview("一页.pdf", pdf.tobytes(), page=2)
+
+
+def test_reference_rejects_same_path_with_new_content(client, login, account):
+    sid = sessions.create(account)["id"]
+    file = workspace.prepare(account, sid) / "同名文件.csv"
+    file.write_text("第 1 版\n原记录")
+    query = {"source": "workspace", "id": sid, "path": file.name}
+    opened = data(client.post(PREVIEW, json=query, headers=login("admin")))
+    ref = {**query, "row": 2, "file_revision": opened["file_revision"]}
+    file.write_text("第 2 版\n新记录")
+    result = client.post(API + "/tasks", json={"session_id": sid, "message": "核对这行", "reference": ref}, headers=login("admin"))
+    assert result.status_code == 409 and "文件已更新" in result.json()["message"]
+    assert sessions.load(account, sid)["messages"] == []
+    latest = data(client.post(PREVIEW, json=query, headers=login("admin")))
+    assert latest["file_revision"] != opened["file_revision"]
+    ref["file_revision"] = latest["file_revision"]
+    data(client.post(API + "/tasks", json={"session_id": sid, "message": "核对这行", "reference": ref}, headers=login("admin")))
