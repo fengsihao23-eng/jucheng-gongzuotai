@@ -160,3 +160,25 @@ def test_organizer_no_background_write_from_simple_chat():
     from app.services.organizer.chat import answer
     for text in ("先别整理历史数据","如何整理历史数据？","帮我查一下历史数据","你能整理历史数据吗？","整理历史数据并发给所有人"):
         assert answer(None,None,text) is None
+
+
+def test_stale_sync_scope_prompts_only_current_reader(db, client, login, monkeypatch, isolated_db):
+    from app.services import wecom_sync as sync
+    from app.core.response import forbidden
+    db = isolated_db
+    owner = who(db,"admin")
+    src=m.WecomSyncSource(module="portal", resource_key="scope-fixture", sheet_id="source",
+                          title="核对来源", location={"url":"never-expose-this"}, reader_id=owner.id,
+                          binding_id="a"*32, scope="0"*64, mapping={}, audience=[], revision=2,
+                          interval_minutes=120, automatic=True)
+    db.add(src)
+    db.commit()
+    monkeypatch.setattr(sync.catalog,"can_manage",lambda p:p.id == owner.id)
+    def stale(*args):
+        raise forbidden("原授权已变化")
+    monkeypatch.setattr(sync,"_principal",stale)
+    owner_list=data(client.get(ROOT,headers=login("admin"),params={"module":"wecom_sync"}))
+    item=next(x for x in owner_list["items"] if x["title"]==src.title)
+    assert item["native"] and item["path"]==f"/wecom-sync/portal?source={src.id}"
+    assert "never-expose-this" not in str(owner_list)
+    assert "核对来源" not in str(data(client.get(ROOT,headers=login("songjia"),params={"module":"wecom_sync"})))

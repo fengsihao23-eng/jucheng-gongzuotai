@@ -244,14 +244,18 @@ def _connections(db, p):
                     continue
             except BizError:
                 continue
-        path = f"/wecom-sync/{s.module}"
+        path = f"/wecom-sync/{s.module}?source={s.id}"
         run = db.scalar(select(Run).where(Run.source_id == s.id,
                        Run.config_revision == s.revision).order_by(Run.id.desc()).limit(1))
+        try:
+            sync._principal(db, s)
+        except BizError:
+            if p and catalog.can_manage(p) and s.reader_id == p.id:
+                yield _action("wecom_sync", f"binding:{s.id}", s.title, path,
+                              "原授权或读取范围已变化，请核对列映射和可见范围后再启用同步。",
+                              s.revision, "来源授权核对")
+            continue
         if p and catalog.can_manage(p) and s.reader_id == p.id and run:
-            try:
-                sync._check_binding(p, s)
-            except BizError:
-                continue
             issues = int((run.report or {}).get("review") or 0)
             if issues or run.status == "failed":
                 reason = f"{issues} 行资料需要核对，已保留可用的原记录。" if issues else "读取未完成，请核对源表与授权。"
