@@ -37,3 +37,4 @@ from app.models.ext_arrears import ArrearsLedger, ArrearsLedgerSource, ArrearsTa
 from app.models.ext_cs_workbench import (CsConsultRecord, CsConsultSource,  # noqa: F401
                                          CsPerformanceMonthly, CsXftConsult)
 from app.models.ext_operating_amount import FinOperatingAmount  # noqa: F401
+from app.models.vehicles import HrVehicle, HrVehicleApprovalLink, HrVehicleEvent  # noqa: F401

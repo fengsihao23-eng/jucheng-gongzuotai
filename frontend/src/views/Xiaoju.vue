@@ -411,7 +411,7 @@ function onKey(e) {
   else if (e.key === '/' && !panelOpen.value && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) { e.preventDefault(); composer.value?.focus() }
 }
 // 首次恢复历史或抽屉草稿期间，不显示会被初始化覆盖的新会话输入框。
-const opening = ref(Boolean(route.params.id || useAssistant().draftTransfer))
+const opening = ref(Boolean(route.params.id || useAssistant().draftTransfer || useAssistant().initialDraft))
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   try { await init(route.params.id ? String(route.params.id) : '') }

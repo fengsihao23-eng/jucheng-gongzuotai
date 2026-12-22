@@ -12,6 +12,7 @@ def rate(a, b):
 
 
 def signing(wb, end):
+    from app.services.board_service import signing_breakdowns
     out = {key: metrics.contract_metrics(wb, start, end) for key, start in
            (("today", end), ("week", week_range(ref=end)[0]), ("month", month_range(ref=end)[0]), ("year", date(end.year, 1, 1)))}
     lm = metrics.contract_metrics(wb, *month_range(prev_month(month_of(end))))
@@ -30,6 +31,8 @@ def signing(wb, end):
                      "source_type": 4, "is_today": r["date_value"] == str(end),
                      "drill": {"path": "/contracts", "query": {"sheet": r["sheet_id"], "row": str(r["row"]), "year": r["date_value"][:4]}}}
                     for r in out["month"]["rows"]]
+    year = out["year"]
+    year["breakdowns"] = signing_breakdowns(year["rows"], year["drill"]) if year["available"] else []
     for key in ("today", "week", "month", "year"):
         out[key].pop("rows", None)
     out["note"] = out["year"]["note"] or source.PERFORMANCE_RULE
@@ -60,7 +63,8 @@ def payment(db, wb, end, *, principal=None):
     daily = [metrics.amount([r for r in data["rows"] if r["date_value"] <= str(d)]) if dated and d <= end else None for d in dates]
     day_rows = [r for r in data["rows"] if r["date_value"] == str(end)]
     drill = {"path": "/collections", "query": {"basis": "monthly", "period": period, "end": str(end)}}
-    return {"period": period, "amount": data["amount"], "target": target, "rate": rate(data["amount"], target),
+    return {"period": period, "amount": data["amount"], "count": data["count"],
+            "target": target, "rate": rate(data["amount"], target),
             "gap": target - data["amount"] if target is not None and data["amount"] is not None else None,
             "time_progress": end.day / me.day, "available": data["available"], "note": data["note"],
             "planned_amount": plan_cur["amount"], "planned_count": plan_cur["count"],

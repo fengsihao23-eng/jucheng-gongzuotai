@@ -41,7 +41,7 @@ DEFAULT_SCHEMES: dict[str, list[dict]] = {
     "marketing": [{"key": k} for k in ["mk_month_sign", "mk_year_sign", "mk_payment_progress", "mk_ledger_entry",
                                        "mk_funnel", "mk_recent_contracts", "my_todo"]],
     "product": [{"key": k} for k in ["prod_tender_tasks", "prod_entry", "prod_bidding_deadlines", "my_todo"]],
-    "hr": [{"key": k} for k in ["hr_attendance", "hr_alerts", "hr_recruit_funnel", "hr_entry", "my_todo"]],
+    "hr": [{"key": k} for k in ["hr_attendance", "hr_alerts", "hr_vehicle_alerts", "hr_recruit_funnel", "hr_entry", "my_todo"]],
     "pm": [{"key": k} for k in ["pm_my_nodes", "pm_acceptance", "pm_delayed", "pm_entry", "my_todo"]],
     "service": [{"key": k} for k in ["cs_entry", "cs_pending", "cs_top_categories", "my_todo"]],
     "admin": [{"key": k} for k in ["admin_jobs", "admin_approval_queue", "admin_users", "admin_entry", "my_todo"]],
@@ -64,6 +64,7 @@ class Ctx:
     def __init__(self, db: Session, p: Principal):
         self.db, self.p, self.T = db, p, today()
         self._board = None
+        self._vehicle_alerts = None
 
     @property
     def board(self) -> dict:
@@ -451,6 +452,25 @@ def _(c: Ctx):
     return {"items": items, "total": len(items), "to": {"path": "/hr", "query": {"tab": "alerts"}}}
 
 
+@card("hr_vehicle_alerts", "reminder", "车辆到期与保养提醒", menu="hr")
+def _vehicle_alerts(c: Ctx):
+    from app.models import HrVehicle
+    from app.services import vehicle_notices, vehicle_service
+
+    if c._vehicle_alerts is not None:
+        return c._vehicle_alerts
+    items = []
+    query = vehicle_service.visible(c.db, c.p).where(HrVehicle.active.is_(True)).order_by(HrVehicle.plate)
+    for vehicle in c.db.scalars(query):
+        for item in vehicle_notices.alerts(vehicle, c.T):
+            items.append({"text": f"{vehicle.plate} · {item['message']}",
+                          "level": "warn" if item["state"] == "upcoming" else "down",
+                          "to": {"path": "/hr", "query": {"tab": "vehicles", "vehicle": vehicle.id}}})
+    items.sort(key=lambda item: item["level"] != "down")
+    c._vehicle_alerts = {"items": items, "total": len(items), "to": {"path": "/hr", "query": {"tab": "vehicles"}}}
+    return c._vehicle_alerts
+
+
 @card("hr_recruit_funnel", "chart", "招聘漏斗", menu="hr")
 def _(c: Ctx):
     from app.models import HrCandidate
@@ -465,6 +485,9 @@ def _(c: Ctx):
     items = []
     if c.p.has_section("hr", "attendance"):
         items.append({"label": "考勤核对", "desc": "月度考勤汇总", "to": {"path": "/hr", "query": {"tab": "attendance"}}})
+    if c.p.has_section("hr", "vehicles"):
+        vehicle = _vehicle_alerts(c)
+        items.append({"label": "车辆管理", "desc": f"{vehicle['total']} 项到期和保养提醒", "to": vehicle["to"]})
     if c.p.has_section("hr", "docs") and c.p.can("hr:write"):
         items.append({"label": "入职资料包", "desc": "文书生成", "to": {"path": "/hr", "query": {"tab": "docs"}}})
     if c.p.has_menu("submissions"):
@@ -688,7 +711,8 @@ def cards(p: Principal = Depends(require_menu("portal")), db: Session = Depends(
         if not _menu_ok(p, d["menu"]):
             continue
         if d["menu"] == "hr":
-            section = {"hr_attendance": "attendance", "hr_alerts": "alerts", "hr_recruit_funnel": "recruit"}.get(x["key"])
+            section = {"hr_attendance": "attendance", "hr_alerts": "alerts", "hr_vehicle_alerts": "vehicles",
+                       "hr_recruit_funnel": "recruit"}.get(x["key"])
             if section and (not p.has_section("hr", section) or section == "recruit" and p.data_scope != "all"):
                 continue
         item = {"key": x["key"], "type": d["type"], "title": x.get("title") or d["title"],

@@ -54,7 +54,10 @@ export function quickActions(auth, catalog, from, drawer = false) {
   add('/service/performance', service && has('cs_workbench.performance'), '客服绩效', '核对本月客服指标与口径', DataAnalysis, '整理本月客服绩效，注明各项指标统计口径并导出 Excel。')
   add('/service', service && has('service.tickets'), '客服工单', '按类别梳理未完成工单', List, '请整理尚未完成的客服工单，列出问题类别和跟进重点。')
   add('/technical-orders', menu('technical_orders') && has('technical_orders.monthly_orders'), '技术工单', '汇总本月接单和完成情况', List, '请汇总我能查看的本月技术工单，列出接单和完成情况。')
-  add('/hr', menu('hr') && has('hr.exceptions'), '考勤异常', '按异常类型汇总本月考勤', Calendar, '请统计本月考勤异常，按类型汇总并列出需要核实的事项。')
+  const vehicles = auth.hasSection('hr', 'vehicles')
+  add('/hr', vehicles && has('vehicles.dashboard'), '车辆管理', '核对保险年检与保养提醒', Calendar, '请查询我能查看的车辆，按紧急程度列出保险、年检、保养日期和里程提醒，并汇总本月用车和费用。')
+  add('/hr', vehicles && auth.can('hr:write') && has('vehicles.add_event'), '登记加油', '核对实加量和已通过的审批', Notebook, '请核对这辆车是否已有加油审批，整理加油记录，避免重复计费，等我确认后再写入。\n车牌、日期、金额、升数、里程：')
+  add('/hr', auth.hasSection('hr', 'attendance') && has('hr.exceptions'), '考勤异常', '按异常类型汇总本月考勤', Calendar, '请统计本月考勤异常，按类型汇总并列出需要核实的事项。')
   add('/hr', auth.hasSection('hr', 'alerts') && has('hr.alerts'), '到期预警', '列出待处理的人事提醒', List, '请按日期整理待处理的人事到期预警。')
   add('/journal', menu('journal') && has('journal.view'), '出纳日记账', '核对今日收支与余额', Coin, '请根据今天的出纳日记账汇总收支和余额，注明账目来源。')
   add('/expenses', menu('expenses') && has('expenses.list_expenses'), '报销汇总', '按类别整理本月报销记录', Coin, '请汇总本月已审批的报销记录，列出主要费用类别与金额。')
@@ -77,7 +80,12 @@ export function quickActions(auth, catalog, from, drawer = false) {
   const local = choices.filter(item => item.local)
   const other = choices.filter(item => !item.local)
   const ordered = drawer ? [...local, ...personal] : [...personal, ...local]
-  if (canRoster(auth)) ordered.unshift(roster)
+  const vehiclePage = path === '/hr' && new URLSearchParams((from || '').split('?')[1]).get('tab') === 'vehicles'
+  if (canRoster(auth) && !vehiclePage) ordered.unshift(roster)
+  if (vehiclePage) {
+    const priority = item => ['车辆管理','登记加油'].includes(item.title) ? 0 : 1
+    ordered.sort((a, b) => priority(a) - priority(b))
+  }
   if (!drawer) ordered.unshift({ title: '分析文件', desc: '提取要点、核对多份资料', icon: Files, upload: true })
   return [...ordered, ...other, ...common].slice(0, drawer ? 3 : 4)
 }

@@ -436,7 +436,7 @@ def _invoke(user_id, args, document, workspace_id):
 
 
 # 专用资料入口可下载微盘原件，但通用模型工具仍不能自由传入文件路径。
-IMPORT_READ_METHODS = frozenset({"disk.files.search", "disk.files.get", "disk.files.download", "doc.search",
+IMPORT_READ_METHODS = frozenset({"disk.files.list", "disk.files.search", "disk.files.get", "disk.files.download", "doc.search",
     "doc.contents.get", "smartpage.pages.get", "smartpage.databases.get", "smartsheet.sheets.list",
     "smartsheet.fields.list", "smartsheet.records.list", "sheet.workbook.get", "sheet.cells.get",
     "sheet.version.get", "sheet.merge.get"})

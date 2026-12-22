@@ -6,7 +6,7 @@
       <MainSidebar mobile :mode="mode" :alarm-entry="alarmEntry" @close="menuOpen = false">
         <div v-if="syncModule || assistant.available" class="menu-tools">
           <router-link v-if="syncModule" :to="syncTarget" @click="menuOpen = false">
-            <el-icon :size="18"><Connection /></el-icon>企微同步
+            <el-icon :size="18"><Connection /></el-icon>模块同步管理
           </router-link>
           <button v-if="assistant.available" type="button" @click="assistant.open()">
             <el-icon :size="17"><FullScreen /></el-icon>全屏小聚
@@ -32,7 +32,13 @@
         </div>
         <div class="jc-spacer" />
         <span class="jc-muted jc-small today">{{ today }}</span>
-        <el-button v-if="!mobile && syncModule" text class="sync-entry" :icon="Connection" @click="router.push(syncTarget)">企微同步</el-button>
+        <WecomImport v-if="enabled" :key="profile?.permission_revision" v-slot="{ open }" destination="sync"
+          @connected="personal?.begin()" @blocked="personal?.reset()" @imported="personal?.track($event)"
+          @visible="personal?.setPicker($event)" @records="personal?.showRecords()">
+          <button type="button" class="sync-entry" aria-label="企微同步" @click="open">
+            <el-icon><Connection /></el-icon><span>企微同步</span>
+          </button>
+        </WecomImport>
         <el-button v-if="!mobile" text class="password-entry" @click="router.push('/account')">修改密码</el-button>
         <div v-if="assistant.available" class="xj-entry-group">
           <button
@@ -87,12 +93,14 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="account">个人中心</el-dropdown-item>
+              <el-dropdown-item v-if="syncModule" command="module-sync">模块同步管理</el-dropdown-item>
               <el-dropdown-item v-if="auth.hasMenu('mcp')" command="workbuddy">WorkBuddy 接入</el-dropdown-item>
               <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
       </header>
+      <PersonalSync v-if="enabled" :key="profile?.permission_revision" ref="personal" />
       <main class="content">
         <RecordRouteOutlet />
       </main>
@@ -113,6 +121,8 @@ import MainSidebar from './MainSidebar.vue'
 import { fromNow } from '@/utils/format'
 import { useAssistant } from '@/store/assistant'
 import RecordRouteOutlet from '@/components/records/RecordRouteOutlet.vue'
+import WecomImport from '@/components/WecomImport.vue'
+import PersonalSync from '@/components/PersonalSync.vue'
 import XiaojuDrawer from '@/components/XiaojuDrawer.vue'
 
 const route = useRoute()
@@ -138,6 +148,8 @@ const syncModule = computed(() => {
 const syncTarget = computed(() => ({ name: 'wecom-sync', params: { module: syncModule.value } }))
 const assistant = useAssistant()
 const profile = computed(() => auth.profile)
+const enabled = computed(() => profile.value && profile.value.workbench_enabled !== false)
+const personal = ref()
 const mode = ref('mock')
 const unread = ref(0)
 const notices = ref([])
@@ -174,6 +186,7 @@ async function openNotice(n) {
   if (n.link) router.push(n.link)
 }
 async function onCmd(c) {
+  if (c === 'module-sync' && syncModule.value) return router.push(syncTarget.value)
   if (c === 'logout') {
     await auth.logout()
     router.replace('/login')
@@ -317,5 +330,22 @@ onBeforeUnmount(() => {
 @media (max-width: 374px) {
   .menu-trigger { gap: 7px; font-size: 16px; }
   .xj-copilot-btn .jc-logo { display: none; }
+}
+.sync-entry { display:inline-flex; align-items:center; flex:none; gap:5px; padding:0 8px; min-height:36px; border:0; border-radius:8px; background:none; color:var(--jc-brand); font:inherit; font-weight:500; cursor:pointer; }
+.sync-entry:hover,.sync-entry:focus-visible { background:var(--jc-brand-50); }
+.sync-entry .el-icon { font-size:16px; }
+@media(max-width:900px) {
+  .sync-entry { padding-inline:5px; min-height:44px; font-size:13px; }
+}
+@media(max-width:500px) {
+  .sync-entry .el-icon,.xj-copilot-btn .jc-logo { display:none; }
+  .xj-copilot-btn { padding-inline:8px; }
+  .menu-trigger { font-size:14px; gap:4px; padding-inline:4px; }
+}
+@media(max-width:360px) {
+  .top { gap:2px; padding-inline:4px; }
+  .top .icon-btn, .me { width:36px; }
+  .xj-copilot-btn { padding-inline:5px; font-size:12px; }
+  .sync-entry { padding-inline:4px; font-size:12px; }
 }
 </style>

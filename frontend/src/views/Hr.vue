@@ -8,6 +8,9 @@
     <el-tabs v-else v-model="tab" class="hr-tabs" @tab-change="onTab">
       <el-tab-pane label="概览" v-if="allowed('overview')" name="overview" lazy><HrOverview @go="(t) => (tab = t)" /></el-tab-pane>
       <el-tab-pane label="员工档案" v-if="allowed('employees')" name="employees" lazy><HrEmployees /></el-tab-pane>
+      <el-tab-pane v-if="allowed('vehicles')" label="车辆管理" name="vehicles" lazy>
+        <HrVehicles v-if="tab === 'vehicles'" />
+      </el-tab-pane>
       <el-tab-pane label="考勤核对" v-if="allowed('attendance')" name="attendance" lazy><HrAttendance /></el-tab-pane>
       <el-tab-pane label="到期预警" v-if="allowed('alerts')" name="alerts" lazy><HrAlerts /></el-tab-pane>
       <el-tab-pane label="文书中心" v-if="allowed('docs')" name="docs" lazy><HrDocs /></el-tab-pane>
@@ -28,6 +31,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HrQaDialog from '@/components/HrQaDialog.vue'
 import { useAuth } from '@/store/auth'
+import HrVehicles from './hr/HrVehicles.vue'
 import HrEmployees from './hr/HrEmployees.vue'
 import HrOverview from './hr/HrOverview.vue'
 import HrAttendance from './hr/HrAttendance.vue'
@@ -39,10 +43,15 @@ import HrAnalysis from './hr/HrAnalysis.vue'
 const route = useRoute(), router = useRouter(), auth = useAuth()
 const scope = computed(() => ({ all: '全公司', dept: '本部门', self: '本人' })[auth.profile?.data_scope] || '当前授权范围')
 const allowed = key => auth.hasSection('hr', key) && (key !== 'recruit' || auth.profile?.data_scope === 'all')
-const tabs = computed(() => ['overview', 'employees', 'attendance', 'alerts', 'docs', 'recruit', 'analysis', 'qa'].filter(allowed))
+const tabs = computed(() => ['overview', 'employees', 'vehicles', 'attendance', 'alerts', 'docs', 'recruit', 'analysis', 'qa'].filter(allowed))
 const tab = ref('')
 const qaOpen = ref(false)
-const onTab = t => allowed(t) && router.replace({ query: { ...route.query, tab: t } })
+function onTab(t) {
+  if (!allowed(t) || route.query.tab === t) return
+  const query = { ...route.query, tab: t }
+  if (t !== 'vehicles') delete query.vehicle
+  router.replace({ query })
+}
 watch([() => route.query.tab, tabs], ([value, list]) => {
   tab.value = list.includes(value) ? value : list[0] || ''
 }, { immediate: true })

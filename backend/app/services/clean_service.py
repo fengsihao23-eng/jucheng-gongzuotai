@@ -1085,7 +1085,26 @@ def _insert(db: Session, job: CleanJob, r: dict, user_id: int, reserved: set[str
     return code
 
 
-def import_job(db: Session, job: CleanJob, user_id: int) -> CleanJob:
+def lock_import(db, target):
+    """同一台账的写前复核与插入共用事务锁，避免并发审批之间重复入账。"""
+    if db.bind.dialect.name == "postgresql":
+        import zlib
+        db.execute(sql_text("select pg_advisory_xact_lock(:key)"), {"key": zlib.crc32(f"clean:{target}".encode())})
+
+
+def import_job(db: Session, job: CleanJob, user_id: int, *, verified_batch_id=None) -> CleanJob:
+    guarded = bool(job.mapping.get("auto_wecom"))
+    if guarded and (not verified_batch_id or job.mapping.get("import_batch_id") != verified_batch_id
+                    or job.created_by != user_id):
+        raise BizError(40301, "请在本人企微导入核对单中确认")
+    if not guarded and job.mapping.get("import_batch_id"):
+        from app.models import ImportBatch
+        from app.services.wecom_import_service import check_saved_source
+        source = db.get(ImportBatch, job.mapping["import_batch_id"])
+        if source:
+            if (source.suggestion or {}).get("auto_import"):
+                raise BizError(40301, "请在本人企微导入核对单中确认")
+            check_saved_source(db, source)
     if job.status != "preview":
         raise BizError(40901, "任务已导入或已取消")
     blocked = set(job.mapping.get("blocked_source_columns", []))
@@ -1098,9 +1117,7 @@ def import_job(db: Session, job: CleanJob, user_id: int) -> CleanJob:
     if not job.stats.get("importable"):
         raise bad_request("没有可导入的有效记录，请先修正错误或重复数据；尚未写入台账")
     # 不同经理可以同时预览同一批业务，提交时必须重新查重；只给任务加锁不够。
-    if db.bind.dialect.name == "postgresql":
-        import zlib
-        db.execute(sql_text("select pg_advisory_xact_lock(:key)"), {"key": zlib.crc32(f"clean:{job.target}".encode())})
+    lock_import(db, job.target)
     current = _Lookups(db, job.target)
     fields = templates(db)[job.target]["fields"]
     for row in job.rows:
@@ -1117,6 +1134,8 @@ def import_job(db: Session, job: CleanJob, user_id: int) -> CleanJob:
         duplicate = _db_duplicate(job.target, values, current)
         if duplicate:
             raise BizError(40901, f"第 {row['_row']} 行在预览后已有对应记录：{duplicate}。请重新应用映射刷新校验，尚未写入本批数据")
+    if guarded and (not job.rows or any(r["_status"] not in ("ok", "fixed") for r in job.rows)):
+        raise BizError(40901, "存在错误或重复记录，整批未写入")
     reserved = {r["contract_no"] for r in job.rows if r.get("contract_no")}
     imported = failed = 0
     rows = []
@@ -1129,6 +1148,8 @@ def import_job(db: Session, job: CleanJob, user_id: int) -> CleanJob:
                 r["_imported"] = True
                 imported += 1
             except Exception as exc:  # noqa: BLE001
+                if guarded:
+                    raise BizError(40901, "写入核对失败，本次未导入任何记录") from None
                 r["_imported"] = False
                 r["_import_error"] = str(getattr(exc, "message", exc))[:200]
                 failed += 1

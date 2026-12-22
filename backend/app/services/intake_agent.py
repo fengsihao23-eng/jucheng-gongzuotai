@@ -19,7 +19,7 @@ from app.core.response import BizError, bad_request, conflict, forbidden, not_fo
 from app.core.storage import read_bytes
 from app.core.timeutil import utcnow
 from app.models import CleanJob, ImportBatch, KbCategory, KbDocument, SysFile, SysUser
-from app.services import clean_service as clean, kb_privacy, kb_service as kb, pi_bridge
+from app.services import clean_service as clean, kb_privacy, kb_service as kb, pi_bridge, wecom_auto_import
 from app.services.import_service import mark_private, PRIVATE_NOTICE
 from app.services.intake_access import can_view_batch
 from app.services.kb_extract import extract_document, ext_of, TABLE_EXTS
@@ -99,6 +99,9 @@ def _batch(db, batch_id, actor, lock=False):
     # 涵盖旧确认单、每次工具调用、后台重试和执行前的重新读取。
     if kb_privacy.protected_batch(b):
         raise forbidden(PRIVATE_NOTICE)
+    if b.channel == "wecom":
+        from app.services.wecom_import_service import check_saved_source
+        check_saved_source(db, b)
     return b
 
 
@@ -156,12 +159,17 @@ def chat_ledger_allowed(p, target):
     return bool(menu and p.has_menu(menu) and p.has_menu("imports") and _writable(p, target))
 
 
-def _check_ledger_rows(db, p, target, rows):
+def request_auto_import(db, p, batch, source_id):
+    wecom_auto_import.request(db, p, batch, source_id)
+
+
+def _check_ledger_rows(db, p, target, rows, *, personal_wecom=False):
     """聊天导入不能代填超范围负责人或关联不可见记录。"""
     from app.core.deps import owner_scope
     from app.models import BizProject, BizContract
     from app.services import project_service
-    if not chat_ledger_allowed(p, target):
+    authorized = wecom_auto_import.allowed if personal_wecom else chat_ledger_allowed
+    if not authorized(p, target):
         raise forbidden("当前账号无目标台账写入权限")
     eligible = [r for r in rows if r.get("_status") in ("ok", "fixed")]
     owners = {r["owner_id"] for r in eligible if r.get("owner_id")}
@@ -187,6 +195,8 @@ def _check_ledger_rows(db, p, target, rows):
 
 def start(db, p, batch_id):
     b = _batch(db,batch_id,p,True)
+    if wecom_auto_import.enabled(b):
+        wecom_auto_import._verify(b, p)
     if b.status not in ('pending','pool'):
         raise conflict('只能整理尚未确认的资料；已导入的记录不会再次导入')
     if b.clean_job_id:
@@ -526,6 +536,11 @@ def analyze(batch_id,user_id):
     planner=None
     with _slots, _lease(batch_id) as held:
         if not held: return
+        with SessionLocal() as db:
+            candidate = db.get(ImportBatch, batch_id)
+            personal = candidate and wecom_auto_import.enabled(candidate)
+        if personal:
+            return wecom_auto_import.analyze(batch_id, user_id)
         try:
             planner=Planner(batch_id,user_id)
             from app.core.timeutil import today
@@ -567,6 +582,10 @@ def plan_view(db,p,b):
         return {}
     plan=copy.deepcopy((b.suggestion or {}).get('agent_plan') or {})
     plan.pop('actor_signature', None)
+    plan.pop('digest', None)
+    personal = wecom_auto_import.enabled(b)
+    if personal and p.id != b.uploader_id:
+        raise not_found("导入记录")
     steps=plan.get('steps',[])
     projects=_project_candidates(db,plan)
     totals={'new':0,'duplicate':0,'error':0,'skipped':0,'knowledge':0,'imported':0}
@@ -575,7 +594,8 @@ def plan_view(db,p,b):
             job=db.get(CleanJob,step['job_id'])
             if not job: continue
             stats=job.stats or {};step['stats']=stats
-            step['can_import']=bool(_writable(p,step['target']))
+            step['can_import'] = (wecom_auto_import.allowed(p, step["target"]) if personal
+                                  else bool(_writable(p, step["target"])))
             totals['new']+=stats.get('importable',0);totals['duplicate']+=stats.get('duplicate',0)
             totals['error']+=stats.get('error',0);totals['skipped']+=len(stats.get('skipped_rows',[]))
             totals['imported']+=stats.get('imported',0)
@@ -583,6 +603,10 @@ def plan_view(db,p,b):
             visible={m['field'] for m in job.mapping.get('columns',[]) if m.get('field')}|set(stats.get('derived_fields',[]))
             step['fields']=[{'key':f['key'],'label':f['label']} for f in fields if f['key'] in visible]
             step['preview']=job.rows[:20]
+            if personal:
+                step['preview'] = [{**r, "_issues": ["与已有记录重复"] if r.get("_status") == "duplicate"
+                                   else r.get("_issues", []), "_warnings": ["字段需要核对"] if r.get("_warnings") else []}
+                                   for r in step['preview']]
             step['preview_truncated']=len(job.rows)>20
             step['payment_plans']=[{'row':r['_row'],'stages':r['_payment_plans']} for r in job.rows if r.get('_payment_plans')]
             if step['target']=='contract':
@@ -604,7 +628,7 @@ def plan_view(db,p,b):
     plan['totals']=totals
     plan['impacts']=[{'path':path,'label':label} for path,label in sorted({
         (s['page'],s['title'] if s['kind']!='knowledge' else '知识库') for s in steps})]
-    if any(s['kind']=='ledger' for s in steps):
+    if not personal and any(s['kind']=='ledger' for s in steps):
         plan['impacts'] += [{'path':'/board','label':'经营看板按实际日期和业务线重算'},
                            {'path':'/performance','label':'业绩统计与原台账使用同一批数据'}]
     return plan
@@ -624,8 +648,12 @@ def decide(db,p,batch_id,version,approve):
                 if job and job.status=='preview': job.status='cancelled'
         changed=any(s.get('state')=='executed' for s in plan['steps'])
         plan['state']='stopped' if changed else 'declined'
+        if wecom_auto_import.enabled(b):
+            plan["auto_import"] = {"state": "declined", "reason": "本人已取消", "can_confirm": False, "imported": 0}
         b.status,b.note=('done','已停止剩余导入，之前已完成的记录保留') if changed else ('dismissed','你选择了不导入，业务数据未改变')
     else:
+        if wecom_auto_import.enabled(b):
+            wecom_auto_import.require_confirmation(db, p, b, plan)
         for step in plan['steps']:
             if (step['kind'] == 'knowledge' and step.get('duplicate')
                     and not _visible_duplicate(db, p, b, step.get('duplicate_doc_id'))):
@@ -651,7 +679,14 @@ def decide(db,p,batch_id,version,approve):
 
 def execute_plan(batch_id,user_id,version):
     with _lease(batch_id) as held:
-        if held: _execute_plan(batch_id,user_id,version)
+        if not held:
+            return
+        with SessionLocal() as db:
+            candidate = db.get(ImportBatch, batch_id)
+            personal = candidate and wecom_auto_import.enabled(candidate)
+        if personal:
+            return wecom_auto_import.execute_plan(batch_id, user_id, version)
+        _execute_plan(batch_id,user_id,version)
 
 
 def _execute_plan(batch_id,user_id,version):
@@ -803,9 +838,7 @@ def _link_projects(db,job,plan):
 
 def _refresh_duplicates(db,job):
     """Imports confirmed concurrently must skip newly existing records, never double-book."""
-    if db.bind.dialect.name=='postgresql':
-        import zlib
-        db.execute(sql_text('select pg_advisory_xact_lock(:key)'),{'key':zlib.crc32(f'clean:{job.target}'.encode())})
+    clean.lock_import(db, job.target)
     lookups=clean._Lookups(db,job.target)
     rows=copy.deepcopy(job.rows)
     fields=clean.templates(db)[job.target]['fields']
@@ -829,6 +862,14 @@ def _refresh_duplicates(db,job):
 def actions(b,p):
     plan=(b.suggestion or {}).get('agent_plan') or {}
     out=[]
+    if wecom_auto_import.enabled(b):
+        if b.status == "pending":
+            if plan.get("auto_import", {}).get("can_confirm"):
+                out.append("confirm_agent")
+            out.append("analyze_agent")
+        if b.status in {"processing", "pending", "done"}:
+            out.append("withdraw")
+        return out
     if b.status=='pending' or plan.get('state')=='attention': out.append('confirm_agent')
     if b.status in ('pending','pool'):
         out.append('analyze_agent')
@@ -849,7 +890,8 @@ def withdraw(db,p,b):
         if not step.get('job_id'): continue
         job=db.scalar(select(CleanJob).where(CleanJob.id==step['job_id']).with_for_update())
         if job and job.status=='imported':
-            if not _writable(p,job.target): raise forbidden('没有相应台账的撤回权限')
+            check = wecom_auto_import.allowed if wecom_auto_import.enabled(b) else _writable
+            if not check(p,job.target): raise forbidden('没有相应台账的撤回权限')
             if job.target=='contract':
                 from app.models import BizContract
                 for row in job.rows:
@@ -880,6 +922,9 @@ def recover_interrupted():
                     mark_private(b)
                     continue
                 plan=copy.deepcopy((b.suggestion or {}).get('agent_plan') or {})
+                if wecom_auto_import.enabled(b):
+                    wecom_auto_import._hold(db, b, "服务重启，自动导入已停止，请本人重新整理")
+                    continue
                 message='服务重启，已完成记录和回执已保留，请确认继续未完成部分' if plan.get('state')=='executing' else '上次整理已中断，原件已保留，可让小聚重新整理'
                 if plan.get('state')=='executing':plan.update(state='attention',error=message)
                 b.status,b.note='pool',message

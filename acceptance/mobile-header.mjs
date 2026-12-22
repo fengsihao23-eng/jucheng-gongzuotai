@@ -19,7 +19,7 @@ export async function checkMobileHeader(page, title) {
   const menu = page.getByRole('dialog', { name: '导航菜单' })
   await menu.waitFor()
   const tools = await menu.getByRole('button', { name: '全屏小聚' }).isVisible() &&
-    await menu.getByRole('link', { name: '企微同步' }).isVisible()
+    await menu.getByRole('link', { name: '模块同步管理' }).isVisible()
   await menu.getByRole('button', { name: '关闭导航菜单' }).click()
   await menu.waitFor({ state: 'hidden' })
   return tools

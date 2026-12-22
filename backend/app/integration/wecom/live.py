@@ -18,7 +18,7 @@ class WeComApiError(Exception):
         self.errcode = errcode
 
 
-def normalize_contents(contents: list[dict]) -> dict[str, str]:
+def normalize_contents(contents: list[dict], *, vehicle=False) -> dict[str, str]:
     """把 getapprovaldetail 的 apply_data.contents 归一化为 {控件标题: 文本值}。"""
     out: dict[str, str] = {}
     for c in contents or []:
@@ -37,9 +37,23 @@ def normalize_contents(contents: list[dict]) -> dict[str, str]:
             val = datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d") if ts else ""
         elif ctl == "Selector":
             opts = (v.get("selector") or {}).get("options") or []
-            val = ",".join(t.get("text", "") for o in opts for t in o.get("value", [])[:1])
+            labels = []
+            for option in opts:
+                texts = option.get("value") or []
+                if texts:
+                    localized = next((t for t in texts if t.get("lang") == "zh_CN"), texts[0])
+                    labels.append(localized.get("text") or "")
+            val = ",".join(labels)
         elif ctl == "Contact":
-            val = ",".join(m.get("userid", "") for m in v.get("members", []))
+            if vehicle and title in {"使用部门", "用车部门"}:
+                val = ",".join(d.get("name") or "" for d in v.get("departments") or [])
+            elif vehicle and title in {"使用人", "用车人", "驾驶人"}:
+                val = ",".join(m.get("name") or m.get("userid") or "" for m in v.get("members") or [])
+            else:
+                val = ",".join(m.get("userid") or "" for m in v.get("members") or [])
+        elif ctl == "Location" and vehicle and title == "目的地":
+            location = v.get("location") or {}
+            val = location.get("title") or location.get("address") or ""
         elif ctl == "Table":
             val = str(v.get("children", ""))
         else:
@@ -96,7 +110,7 @@ class LiveWeCom:
         return depts, list(users.values())
 
     def get_approval_list(self, start: datetime, end: datetime, *, template_id: str | None = None) -> list[str]:
-        out, cursor = [], ""
+        out, cursor, seen = [], "", set()
         query = {"starttime": int(start.timestamp()), "endtime": int(end.timestamp()), "size": 100}
         if template_id:
             query["filters"] = [{"key": "template_id", "value": template_id}]
@@ -106,6 +120,9 @@ class LiveWeCom:
             cursor = r.get("new_next_cursor") or ""
             if not cursor:
                 return out
+            if cursor in seen:
+                raise WeComApiError(-1, "审批分页游标重复，未完成全部拉取")
+            seen.add(cursor)
 
     def get_approval_detail(self, sp_no: str) -> ApprovalDto:
         info = self._call("POST", "/cgi-bin/oa/getapprovaldetail", json={"sp_no": sp_no})["info"]
@@ -116,9 +133,10 @@ class LiveWeCom:
                     approved = max(approved or 0, d["sptime"])
         return ApprovalDto(
             sp_no=info["sp_no"], template_id=info.get("template_id", ""), sp_name=info.get("sp_name", ""),
-            sp_status=info.get("sp_status", 0), apply_time=datetime.fromtimestamp(info.get("apply_time", 0), TZ),
+            sp_status=int(info.get("sp_status") or 0), apply_time=datetime.fromtimestamp(int(info.get("apply_time") or 0), TZ),
             applicant_userid=(info.get("applyer") or {}).get("userid", ""),
-            fields=normalize_contents((info.get("apply_data") or {}).get("contents", [])),
+            fields=normalize_contents((info.get("apply_data") or {}).get("contents", []),
+                                      vehicle=info.get("sp_name") == "用车管理"),
             approved_time=datetime.fromtimestamp(approved, TZ) if approved else None, raw=info)
 
     def send_app_message(self, user_ids: list[str], content: MessageDto) -> SendResult:

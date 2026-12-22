@@ -2,15 +2,17 @@
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Query, Request, UploadFile
+from sqlalchemy import select
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from app.api.kb import _list
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
-from app.core.deps import Principal, client_ip, get_principal, require_menu
-from app.core.response import ok
+from app.core.deps import Principal, client_ip, get_principal
+from app.core.response import bad_request, forbidden, not_found, ok
+from app.models import ImportBatch
 from app.services import import_service as svc, kb_privacy
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -40,12 +42,19 @@ class WecomConfirmIn(BaseModel):
     source_id: str = Field(min_length=32, max_length=32)
     purpose: str = Field(default="", max_length=255)
     intelligent: bool = False
+    auto_import: StrictBool = False
 
 
 @router.get("/wecom/status")
 def wecom_status(p: Principal = User):
     from app.services import wecom_import_service as external
     return ok(external.status(p))
+
+
+@router.get("/wecom/discover")
+def wecom_discover(cursor: str = Query("", max_length=1024), p: Principal = User):
+    from app.services import wecom_import_service as external
+    return ok(external.discover(p, cursor))
 
 
 @router.post("/wecom/search")
@@ -88,16 +97,27 @@ def wecom_attach(body: WecomAttachIn, request: Request, p: Principal = User, db:
 
 @router.post("/wecom/confirm")
 def wecom_confirm(body: WecomConfirmIn, request: Request, background_tasks: BackgroundTasks,
-                  p: Principal = Depends(require_menu("imports")), db: Session = Depends(get_db)):
-    from app.services import wecom_import_service as external
+                  p: Principal = User, db: Session = Depends(get_db)):
+    from app.services import intake_agent, wecom_import_service as external
+    if body.auto_import:
+        if "X-Xiaoju-Business" in request.headers:
+            raise forbidden("请本人在企微同步中勾选资料")
+        if not body.intelligent:
+            raise bad_request("请先开启智能整理")
+    elif not p.has_menu("imports"):
+        raise forbidden()
     batch, reused = external.confirm(db, p, body.source_id, body.purpose)
+    if reused and batch.uploader_id != p.id:
+        raise not_found("导入记录")
     if not reused and kb_privacy.protected_batch(batch):
         svc.mark_private(batch)
     elif body.intelligent and not reused:
         batch.route, batch.status = 'agent', 'processing'
         batch.suggestion = {**(batch.suggestion or {}), 'agent_mode': True}
+        if body.auto_import:
+            intake_agent.request_auto_import(db, p, batch, body.source_id)
     log_op(db, p.id, "import.wecom_capture", "import_batch", batch.id,
-           after={"source_id": body.source_id, "reused": reused}, ip=client_ip(request))
+           after={"source_id": body.source_id, "reused": reused, "auto_import": body.auto_import}, ip=client_ip(request))
     db.commit()
     external.completed(p, body.source_id, batch.id)
     if not reused and batch.status == "processing":
@@ -148,6 +168,46 @@ def limits(p: Principal = User):
 class DecisionIn(BaseModel):
     version: str = Field(min_length=32, max_length=32)
     approve: bool
+
+
+def _personal_batch(db, p, batch_id):
+    from app.services import wecom_auto_import
+    batch = svc._get(db, p, batch_id)
+    if batch.uploader_id != p.id or not wecom_auto_import.enabled(batch):
+        raise not_found("导入记录")
+    return batch
+
+
+@router.get("/wecom/batches")
+def wecom_batches(limit: int = Query(20, ge=1, le=20), p: Principal = User, db: Session = Depends(get_db)):
+    from app.services import intake_access, wecom_cli_service as cli
+    binding = cli._owned(p.id)["binding_id"]
+    query = select(ImportBatch).where(
+        ImportBatch.uploader_id == p.id, ImportBatch.channel == "wecom", ImportBatch.status != "withdrawn",
+        ImportBatch.suggestion["auto_import"].as_boolean().is_(True),
+        ImportBatch.suggestion["_auto_request"]["binding_id"].as_string() == binding,
+    ).order_by(ImportBatch.id.desc()).limit(limit)
+    items = [svc.view(db, b, p) for b in db.scalars(query) if intake_access.can_view_batch(p, b)]
+    return ok({"items": items})
+
+
+@router.get("/wecom/batches/{batch_id}")
+def wecom_batch(batch_id: int, p: Principal = User, db: Session = Depends(get_db)):
+    return ok(svc.view(db, _personal_batch(db, p, batch_id), p))
+
+
+@router.post("/wecom/batches/{batch_id}/decision")
+def wecom_decision(batch_id: int, body: DecisionIn, background_tasks: BackgroundTasks, p: Principal = User,
+                   db: Session = Depends(get_db)):
+    _personal_batch(db, p, batch_id)
+    return decision(batch_id, body, background_tasks, p, db)
+
+
+@router.post("/wecom/batches/{batch_id}/retry")
+def wecom_retry(batch_id: int, request: Request, background_tasks: BackgroundTasks, p: Principal = User,
+                db: Session = Depends(get_db)):
+    _personal_batch(db, p, batch_id)
+    return analyze(batch_id, request, background_tasks, p, db)
 
 
 @router.post('/{batch_id}/analyze')

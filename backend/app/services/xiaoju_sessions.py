@@ -98,6 +98,9 @@ def _verify_references(value):
         value["checked_references"] = True
     if value.get("unverified_receipt"):
         raise forbidden("对话资料已不可用")
+    if value.get("vehicle_ids"):
+        from app.services.vehicle_chat import recheck
+        recheck(value["user_id"], value["vehicle_ids"])
     check_documents(value["user_id"], value.get("knowledge_ids", []), value.get("batch_ids", []))
 
 
@@ -378,9 +381,10 @@ def index_status(value, task):
     from app.services import kb_receipts
     knowledge = set(value.get("knowledge_ids", []))
     batches = set(value.get("batch_ids", []))
+    vehicles = set(value.get("vehicle_ids", []))
     for receipt in task.get("business_results", []):
         operation = receipt.get("operation_id") or ""
-        if not kb_receipts.relevant(operation) and not operation.startswith(("operations.", "mcp.ops.")):
+        if not kb_receipts.relevant(operation) and not operation.startswith(("operations.", "mcp.ops.", "vehicles.")):
             continue
         data = receipt.get("data")
         if receipt.get("data_truncated") and not receipt.get("result_id"):
@@ -394,6 +398,10 @@ def index_status(value, task):
                 # 缺失回执时无法验证完整范围。保留记录供核对，不能继续使用该上下文。
                 value["unverified_receipt"] = True
                 continue
+        if operation.startswith("vehicles."):
+            from app.services.vehicle_chat import references
+            vehicles.update(references(operation,data))
+            continue
         if kb_receipts.relevant(operation):
             knowledge.update(kb_receipts.reference_ids(operation, data))
             batches.update(kb_receipts.batch_ids(operation, data))
@@ -405,6 +413,11 @@ def index_status(value, task):
         if option.get("id"):
             guarded.add(option["id"])
     for action in actions:
+        if (action.get("operation_id") or "").startswith("vehicles."):
+            req = action.get("request") or {}
+            for part in ("path","body"):
+                if vehicle_id := (req.get(part) or {}).get("vehicle_id"):
+                    vehicles.add(vehicle_id)
         if (action.get("operation_id") or "").startswith("imports."):
             batch_id = ((action.get("request") or {}).get("path") or {}).get("batch_id")
             if batch_id:
@@ -418,6 +431,8 @@ def index_status(value, task):
             ident = (request.get("path") or {}).get("task_id") or (request.get("body") or {}).get("task_id")
             if ident:
                 guarded.add(ident)
+    if vehicles:
+        value["vehicle_ids"] = sorted(vehicles)
     if batches:
         value["batch_ids"] = sorted(batches)
     if knowledge:
@@ -499,6 +514,7 @@ def fork(user_id, session_id):
         target["feedback_task_ids"] = list(source.get("feedback_task_ids", []))
         target["knowledge_ids"] = list(source.get("knowledge_ids", []))
         target["batch_ids"] = list(source.get("batch_ids", []))
+        target["vehicle_ids"] = list(source.get("vehicle_ids", []))
         target["forked"] = True
         from app.services import xiaoju_workspace as workspace
         for item in workspace.list_files(user_id, session_id):

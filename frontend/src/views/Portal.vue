@@ -4,7 +4,6 @@
     <PageHeader class="portal-header" :eyebrow="eyebrow"
                 :title="[greeting(), data?.user?.name || auth.profile?.name].filter(Boolean).join('，')" :desc="identity">
       <template v-if="!editing">
-        <el-button v-if="auth.hasMenu('technical_orders')" :icon="mobile ? Tickets : undefined" @click="go('/technical-orders')">技术部工单</el-button>
         <el-button :icon="mobile ? Refresh : undefined" @click="load(true, mobile)" :loading="loading">刷新</el-button>
         <el-button :icon="mobile ? Grid : undefined" :disabled="!data" @click="startEdit">编辑布局</el-button>
       </template>
@@ -119,7 +118,7 @@ import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowRight, Grid, Refresh, Tickets } from '@element-plus/icons-vue'
+import { ArrowRight, Grid, Refresh } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import MyWork from './operations/MyWork.vue'
 import { useAuth } from '@/store/auth'

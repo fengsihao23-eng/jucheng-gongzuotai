@@ -12,7 +12,8 @@ try {
   await step('module-entry', '从回款页面进入企业微信同步', async () => {
     desktop = await loginPage(browser, 'admin')
     await desktop.goto(WEB + '/collections')
-    await desktop.getByRole('button', { name: '企微同步', exact: true }).click()
+    await desktop.locator('.top .me').click()
+    await desktop.getByText('模块同步管理', { exact:true }).click()
     await desktop.waitForURL('**/wecom-sync/collections')
     await desktop.getByText('暂无已接入的资料').waitFor()
   })

@@ -1,7 +1,7 @@
-"""人事定时任务：合同/试用期到期扫描（PRD 6.5 hr_contract_alert）、月度考勤汇总 + 人力分析 PPT。"""
+"""人事定时任务：合同、试用期及车辆到期扫描，月度考勤与人力分析。"""
 from app.core.deps import build_principal
 from app.core.storage import file_brief
-from app.core.timeutil import prev_month, today
+from app.core.timeutil import now, prev_month, today
 from app.jobs.registry import job
 from app.services import attendance_service as att
 from app.services import hr_service, notify_service
@@ -37,3 +37,18 @@ def hr_monthly_analysis(db, params):
                         link="/hr?tab=analysis", ref_type="hr_monthly", ref_id=period)
     db.commit()
     return {"rows": 1 + bool(att_file), "message": f"{period} PPT 已生成，推送 HR {len(hr_users)} 人"}
+
+
+@job("hr_vehicle_alert", "车辆保险、年检与保养提醒", {"hour": "9,16", "minute": 10}, "每日 09:10、16:10",
+     idempotency=lambda p: f"hr_vehicle_alert:{now():%Y-%m-%d:%H}" if p.get("notify", True) else None)
+def hr_vehicle_alert(db, params):
+    from app.services import vehicle_notices
+
+    result = vehicle_notices.scan(db, notify=params.get("notify", True))
+    db.commit()
+    if result["pending_ids"]:
+        db.expire_all()
+        notify_service.deliver_pending(db, result["pending_ids"])
+        db.commit()
+    return {"rows": result["queued"], "message": f"车辆提醒命中 {result['hits']} 项，"
+            f"新增 {result['queued']} 条，涉及 {result['recipients']} 位责任人"}

@@ -90,7 +90,7 @@ await step('SOURCE-board-layout', '保留原看板五张指标卡及图表布局
   await desktop.goto(WEB + '/board')
   await desktop.getByText('83.9', { exact: true }).first().waitFor()
   assert.equal(await desktop.locator('.jc-grid.c5 > .kpi').count(), 5)
-  for (const label of ['① 回款目标达成', '本月每日累计回款 vs 目标线', '月度经营历史', '② 重点项目进展', '⑥ 周报 / 月报提交率', '毛利摘要']) {
+  for (const label of ['回款进展', '签约构成', '月度经营历史', '商机状态分布', '重点项目进展', '周报 / 月报提交率', '毛利摘要']) {
     await desktop.getByRole('heading', { name: label, exact: true }).waitFor()
   }
   assert.equal(await desktop.getByText('各子表经营明细', { exact: true }).count(), 0)

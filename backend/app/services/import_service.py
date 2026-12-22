@@ -121,7 +121,7 @@ def _handlers(db: Session) -> list[SysUser]:
 
 def _notify_pool(db: Session, batches: list[ImportBatch], uploader_name: str) -> None:
     from app.services import notify_service
-    batches = [b for b in batches if not kb_privacy.protected_batch(b)]
+    batches = [b for b in batches if not kb_privacy.protected_batch(b) and not (b.suggestion or {}).get("auto_import")]
     if not batches:
         return
     uploader_ids = {b.uploader_id for b in batches}
@@ -499,6 +499,12 @@ def _get(db: Session, p, batch_id: int, *, manage: bool = False, include_receipt
     b = db.scalar(query.with_for_update() if manage else query)
     if b is None or not can_view_batch(p, b, include_receipt=include_receipt and not manage):
         raise not_found("导入记录")
+    if manage and not withdrawing:
+        if (b.suggestion or {}).get("auto_import"):
+            raise forbidden("个人企微材料只能在本人的智能导入核对单处理")
+        if b.channel == "wecom":
+            from app.services.wecom_import_service import check_saved_source
+            check_saved_source(db, b)
     if kb_privacy.protected_batch(b):
         if manage and not withdrawing:
             raise forbidden(PRIVATE_NOTICE)
@@ -543,6 +549,16 @@ def _actions(b: ImportBatch, p) -> list[str]:
 def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
     if kb_privacy.protected_batch(b):
         return _private_view(b, p, db)
+    if (b.suggestion or {}).get("auto_import") and not can_view_batch(p, b):
+        if b.uploader_id != p.id:
+            raise not_found("导入记录")
+        reason = "已撤回，仅保留操作回执" if b.status == "withdrawn" else "原件授权已变化，请重新选择本人企微资料"
+        return {"id": b.id, "filename": "企微资料", "status": b.status, "stage": b.status,
+                "route": "agent", "channel": b.channel, "uploader_id": p.id, "status_name": reason,
+                "next_step": reason, "note": reason, "suggestion": {"auto_import": True},
+                "agent_plan": {"auto_import": {"state": "review", "can_confirm": False, "reason": reason,
+                                               "imported": 0}}, "file": None, "source_snapshot": None,
+                "actions": [], "ready": False, "created_at": b.created_at, "updated_at": b.updated_at}
     names = names if names is not None else dict(db.execute(select(SysUser.id, SysUser.name).where(
         SysUser.id.in_({b.uploader_id, b.handler_id} - {None}))).all())
     job = db.get(CleanJob, b.clean_job_id) if b.clean_job_id else None
@@ -597,6 +613,19 @@ def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
             readiness = ('review', '待审核', '资料已整理并提交分类审核，审核发布后参与知识检索') if pending_review and not ledger_done else (
                 'ready', '已按清单导入', '业务数据已同步；知识原件待分类审核' if pending_review else '已核对业务回执，台账、统计与知识检索按各自规则同步')
     suggestion = dict(b.suggestion or {})
+    suggestion.pop("_auto_request", None)
+    if suggestion.get("auto_import"):
+        if b.uploader_id != p.id:
+            raise not_found("导入记录")
+        if b.status == "pending":
+            readiness = ("confirmation", "待本人核对", b.note or "请核对来源资料和清洗结果")
+        elif b.status == "done" and not b.kb_doc_id:
+            readiness = ("ready", "已写入台账", b.note or "已核对写入回执")
+        elif b.status == "done" and doc:
+            if doc.status == "pending":
+                readiness = ("review", "待审核", "本人已确认送审，审核通过后可检索")
+            elif doc.status == "published":
+                readiness = ("ready", "已保存到个人知识库", "已按原知识库权限保存")
     suggestion.pop("agent_plan", None)  # 对外只返回 plan_view 复核过的引用。
     return {"id": b.id, "filename": b.filename, "size": b.size, "purpose": b.purpose, "kind": b.kind,
             "channel": b.channel, "archive_name": b.archive_name,

@@ -5,7 +5,6 @@
       <header class="titlebar">
         <h1>知识库</h1>
         <span class="total">{{ meta.total_docs ?? '—' }} 篇文档</span>
-        <ArchiveNotice />
         <div class="create">
           <el-button :icon="Upload" @click="openUpload(category, subcategory)">上传文档</el-button>
           <el-button type="primary" :icon="Plus" @click="newEntry">新建知识</el-button>
@@ -200,7 +199,6 @@
       <el-dialog v-model="formDlg" :title="editing ? '修改文档信息' : '上传文档到知识库'" width="min(620px, 94vw)" destroy-on-close
         :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @close="file = null">
         <template v-if="!editing">
-          <ArchiveNotice class="upload-notice" />
           <UploadBox ref="uploader" :disabled="busy" :accept="ACCEPT" tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB，逐份核对" @change="onPick" />
           <div v-if="suggestion" class="jc-small jc-muted mt-8">读到正文 {{ suggestion.chars }} 字{{ suggestion.source === 'llm' ? '，标题、摘要、标签和分类由 AI 整理，请核对' : '' }}：{{ suggestion.preview.slice(0, 80) }}…</div>
         </template>
@@ -242,7 +240,6 @@ import api, { openFile } from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { date, datetime } from '@/utils/format'
 import KbDocForm from '@/components/KbDocForm.vue'
-import ArchiveNotice from '@/components/ArchiveNotice.vue'
 import { EditPen, Files, FolderOpened, Grid, List, Plus, Search, Upload } from '@element-plus/icons-vue'
 import DocumentGallery from './kb/DocumentGallery.vue'
 import EntryEditor from './kb/EntryEditor.vue'
@@ -651,7 +648,6 @@ onMounted(() => reload(true))
   display: flex; align-items: center; gap: 10px;
 }
 .titlebar { margin-bottom: 14px; flex-wrap: wrap; }
-.upload-notice { margin-bottom: 10px; }
 .titlebar h1 { font-size: 24px; letter-spacing: .02em; line-height: 1.35; margin: 0; }
 .total, .result-count, .filters button { font-size: 13px; color: #647187; }
 .create { margin-left: auto; }
@@ -698,7 +694,6 @@ onMounted(() => reload(true))
 .fulltext { white-space: pre-wrap; }
 .preview, .hit { overflow-wrap: anywhere; }
 @container (max-width: 870px) {
-  .titlebar .archive-notice { order: 2; width: 100%; }
   .modes button { padding: 7px 10px; }
   .modes button span { display: none; }
 }

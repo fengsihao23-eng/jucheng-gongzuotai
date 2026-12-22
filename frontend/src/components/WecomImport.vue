@@ -3,11 +3,11 @@
     <div><b>资料在企业微信里？</b><p>选择微盘文件、在线文档或表格，预览后再保存。</p></div>
     <el-button type="primary" plain :disabled="disabled" @click="open">从企业微信导入</el-button>
   </div>
-  <slot v-else-if="destination === 'connect'" :open="open" />
+  <slot v-else-if="destination === 'connect' || smart" :open="open" />
   <button v-else type="button" class="wecom-button" :disabled="disabled" @click="open">
     <el-icon><ChatDotRound /></el-icon>从企业微信导入
   </button>
-  <el-dialog v-model="visible" :title="destination === 'connect' ? '绑定我的企业微信' : '从企业微信导入'"
+  <el-dialog v-model="visible" :title="destination === 'connect' ? '绑定我的企业微信' : smart ? '企微同步' : '从企业微信导入'"
     :width="active ? 'min(830px, 96vw)' : 'min(430px, 94vw)'" class="wecom-picker"
     append-to-body align-center destroy-on-close :close-on-click-modal="false" :close-on-press-escape="!saving"
     :show-close="!saving">
@@ -34,9 +34,12 @@
       </template>
     </div>
     <div v-else class="source-picker">
-      <div class="connected"><i />已连接本人企业微信<span>·</span>{{ destinationLabel }}</div>
+      <div class="connected"><i />已连接本人企业微信<span>·</span>{{ destinationLabel }}
+        <el-button v-if="smart" link type="primary" :disabled="saving" @click="emit('records'); visible = false">查看我的导入记录</el-button>
+      </div>
       <p class="tip">{{ hint }}</p>
       <el-tabs v-model="mode">
+        <el-tab-pane v-if="smart" label="最近资料" name="recent" />
         <el-tab-pane label="粘贴资料链接" name="link" />
         <el-tab-pane label="搜索我的资料" name="search" />
       </el-tabs>
@@ -54,12 +57,16 @@
           <el-input v-if="searchKind === 'disk'" v-model="space" placeholder="共享空间名称（可选）" :disabled="locked" />
           <el-button type="primary" :loading="busy" :disabled="locked || !keywords.trim()" @click="search(false)">搜索</el-button>
         </div>
-        <p v-if="searchNotice" role="status" class="tip">{{ searchNotice }}</p>
-        <template v-if="results.length">
+        <p v-if="mode === 'recent' && discovering" role="status" class="tip">正在获取本人的最近资料…</p>
+        <div v-if="mode === 'recent' && discoverNotice" class="tip" role="status">{{ discoverNotice }}
+          <el-button link type="primary" :disabled="discovering" @click="discover(false)">重试获取</el-button>
+        </div>
+        <p v-if="mode !== 'recent' && searchNotice" role="status" class="tip">{{ searchNotice }}</p>
+        <template v-if="candidates.length">
           <table class="matches">
             <thead><tr><th>资料</th><th>类型</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="row in results" :key="row.id">
+              <tr v-for="row in candidates" :key="row.id">
                 <td :aria-label="row.title"><label><input v-model="chosen" type="checkbox" :value="row.id" :disabled="locked" :aria-label="'选择 ' + row.title" /><span>{{ row.title }}</span></label></td>
                 <td>{{ row.kind_name }}</td>
                 <td><el-button link type="primary" :disabled="locked" @click="read([row])">读取预览</el-button></td>
@@ -67,11 +74,13 @@
             </tbody>
           </table>
           <div class="controls">
-            <el-button :disabled="!chosen.length || locked" @click="read(results.filter(item => chosen.includes(item.id)))">读取选中的 {{ chosen.length || '' }} 份</el-button>
-            <el-button v-if="nextCursor" :disabled="locked" @click="search(true)">下一页</el-button>
+            <el-button :disabled="!chosenItems.length || locked" @click="read(chosenItems)">读取选中的 {{ chosenItems.length }} 份</el-button>
+            <el-button v-if="mode === 'recent' && recentCursor" :disabled="locked || discovering" @click="discover(true)">加载更多</el-button>
+            <el-button v-if="mode !== 'recent' && nextCursor" :disabled="locked" @click="search(true)">下一页</el-button>
           </div>
         </template>
       </template>
+      <p v-if="smart && automatic.size" role="status" class="tip">已选择 {{ automatic.size }} 份资料，读取后将按权限导入。表格请先确认子表。</p>
       <div v-if="error" role="alert" class="error-box">
         <p>{{ error }}</p><a v-if="verifiedLink(authUrl)" :href="verifiedLink(authUrl)" target="_blank" rel="noopener noreferrer">前往企业微信开通此项功能</a>
       </div>
@@ -98,7 +107,7 @@
           <el-select v-model="tableChoice[item.id]" placeholder="选择要读取的子表" :disabled="locked">
             <el-option v-for="table in item.tables" :key="table.id" :value="table.id" :label="(table.name || '未命名子表') + (table.rows !== undefined ? '（' + table.rows + ' 条）' : '')" />
           </el-select>
-          <el-button :disabled="!tableChoice[item.id] || locked" @click="read([item], tableChoice[item.id])">读取这个子表</el-button>
+          <el-button :disabled="!tableChoice[item.id] || locked" @click="read([item], tableChoice[item.id], automatic.has(item.id))">{{ automatic.has(item.id) ? '智能导入该子表' : '读取这个子表' }}</el-button>
         </div>
         <template v-if="item.state === 'ready'">
           <p class="tip">{{ item.page_count ? '已读取 ' + item.page_count + ' 页正文' : item.row_count != null ? '子表 ' + (item.table_name || '未命名子表') + ' · 已读取 ' + item.row_count + ' 条数据' : '原件已读取' }}</p>
@@ -115,10 +124,11 @@
     </div>
     <template #footer>
       <div class="controls">
-        <span v-if="active" class="selection">已选 {{ selection.length }} / {{ limit }}</span>
+        <p v-if="active && smart" class="auto-tip">点击智能导入后，符合条件的业务数据会直接写入。需复核的资料会单独提示。</p>
+        <span v-if="active" class="selection">已选 {{ selectedCount }} / {{ limit }}</span>
         <el-button v-if="active" :loading="polling" :disabled="locked" @click="refresh">刷新读取进度</el-button>
         <el-button :disabled="saving" @click="visible = false">关闭</el-button>
-        <el-button v-if="active" type="primary" :loading="saving" :disabled="!selection.length || locked || selection.length > limit" @click="save(selection)">
+        <el-button v-if="active" type="primary" :loading="saving" :disabled="!selectedCount || locked || selectedCount > limit" @click="submit">
           {{ confirmLabel }}
         </el-button>
       </div>
@@ -143,21 +153,28 @@ const props = defineProps({
   disabled: Boolean,
   limit: { type: Number, default: 20 },
 })
-const emit = defineEmits(['connected', 'blocked', 'imported', 'attached', 'roster'])
+const emit = defineEmits(['connected', 'blocked', 'imported', 'attached', 'roster', 'visible', 'records'])
 const router = useRouter(), auth = useAuth()
-const destinationLabel = computed(() => ({ assistant: '添加到小聚对话', roster: '核对员工档案', imports: '保存到资料导入' })[props.destination])
-const confirmLabel = computed(() => ({ assistant: '添加到对话', roster: '预览档案变更', imports: '保存所选资料' })[props.destination])
+const smart = computed(() => props.destination === 'sync')
+const destinationLabel = computed(() => ({ sync: '仅展示本人有权读取的资料', assistant: '添加到小聚对话', roster: '核对员工档案', imports: '保存到资料导入' })[props.destination])
+const confirmLabel = computed(() => ({ sync:'智能导入', assistant: '添加到对话', roster: '预览档案变更', imports: '保存所选资料' })[props.destination])
 const hint = computed(() => ({
+  sync: '选择最近浏览的微盘文件，或搜索在线文档和表格。你也可以只读取预览。',
   assistant: '勾选已读取的快照加入本轮附件，可先预览和修改提问，再发送给小聚。',
   roster: '请选择登记表或表格子表。合并核对后需再次确认，才能写入员工档案。',
   imports: props.intelligent ? '先预览，再确认保存本次读取的快照。原文后续改动不会自动覆盖台账。'
     : '智能整理暂不可用。确认保存本次快照后，可在「我的导入」手动核对资料。',
 })[props.destination])
 const states = { queued: '等待读取', reading: '读取中', choose_table: '请选择数据子表', ready: '读取完成，待确认', failed: '未完成', imported: '已保存快照' }
-const mode = ref('link'), link = ref(''), searchKind = ref('doc'), keywords = ref(''), space = ref('')
+const recent = ref([]), recentCursor = ref(''), discovering = ref(false), discoverNotice = ref('')
+const automatic = ref(new Set())
+const mode = ref(smart.value ? 'recent' : 'link'), link = ref(''), searchKind = ref('doc'), keywords = ref(''), space = ref('')
 const results = ref([]), previews = ref([]), chosen = ref([]), picked = ref([]), tableChoice = ref({})
 const searchNotice = ref(''), nextCursor = ref(''), busy = ref(false), saving = ref(false), polling = ref(false)
 const error = ref(''), authUrl = ref('')
+const candidates = computed(() => mode.value === 'recent' ? recent.value : results.value)
+const chosenItems = computed(() => candidates.value.filter(item => chosen.value.includes(item.id)))
+const selectedCount = computed(() => selection.value.length + (smart.value ? chosenItems.value.length : 0))
 const available = computed(() => previews.value.filter(item => item.state === 'ready'))
 const selection = computed(() => available.value.filter(item => picked.value.includes(item.id)))
 const allChecked = computed(() => selection.value.length >= Math.min(available.value.length, props.limit))
@@ -176,6 +193,10 @@ function reset() {
   clearTimeout(timer)
   busy.value = saving.value = polling.value = false
   results.value = []
+  recent.value = []
+  automatic.value.clear()
+  discoverNotice.value = recentCursor.value = ''
+  discovering.value = false
   previews.value = []
   picked.value = []
   chosen.value = []
@@ -186,7 +207,7 @@ function close() {
   reset()
   retry = null
   link.value = keywords.value = space.value = ''
-  mode.value = 'link'
+  mode.value = smart.value ? 'recent' : 'link'
   searchKind.value = 'doc'
   clearTimeout(waiting)
 }
@@ -202,12 +223,33 @@ function ready(info) {
   }
   transfer = new AbortController()
   signalOwner = auth.profile?.id
+  if (smart.value) discover(false)
   const signal = transfer.signal
   const resume = retry
   retry = null
   refresh().then(() => {
     if (resume && valid(signal)) resume()
   })
+}
+async function discover(more) {
+  const signal = transfer?.signal
+  if (!valid(signal) || discovering.value) return
+  discovering.value = true
+  discoverNotice.value = ''
+  try {
+    const data = await api.get(endpoint + '/discover', { cursor: more ? recentCursor.value : undefined }, { silent:true, signal })
+    if (!valid(signal)) return
+    const list = new Map((more ? recent.value : []).map(item => [item.id,item]))
+    for (const item of data.items || []) list.set(item.id,item)
+    recent.value = [...list.values()]
+    recentCursor.value = data.has_more ? data.next_cursor : ''
+    if (!recent.value.length) discoverNotice.value = '暂无最近资料，可直接搜索或粘贴资料链接。'
+    if (data.skipped) discoverNotice.value += ' ' + data.skipped + ' 份资料暂不支持读取。'
+  } catch (e) {
+    if (!valid(signal)) return
+    if (e.data?.binding_state) fail(e)
+    else discoverNotice.value = '暂时无法获取最近资料，仍可搜索、粘贴链接或查看已读取的资料。'
+  } finally { if (valid(signal)) discovering.value = false }
 }
 function fail(e, resume) {
   if (e.data?.binding_state && e.data.binding_state !== 'ready') {
@@ -237,7 +279,7 @@ async function refresh() {
     const items = await api.get(endpoint + '/sources', null, { silent: true, signal })
     if (valid(signal)) replace(items)
   } catch (e) { if (valid(signal)) fail(e) }
-  finally { if (valid(signal)) { polling.value = false; schedule() } }
+  finally { if (valid(signal)) { polling.value = false; await flush(); schedule() } }
 }
 async function poll() {
   const signal = transfer?.signal
@@ -256,11 +298,12 @@ async function poll() {
     }
   } catch (e) {
     if (valid(signal)) fail(e, () => restart([...(link.value.trim() ? [] : previews.value.filter(reading))]))
-  } finally { if (valid(signal)) { polling.value = false; schedule() } }
+  } finally { if (valid(signal)) { polling.value = false; await flush(); schedule() } }
 }
 async function search(more) {
   const signal = transfer?.signal
   if (locked.value || !valid(signal) || !keywords.value.trim()) return
+  if (mode.value === 'recent') mode.value = 'search'
   busy.value = true
   searchNotice.value = error.value = ''
   try {
@@ -286,7 +329,7 @@ function restart(items) {
   if (link.value.trim()) return readLinks()
   error.value = '授权已更新，请重新选择资料。'
 }
-async function read(items, tableId = '') {
+async function read(items, tableId = '', auto = false) {
   const signal = transfer?.signal
   if (locked.value || !valid(signal) || !items.length) return
   if (items.length > 20) { error.value = '一次最多读取 20 份资料。'; return }
@@ -299,6 +342,9 @@ async function read(items, tableId = '') {
       const body = item.id ? { source_id: item.id, table_id: tableId } : { url: item.url }
       const next = await api.post(endpoint + '/preview', body, { silent: true, signal })
       if (!valid(signal)) return
+      chosen.value = chosen.value.filter(id => id !== item.id)
+      automatic.value.delete(item.id)
+      if (auto) automatic.value.add(next.id)
       replace([next, ...previews.value.filter(row => row.id !== item.id && row.id !== next.id)])
     } catch (e) {
       failures++
@@ -308,7 +354,21 @@ async function read(items, tableId = '') {
   if (failures) error.value = failures + ' 份读取失败。' + error.value
   else chosen.value = []
   busy.value = false
+  await flush()
   schedule()
+}
+async function submit() {
+  if (!smart.value) return save(selection.value)
+  if (locked.value || !selectedCount.value || selectedCount.value > props.limit) return
+  for (const item of selection.value) automatic.value.add(item.id)
+  if (chosenItems.value.length) await read(chosenItems.value, '', true)
+  else await flush()
+}
+async function flush() {
+  if (!smart.value || !automatic.value.size || locked.value) return
+  for (const row of previews.value) if (row.state === 'failed') automatic.value.delete(row.id)
+  const pending = available.value.filter(row => automatic.value.has(row.id))
+  if (pending.length) await save(pending)
 }
 async function save(items) {
   const signal = transfer?.signal
@@ -316,17 +376,24 @@ async function save(items) {
   saving.value = true
   error.value = ''
   try {
-    if (props.destination === 'imports') {
+    if (props.destination === 'imports' || smart.value) {
       for (const item of items) {
         if (!valid(signal)) return
-        const result = await api.post(endpoint + '/confirm', { source_id: item.id, purpose: props.purpose, intelligent: props.intelligent }, { silent: true, signal })
+        const body = { source_id: item.id, purpose: props.purpose, intelligent: props.intelligent }
+        if (smart.value) {
+          if (!automatic.value.delete(item.id)) continue
+          body.intelligent = body.auto_import = true
+        }
+        const result = await api.post(endpoint + '/confirm', body, { silent: true, signal })
         if (!valid(signal)) return
         item.state = 'imported'
-        item.notice = result.sensitive ? result.next_step || result.note : result.reused ? '已复用本人保存的快照。' : ''
+        item.notice = result.sensitive ? result.next_step || result.note : smart.value ? '已提交，请在顶部查看处理进度。' : result.reused ? '已复用本人保存的快照。' : ''
         picked.value = picked.value.filter(id => id !== item.id)
         emit('imported', result)
       }
-      ElMessage.success('已保存 ' + items.length + ' 份快照，请在「我的导入」核对处理结果。')
+      if (smart.value) {
+        if (!automatic.value.size && !error.value) visible.value = false
+      } else ElMessage.success('已保存 ' + items.length + ' 份快照，请在「我的导入」核对处理结果。')
       return
     }
     const body = { destination: props.destination, source_ids: items.map(item => item.id) }
@@ -337,9 +404,12 @@ async function save(items) {
     else emit('roster', result)
     visible.value = false
   } catch (e) {
+    automatic.value.clear()
     if (valid(signal)) fail(e, () => restart(items.filter(item => item.state === 'ready')))
   } finally { if (valid(signal)) saving.value = false }
 }
+watch(visible, value => emit('visible', value), { flush:'sync' })
+watch(mode, () => { chosen.value = [] }, { flush:'sync' })
 watch([searchKind, keywords, space], () => { results.value = []; chosen.value = []; nextCursor.value = searchNotice.value = '' })
 watch(() => [props.context, props.disabled], ([, disabled], [old]) => {
   if (visible.value && (disabled || props.context !== old)) visible.value = false
@@ -372,12 +442,14 @@ onBeforeUnmount(() => window.removeEventListener('focus', checkNow))
 .mobile { color: #637187; font-size: 12px; }
 .source-picker { padding-bottom: 14px; font-size: 13px; line-height: 1.6; color: #334057; }
 .connected { flex-wrap: wrap; background: #f1f7f5; color: #246454; border-radius: 9px; padding: 9px 12px; gap: 6px; }
+.connected .el-button { margin-left:auto; }
 .connected i { width: 7px; height: 7px; border-radius: 50%; background: #2f9269; }
 .tip { margin: 8px 0; }
 .search-controls { margin: 10px 0; }
 .source-type { max-width: 165px; }
 .controls { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .controls .el-button { margin-left: 0; }
+.auto-tip { flex:1 1 100%; font-size:12px; text-align:left; color:#855618; margin:0; line-height:1.55; }
 .selection { margin-right: auto; }
 .preview-title { margin-top: 22px; color: #26364c; }
 .preview-title span { color: #748094; font-size: 12px; }

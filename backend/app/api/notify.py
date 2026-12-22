@@ -11,11 +11,15 @@ from app.models import BizCollectionEntry, BizCollectionFollowup, BizContract, O
 router = APIRouter(prefix="/notifications", tags=["通知"])
 
 
-def _current_milestones(db, p):
+def _current_reminders(db, p):
+    from app.services import vehicle_notices
     from app.services.milestone_notices import TYPES, visible_ids
 
     # 在筛选未读与分页前识别仍有效的提醒。已读最新一条后，旧重复提醒不能重新出现。
-    return or_(SysNotify.msg_type.not_in(TYPES), SysNotify.id.in_(visible_ids(db, p)))
+    milestones = or_(SysNotify.msg_type.not_in(TYPES), SysNotify.id.in_(visible_ids(db, p)))
+    vehicles = or_((SysNotify.msg_type != vehicle_notices.NOTICE) & SysNotify.ref_type.is_distinct_from(vehicle_notices.REF),
+                   SysNotify.id.in_(vehicle_notices.visible_ids(db, p)))
+    return milestones & vehicles
 
 
 def _visible_notifications(db: Session, p: Principal):
@@ -80,7 +84,7 @@ def _visible_notifications(db: Session, p: Principal):
     collection_rules = list(db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
         SysNotify.channel == "inapp", SysNotify.ref_type == collection_reminders.REF).distinct()))
     rule_refs = collection_reminders.visible_notice_refs(db, p, collection_rules)
-    q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p),
+    q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_reminders(db, p),
         or_(SysNotify.ref_type.is_(None) & (SysNotify.msg_type != "project_weekly"), ~SysNotify.ref_type.in_(scoped_refs),
             visible_project_task,
             SysNotify.ref_type.in_(allowed_hr),
@@ -130,7 +134,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
 @router.post("/read")
 def mark_read(ids: list[int] | None = Body(default=None, embed=True), p: Principal = Depends(get_principal),
               db: Session = Depends(get_db)):
-    q = update(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p))
+    q = update(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_reminders(db, p))
     if ids:
         q = q.where(SysNotify.id.in_(ids))
     db.execute(q.values(read_status=True))

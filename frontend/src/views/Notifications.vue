@@ -49,8 +49,8 @@ const TONE = { alert: 'warn', overdue: 'down', job_failed: 'down', morning_repor
 const router = useRouter()
 const mobile = useMediaQuery('(max-width: 560px)')
 const pageSize = 20
-Object.assign(TYPES, { workbook_payment_due: '到期未收', workbook_collection_overdue: '回款反馈超时', workbook_collection_followup: '回款跟进', record_followup: '业务跟进', key_project_assignment: '重点项目' })
-Object.assign(TONE, { workbook_payment_due: 'warn', workbook_collection_overdue: 'warn', workbook_collection_followup: 'warn', key_project_assignment: 'brand' })
+Object.assign(TYPES, { hr_vehicle_alert: '车辆提醒', workbook_payment_due: '到期未收', workbook_collection_overdue: '回款反馈超时', workbook_collection_followup: '回款跟进', record_followup: '业务跟进', key_project_assignment: '重点项目' })
+Object.assign(TONE, { hr_vehicle_alert: 'warn', workbook_payment_due: 'warn', workbook_collection_overdue: 'warn', workbook_collection_followup: 'warn', key_project_assignment: 'brand' })
 const rows = ref([]); const total = ref(0); const page = ref(1); const loading = ref(false); const unreadOnly = ref(false)
 async function load(p = page.value) {
   page.value = p; loading.value = true

@@ -15,6 +15,8 @@ from app.services import operations_service as ops
 
 FEEDBACK = {"operations.operation_feedback", "mcp.ops.task_feedback"}
 LABELS = {
+    "station": "加油站", "fuel_type": "油品", "occurred_on": "日期", "inspection_due": "年检日期",
+    "insurance_due": "保险到期", "service_due": "下次保养", "model": "车型",
     "content_text": "知识正文", "category": "一级分类", "subcategory": "二级分类",
     "preparation_on": "准备日期", "requirements": "任务要求",
     "content": "内容", "title": "标题", "description": "说明", "next_step": "下一步", "next_plan": "下一步计划",

@@ -78,6 +78,19 @@ def can_handle_department(p, dept_code):
 
 
 def can_view_batch(p, batch, *, include_receipt=False):
+    if (batch.suggestion or {}).get("auto_import"):
+        if batch.uploader_id != p.id:
+            return False
+        if include_receipt:
+            return True
+        if batch.status == "withdrawn":
+            return False
+        from app.core.response import BizError
+        from app.services.wecom_auto_import import _verify
+        try:
+            _verify(batch, p, staged=True)
+        except BizError:
+            return False
     if getattr(batch, "channel", "") == "xiaoju" and (batch.uploader_id != p.id or not p.has_menu("imports")):
         return False
     if kb_privacy.protected_batch(batch):
@@ -123,7 +136,9 @@ def _sensitive_ids(db, eligible):
 def batch_conditions(p, db, *, include_receipt=False):
     """先按导入流程圈定候选文档，再应用知识库权限，保证分页、数量、正文与原件一致。"""
     from app.services.kb_service import can_view
-    eligible = and_(_intake_scope(p), or_(ImportBatch.channel != "xiaoju",
+    eligible = and_(_intake_scope(p), or_(ImportBatch.uploader_id == p.id,
+                    ImportBatch.suggestion["auto_import"].as_boolean().is_not(True)),
+                    or_(ImportBatch.channel != "xiaoju",
                     and_(ImportBatch.uploader_id == p.id, p.has_menu("imports"))))
     unlinked = ImportBatch.kb_doc_id.is_(None)
     if not db:
@@ -153,7 +168,7 @@ def clean_filter(p):
     permitted = origin.in_(select(ImportBatch.id).where(batches))
     # 更早版本只保存了 clean_job_id，未在清洗任务中写入批次号。
     hidden_jobs = select(ImportBatch.clean_job_id).where(ImportBatch.clean_job_id.is_not(None), ~batches)
-    linked_access = ~CleanJob.id.in_(hidden_jobs)
+    linked_access = and_(~CleanJob.id.in_(hidden_jobs), CleanJob.mapping["auto_wecom"].as_boolean().is_not(True))
     if p.is_admin:
         return and_(linked_access, or_(origin.is_(None), permitted))
     allowed = [and_(CleanJob.created_by == p.id, or_(origin.is_(None), permitted))]
@@ -234,7 +249,7 @@ def require_file_access(db, p, file):
         batch = db.scalar(select(ImportBatch).where(or_(ImportBatch.file_id == file.id,
             ImportBatch.suggestion["external_source"]["raw_file_id"].as_integer() == file.id)))
         allowed = bool(batch and can_view_batch(p, batch))
-        if not allowed and kb_privacy.protected_batch(batch):
+        if not allowed and (kb_privacy.protected_batch(batch) or batch and (batch.suggestion or {}).get("auto_import")):
             raise not_found("文件")
         if not allowed and batch and p.has_menu('contracts'):
             if batch.kb_doc_id:

@@ -12,7 +12,7 @@ OPERATION_SECTIONS = {
 }
 
 HR_SECTIONS = {
-    "overview": "概览", "employees": "员工档案", "attendance": "考勤核对", "alerts": "到期预警",
+    "overview": "概览", "employees": "员工档案", "vehicles": "车辆管理", "attendance": "考勤核对", "alerts": "到期预警",
     "docs": "文书中心", "recruit": "招聘", "analysis": "人力分析", "qa": "员工答疑",
 }
 

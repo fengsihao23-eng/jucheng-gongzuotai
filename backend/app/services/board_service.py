@@ -194,6 +194,34 @@ def _key_projects(db: Session, T: date, principal=None) -> dict:
             "drill": {"path": "/projects", "query": {"is_key": "1"}}}
 
 
+def signing_breakdowns(rows, drill, *, line_names=None):
+    """按签约统计使用的同一批明细分组。不推断原表缺失的业务线或区域。"""
+    from app.services.contract_workbook_layout import norm
+    from app.services.workbook_metrics import amount
+
+    result = []
+    for field, label in (("business_line", "业务线"), ("region", "区域")):
+        groups = defaultdict(list)
+        for row in rows:
+            value = str(row.get(field) or "").strip()
+            groups[norm(value) if line_names is None else value].append(row)
+        if not any(groups):
+            continue
+        items = []
+        for key, group in groups.items():
+            raw = str(group[0].get(field) or "").strip()
+            name = (line_names or {}).get(raw, raw) if key else "未注明"
+            # 固定来源的经营业绩页只支持区域筛选，避免给用户落到未筛选的整表。
+            target = None
+            if key and (field == "region" or line_names is not None):
+                target = {"path": drill["path"], "query": {**drill["query"], field: raw}}
+            items.append({"name": name, "amount": amount(group), "count": len(group), "drill": target,
+                          "missing_amount": sum(r.get("amount") is None for r in group)})
+        items.sort(key=lambda x: (x["amount"] is None, -(x["amount"] or ZERO), x["name"]))
+        result.append({"field": field, "label": label, "items": items})
+    return result
+
+
 def _sign_block(db: Session, T: date) -> dict:
     ms, _ = month_range(ref=T)
     ws, _ = week_range(ref=T)
@@ -217,6 +245,9 @@ def _sign_block(db: Session, T: date) -> dict:
              for c in db.scalars(select(BizContract).where(*_sign_cond(ms, T))
                                  .order_by(BizContract.sign_date.desc(), BizContract.id.desc()))]
     period = month_of(T)
+    year_drill = {"path": "/contracts", "query": {"sign_from": ys.isoformat(), "sign_to": T.isoformat()}}
+    rows = db.execute(select(BizContract.business_line, BizContract.region, BizContract.amount)
+                      .where(*_sign_cond(ys, T))).mappings().all()
     return {"month": {"amount": month_amt, "count": month_n, "prev_month_amount": lm_amt,
                       "mom": _rate(month_amt - lm_amt, lm_amt),
                       "drill": {"path": "/contracts", "query": {"sign_month": period}}},
@@ -226,7 +257,7 @@ def _sign_block(db: Session, T: date) -> dict:
                      "drill": {"path": "/contracts", "query": {"sign_from": ws.isoformat(), "sign_to": T.isoformat()}}},
             "year": {"amount": year_amt, "count": year_n, "last_year_same_period": ly_amt, "last_year_count": ly_n,
                      "yoy": _rate(year_amt - ly_amt, ly_amt),
-                     "drill": {"path": "/contracts", "query": {"sign_from": ys.isoformat(), "sign_to": T.isoformat()}}},
+                     "drill": year_drill, "breakdowns": signing_breakdowns(rows, year_drill, line_names=_line_names(db))},
             "items": items}
 
 

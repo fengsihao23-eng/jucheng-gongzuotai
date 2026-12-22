@@ -1,6 +1,6 @@
 <!-- FR-03 经营决策看板：六板块 + 毛利摘要；指标卡下钻；一句话分析对比；回款目标配置；晨报预览；大屏模式 -->
 <template>
-  <div class="jc-page">
+  <div class="jc-page board-page">
     <PageHeader eyebrow="总经办 · 经营决策" title="经营看板"
                 :desc="ov ? `${ov.period || ''} 经营快照 · 数据截至 ${datetime(ov._cached_at)} · ${ov.source ? '业务数据每 2 小时同步' : '缓存不超过 5 分钟'}` : '每天早上一个页面看全公司'">
       <el-date-picker v-model="period" type="month" value-format="YYYY-MM" :clearable="false"
@@ -12,42 +12,28 @@
     </PageHeader>
     <el-alert v-if="ov?.source?.stale" :title="ov.source.last_error || '业务模块同步待检查，当前显示上次完整数据'" type="warning" :closable="false" class="mb-16" />
 
-    <div v-loading="loading && !ov">
+    <el-alert v-if="problem" :title="problem" type="warning" :closable="false" class="mb-16" />
+    <div v-loading="loading">
       <template v-if="ov">
         <!-- 顶部 5 KPI -->
         <div class="jc-grid c5">
-          <Kpi label="当月回款" :value="wanNum(pay.amount)" unit="万" :progress="pay.rate"
-               :hint="ov.source ? `${pay.amount == null ? '原表未提供可核验的本月回款' : (pay.planned_amount != null ? '本月已回款 · 当月预估 ' + wan(pay.planned_amount) : '回款情况 · 原表明确月度回款')} · ${pay.target_note || '目标 ' + wan(pay.target)}` : `目标 ${wan(pay.target)} · 达成 ${percent(pay.rate)} · 时间进度 ${percent(pay.time_progress, 0)}`"
+          <Kpi label="当月回款" :value="metricNumber(pay.amount)" :unit="metricUnit(pay.amount)" :title="yuan(pay.amount)" :progress="pay.rate"
+               :hint="paymentHint"
                :to="pay.drill" />
-          <Kpi :label="isCurrentMonth ? '今日签约' : '当月签约'" :value="wanNum(signPoint.amount)" unit="万"
+          <Kpi :label="isCurrentMonth ? '今日签约' : '当月签约'" :value="metricNumber(signPoint.amount)" :unit="metricUnit(signPoint.amount)" :title="yuan(signPoint.amount)"
                :hint="signPoint.note || (isCurrentMonth
                  ? `${signPoint.count} 份 · 本周 ${wan(sign.week.amount)} · 本月 ${wan(sign.month.amount)}`
                  : `${signPoint.count} 份 · 当月 ${wan(sign.month.amount)} · 全年 ${wan(sign.year.amount)}`)"
                :to="signPoint.drill" />
-          <Kpi label="年度累计业绩" :value="wanNum(sign.year.amount)" unit="万" :delta="sign.year.yoy"
-               :hint="sign.year.note || (ov.source ? `合同台账 · ${sign.year.count} 条，${sign.year.missing_amount} 条金额未注明` : `去年同期 ${wan(sign.year.last_year_same_period)}`)" :to="sign.year.drill" />
+          <Kpi label="年度累计业绩" :value="metricNumber(sign.year.amount)" :unit="metricUnit(sign.year.amount)" :title="yuan(sign.year.amount)" :delta="sign.year.yoy"
+               :hint="sign.year.note || (ov.source ? '合同台账 · ' + sign.year.count + ' 份' + (sign.year.missing_amount ? '，' + sign.year.missing_amount + ' 份未注明金额' : '') : '去年同期 ' + wan(sign.year.last_year_same_period))" :to="sign.year.drill" />
           <Kpi label="本月新增商机" :value="opp.month.count" unit="个" :to="opp.month.drill"
                :hint="ov.source ? `按原表发起时间 · 本周 ${opp.week.count} 个 · 金额未提供` : `${wan(opp.month.amount)} · 本周 ${opp.week.count} 个 ${wan(opp.week.amount)}`" />
           <Kpi :label="ov.source ? '招标 / 已建设中标待签' : '招标 / 在建'" :value="`${tender.bidding_count} / ${tender.building_count}`" unit="个"
                :hint="ov.source ? '招标与在建模块 · 原表项目去重统计' : `节点预警 ${tender.alert_count} · 两周内截标 ${tender.deadline_soon_count}`" :to="tender.drill.building" />
         </div>
 
-        <!-- ① 回款 -->
-        <div class="jc-grid c2 mt-16">
-          <Panel title="① 回款目标达成" :sub="ov.source ? pay.note : `${pay.period} · 今日到账 ${wan(pay.today.amount)}（${pay.today.count} 笔）`">
-            <template #extra><el-button link type="primary" @click="go(pay.drill)">回款明细</el-button></template>
-            <Chart :option="lineBarOption(pay)" height="260px" @click="(p) => go(pay.by_line[p.dataIndex]?.drill)" />
-          </Panel>
-          <Panel title="本月每日累计回款 vs 目标线" :sub="pay.target_note || `距目标 ${wan(pay.gap)}`">
-            <Chart :option="dailyOption(pay)" height="260px" />
-          </Panel>
-        </div>
-
-        <!-- ①-2 月度经营历史 -->
-        <Panel class="mt-16" title="月度经营历史" :sub="monthlySub">
-          <template #extra><el-button link type="primary" @click="go({ path: '/contracts' })">合同台账</el-button></template>
-          <Chart :option="monthlyChart" height="300px" />
-        </Panel>
+        <BoardInsights :overview="ov" :monthly="monthly" @period="changeMonth" />
 
         <Panel v-if="ov.receivables" class="mt-16" title="开票与收款" sub="开票和到账按选定月份统计；未收与逾期为当前余额。">
           <template #extra><el-button link type="primary" @click="go({ path: '/receivables' })">开票与收款台账</el-button></template>
@@ -63,7 +49,7 @@
         </Panel>
 
         <!-- ② 重点项目 -->
-        <Panel class="mt-16" title="② 重点项目进展" :padding="false"
+        <Panel class="mt-16" title="重点项目进展" :padding="false"
                :sub="`${kp.count} 个重点项目，延期 ▲ ${kp.delayed_count} 个（延期完成或计划日已过未完成即标红）`">
           <template #extra><el-button link type="primary" @click="go(kp.drill)">项目流程</el-button></template>
           <el-table :data="kp.items" :row-class-name="({ row }) => (row.delayed ? 'is-alert' : '')" class="clickable"
@@ -102,9 +88,9 @@
           </el-table>
         </Panel>
 
-        <!-- ③ 签约 ④ 商机 -->
-        <div class="jc-grid c2 mt-16">
-          <Panel title="③ 当月签约" :padding="false"
+        <!-- 签约明细 -->
+        <div class="mt-16">
+          <Panel title="当月签约明细" :padding="false"
                  :sub="sign.note || `本月 ${wan(sign.month.amount)}（${sign.month.count} 份，环比 ${percent(sign.month.mom)}）· 年度累计同比 ${percent(sign.year.yoy)}`">
             <template #extra><el-button link type="primary" @click="go(sign.month.drill)">合同台账</el-button></template>
             <el-table :data="sign.items" max-height="300" class="clickable" @row-click="(r) => go(r.drill)">
@@ -117,20 +103,20 @@
               <el-table-column label="来源" width="90"><template #default="{ row }"><StatusPill :text="SOURCE[row.source_type]" :tone="row.source_type === 1 ? 'info' : ''" /></template></el-table-column>
             </el-table>
           </Panel>
-          <Panel title="④ 新增商机与漏斗" :sub="opp.note || `本周 ${opp.week.count} 个 ${wan(opp.week.amount)} · 在跟进 ${wan(opp.open_amount)}`">
-            <template #extra><el-button link type="primary" @click="go(opp.drill)">商机信息</el-button></template>
-            <Chart :option="funnelOption(opp)" height="280px" @click="(p) => go(p.data?.drill)" />
-          </Panel>
         </div>
 
         <!-- ⑤ 招标在建 ⑥ 提交率 -->
         <div class="jc-grid c2 mt-16">
-          <Panel title="⑤ 招标 / 在建" :sub="tender.note || `招标中 ${tender.bidding_count} 个（${wan(tender.bidding_amount)}）· 在建 ${tender.building_count} 个`">
+          <Panel title="招标 / 在建" :sub="tender.note || `招标中 ${tender.bidding_count} 个（${wan(tender.bidding_amount)}）· 在建 ${tender.building_count} 个`">
             <div class="mini-kpis">
               <div class="mk" @click="go(tender.drill.bidding)"><span class="jc-muted">招标中</span><b class="jc-num">{{ tender.bidding_count }}</b></div>
               <div class="mk" @click="go(tender.drill.building)"><span class="jc-muted">{{ tender.building_label || '在建' }}</span><b class="jc-num">{{ tender.building_count }}</b></div>
-              <div class="mk" @click="go(tender.drill.alert)"><span class="jc-muted">节点延期</span><b class="jc-num" :class="{ 'jc-down': tender.overdue_count }">{{ tender.overdue_count ?? '未提供' }}</b></div>
-              <div class="mk" @click="go(tender.drill.alert)"><span class="jc-muted">7 天内到期</span><b class="jc-num jc-warn">{{ tender.due_soon_count ?? '未提供' }}</b></div>
+              <template v-if="ov.source">
+                <div class="mk" @click="go(tender.drill.bidding)"><span class="jc-muted">招标预估额</span><b class="jc-num">{{ wan(tender.bidding_amount) }}</b></div>
+                <div class="mk" @click="go(tender.drill.building)"><span class="jc-muted">待签合同额</span><b class="jc-num">{{ wan(tender.building_contract_amount) }}</b></div>
+              </template>
+              <div v-if="!ov.source || tender.overdue_count != null" class="mk" @click="go(tender.drill.alert)"><span class="jc-muted">节点延期</span><b class="jc-num" :class="{ 'jc-down': tender.overdue_count }">{{ tender.overdue_count ?? '未提供' }}</b></div>
+              <div v-if="!ov.source || tender.due_soon_count != null" class="mk" @click="go(tender.drill.alert)"><span class="jc-muted">7 天内到期</span><b class="jc-num jc-warn">{{ tender.due_soon_count ?? '未提供' }}</b></div>
             </div>
             <div class="sub-t">{{ ov.source ? '原表开标日期临近' : '招标截止临近' }}</div>
             <div v-if="!tender.deadlines.length" class="jc-muted jc-small">暂无</div>
@@ -147,10 +133,11 @@
                 {{ a.type === 'overdue' ? `已超期 ${-a.days} 天` : `${a.days} 天后到期` }}</span>
             </div>
           </Panel>
-          <Panel title="⑥ 周报 / 月报提交率"
+          <Panel title="周报 / 月报提交率"
                  :sub="`本周 ${sub.weekly.period} ${percent(sub.weekly.rate)}（${sub.weekly.submitted}/${sub.weekly.required}）· 月报 ${sub.monthly.period} ${percent(sub.monthly.rate)}`">
             <template #extra><el-button link type="primary" @click="go(sub.drill)">汇报提交</el-button></template>
-            <Chart :option="submitOption(sub)" height="230px" @click="() => go(sub.drill)" />
+            <Chart v-if="sub.weekly.by_dept?.some(d => d.rate != null)" :option="submitOption(sub)" height="230px" @click="() => go(sub.drill)" />
+            <p v-else class="jc-muted">本周无可统计的部门提交率</p>
             <div class="sub-t">未提交（{{ sub.weekly.missing.length }} 人）</div>
             <div class="names">
               <span v-for="m in sub.weekly.missing" :key="m.user_id" class="jc-pill" :class="{ down: m.consecutive }"
@@ -175,7 +162,7 @@
               <span class="jc-num jc-small">{{ wan(t.gross_profit) }} · {{ percent(t.gross_margin) }}</span>
             </div>
           </Panel>
-          <Panel title="一句话分析" sub="选择指标与两期，按规则生成对比结论（与 WorkBuddy board.compare 同源）">
+          <Panel title="两期对比" sub="选择指标与统计期间">
             <div class="jc-row wrap">
               <el-select v-model="cmp.metric" style="width: 140px">
                 <el-option v-for="(n, k) in METRICS" :key="k" :label="n" :value="k" />
@@ -200,7 +187,7 @@
     </div>
 
     <!-- 回款目标配置 -->
-    <el-dialog v-model="tgt.open" title="回款目标配置" width="480px">
+    <el-dialog v-model="tgt.open" title="回款目标配置" width="min(480px, 95vw)">
       <div class="jc-row mb-16">
         <span class="jc-muted">月份</span>
         <el-date-picker v-model="tgt.period" type="month" value-format="YYYY-MM" :clearable="false" @change="loadTarget" />
@@ -220,7 +207,7 @@
     </el-dialog>
 
     <!-- 晨报预览 -->
-    <el-dialog v-model="mr.open" title="今日经营晨报" width="760px">
+    <el-dialog v-model="mr.open" title="今日经营晨报" width="min(760px, 95vw)">
       <div v-loading="mr.loading">
         <img v-if="mr.data?.image" :src="mr.data.image.url" class="mr-img" alt="晨报卡片" />
         <pre class="mr-text">{{ mr.data?.text_markdown }}</pre>
@@ -238,7 +225,9 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { BUSINESS_LINES, datetime, money, num, percent, shortDate, wan as formatWan, wanNum as formatWanNum } from '@/utils/format'
-import { dailyOption, funnelOption, lineBarOption, monthlyOption, submitOption } from './board-charts'
+import { submitOption } from './board-charts'
+import BoardInsights from './board/BoardInsights.vue'
+import { metricNumber, metricUnit, yuan } from './board/series'
 
 const METRICS = { payment_rate: '回款完成率', payment: '回款额', sign: '签约额', opportunity: '新增商机' }
 const SOURCE = { 1: '企微审批', 2: '人工', 3: '导入', 4: '指定表格' }
@@ -246,12 +235,14 @@ const wan = (v, digits) => v == null ? '未提供' : formatWan(v, digits)
 const wanNum = (v, digits) => v == null ? '—' : formatWanNum(v, digits)
 const route = useRoute()
 const router = useRouter()
-const period = ref(dayjs().format('YYYY-MM'))
+const requested = route.query.period
+const period = ref(typeof requested === 'string' && /^20\d\d-(0[1-9]|1[0-2])$/.test(requested)
+  && requested <= dayjs().format('YYYY-MM') ? requested : dayjs().format('YYYY-MM'))
 const ov = ref(null)
 const monthly = ref(null)
 const loading = ref(false)
 let loadId = 0
-const pay = computed(() => ov.value.payment)
+const pay = computed(() => ov.value?.payment)
 const sign = computed(() => ov.value.sign)
 const opp = computed(() => ov.value.opportunity)
 const tender = computed(() => ov.value.tender)
@@ -259,14 +250,18 @@ const sub = computed(() => ov.value.submission)
 const kp = computed(() => ov.value.key_projects)
 const isCurrentMonth = computed(() => period.value === dayjs().format('YYYY-MM'))
 const signPoint = computed(() => (isCurrentMonth.value ? sign.value?.today : sign.value?.month) || {})
-const monthlyChart = computed(() => monthlyOption(monthly.value))
-const monthlySub = computed(() => {
-  const t = monthly.value?.totals
-  if (!t) return '加载中…'
-  if (monthly.value.sign_available === false) return `${monthly.value.note} · ${t.pay_months} 个月有明确回款`
-  if (monthly.value.source_revision) return `${monthly.value.year} 年 · 新签 ${wan(t.sign_amount)}（${t.sign_count} 条） · ${t.pay_months} 个月有明确回款 · ${monthly.value.note}`
-  return `${monthly.value.year} 年 · 全年新签 ${wan(t.sign_amount)}（${t.sign_count} 份） · 回款 ${wan(t.pay_amount)}（${t.pay_count} 笔）`
+const paymentHint = computed(() => {
+  const data = pay.value
+  if (!ov.value.source) return '目标 ' + wan(data.target) + ' · 达成 ' + percent(data.rate) + ' · 时间进度 ' + percent(data.time_progress, 0)
+  const plan = data.planned_amount != null ? '当月预估 ' + wan(data.planned_amount) : ''
+  return [plan, data.target_note || (data.target != null ? '目标 ' + wan(data.target) : '')].filter(Boolean).join(' · ') || '原表已核实回款'
 })
+const problem = ref('')
+function changeMonth(value) {
+  if (loading.value || value === period.value) return
+  period.value = value
+  load()
+}
 
 async function load(refresh = false) {
   const id = ++loadId, selectedPeriod = period.value
@@ -277,9 +272,17 @@ async function load(refresh = false) {
       api.get('/board/monthly', { year: Number(selectedPeriod.slice(0, 4)) }),
     ])
     if (id !== loadId) return
-    if (!refresh && o.source && m.source_revision !== o.source.revision) return load(true)
+    if (o.source?.revision !== m.source_revision && (o.source || m.source_revision)) {
+      if (!refresh) return load(true)
+      throw new Error('数据正在同步，请稍后刷新')
+    }
+    problem.value = ''
     ov.value = o
     monthly.value = m
+  } catch (error) {
+    if (id !== loadId) return
+    if (ov.value?.period) period.value = ov.value.period
+    problem.value = error.message || '经营数据暂不可用'
   } finally { if (id === loadId) loading.value = false }
 }
 useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS })
@@ -316,7 +319,7 @@ async function loadTarget() {
     tgt.lines = r.lines.map((l) => ({ ...l, value: num(l.target) }))
   } finally { tgt.loading = false }
 }
-function openTarget() { tgt.open = true; loadTarget() }
+function openTarget() { tgt.period = period.value; tgt.open = true; loadTarget() }
 async function saveTarget() {
   tgt.saving = true
   try {
@@ -338,6 +341,10 @@ async function openMorning() {
 
 onMounted(async () => {
   await load()
+  if (!ov.value) return
+  if (pay.value?.rate == null) cmp.metric = 'sign'
+  cmp.a = period.value
+  cmp.b = dayjs(period.value).subtract(1, 'month').format('YYYY-MM')
   runCompare()
   if (route.query.morning) openMorning()
 })
@@ -362,4 +369,29 @@ onMounted(async () => {
 .mr-img { width: 100%; border: 1px solid var(--jc-line); border-radius: 8px; }
 .mr-text { white-space: pre-wrap; font-family: var(--jc-font); font-size: 13px; background: var(--jc-surface-2); padding: 12px;
   border-radius: 6px; color: var(--jc-ink-2); }
+.board-page { min-width: 0; }
+.board-page :deep(.ph .r) { gap: 7px; }
+.board-page :deep(.ph .r .el-button + .el-button) { margin-left: 0; }
+.board-page :deep(.kpi .v) { font-size: clamp(21px, 2vw, 29px); color: #172c50; }
+.board-page :deep(.kpi .val) { flex-wrap: wrap; }
+.board-page :deep(.kpi .foot) { line-height: 1.6; }
+.board-page :deep(.kpi) { border-radius: 13px; }
+.board-page :deep(.kpi .lbl) { color: #596981; }
+.board-page :deep(.kpi .u) { font-size: 12px; }
+.board-page :deep(.kpi .jc-muted) { color: #65758d; }
+.board-page :deep(.panel .hd > div:first-child) { min-width: 0; }
+.board-page :deep(.panel .hd .extra) { flex: none; }
+.board-page :deep(.hd .jc-muted) { overflow-wrap: anywhere; }
+.board-page .cmp-vals b, .board-page .mk b { font-size: clamp(16px, 1.4vw, 20px); overflow-wrap: anywhere; }
+@media (max-width: 1120px) {
+  .mini-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .board-page .jc-grid.c5 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .board-page .jc-grid.c5 > :last-child { grid-column: span 2; }
+  .board-page .jc-grid.c2 { grid-template-columns: minmax(0, 1fr); }
+  .board-page :deep(.kpi .foot) { margin-top: 5px; line-height: 1.45; }
+  .board-page :deep(.kpi .v) { font-size: 20px; }
+  .board-page :deep(.kpi) { padding: 11px; }
+}
 </style>

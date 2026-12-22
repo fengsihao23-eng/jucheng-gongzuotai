@@ -82,7 +82,7 @@ try {
   await shot('menu')
   const links = await menu.getByRole('link').allTextContents()
   assert.equal((await menu.locator('.active').innerText()).trim(), '工作台')
-  assert.equal(await drawer.getByText('企微同步').getAttribute('href'), '/wecom-sync/portal')
+  assert.equal(await drawer.getByText('模块同步管理').getAttribute('href'), '/wecom-sync/portal')
   assert.ok(await drawer.getByText('全屏小聚').isVisible())
   await search.fill('客服')
   assert.equal(await menu.getByRole('link').count(), 3)

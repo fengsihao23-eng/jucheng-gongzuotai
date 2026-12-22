@@ -161,12 +161,23 @@ def status(p):
     return {**info, "snapshot_notice": "确认导入的是本次读取快照，源文档后续修改不会自动覆盖台账。默认仅本人可见，发布前可再次核对范围。"}
 
 
+def _disk_type(kind):
+    return "file" if kind in ("offline_excel", "offline_word", "offline_ppt", "offline_pdf") else kind
+
+
+def discover(p, cursor=""):
+    """本人最近访问的微盘项目。这里只列元数据，选择具体资料后再读取快照。"""
+    payload = {"scope": "recent_files", "limit": 20}
+    if cursor:
+        payload["cursor"] = cursor
+    return _candidates(p, "disk", "disk.files.list", payload)
+
+
 def search(p, kind, keywords, cursor="", space=""):
     if kind not in {"disk", "doc"}:
         raise bad_request("请选择微盘或在线文档")
     if not keywords.strip():
         raise bad_request("请输入要查找的资料名称或关键词")
-    record = _new(p, state="selection", kind="selection")
     method = "disk.files.search" if kind == "disk" else "doc.search"
     payload = {"keywords": [keywords.strip()[:120]], "limit": 20}
     if cursor:
@@ -174,25 +185,49 @@ def search(p, kind, keywords, cursor="", space=""):
     if kind == "disk":
         payload["search_type"] = "file"
         if space.strip(): payload["space_keywords"] = [space.strip()[:100]]
-    result = cli.import_read(p.id, method, payload, record["binding_id"], record["id"])
-    _check(record)
-    items = result.get("files" if kind == "disk" else "docs")
-    if not isinstance(items, list):
-        raise bad_request("企微未返回资料列表，未将异常响应当作空列表")
-    output, skipped = [], {}
-    for item in items[:20]:
-        resource_kind = item.get("type") or item.get("doc_type")
-        if resource_kind not in SUPPORTED:
-            label = UNSUPPORTED.get(resource_kind, "其他类型")
+    return _candidates(p, kind, method, payload)
+
+
+def _candidates(p, kind, method, payload):
+    record = _new(p, state="selection", kind="selection")
+    disk = kind == "disk"
+    try:
+        result = _call(record, method, payload)
+        items = result.get("files" if disk else "docs")
+        if not isinstance(items, list):
+            raise bad_request("企微未返回资料列表，请重试")
+        output, skipped, seen = [], {}, set()
+        for item in items[:20]:
+            if not isinstance(item, dict):
+                raise bad_request("企微返回的资料信息不完整，请重试")
+            raw_kind = item.get("type") or item.get("doc_type")
+            resource_kind = _disk_type(raw_kind) if disk else raw_kind
+            key = item.get("id") if disk else item.get("docid")
+            if not isinstance(resource_kind, str) or resource_kind not in SUPPORTED:
+                label = UNSUPPORTED.get(str(resource_kind), "其他类型")
+            elif not isinstance(key, str) or not key.strip():
+                label = "缺少资料标识"
+            else:
+                if key in seen:
+                    continue
+                seen.add(key)
+                # 整页使用一次校验过的授权及权限快照，不为每一项重复扫描所有本地预览。
+                source = dict(record, id=uuid.uuid4().hex, kind=resource_kind,
+                              title=str(item.get("file_name") or item.get("doc_name") or "企业微信资料")[:200],
+                              file_id=key if disk else None, docid=item.get("docid"), disk=disk,
+                              url=item.get("doc_url") or item.get("url") or "", source_updated_at=item.get("update_time"))
+                _save(source)
+                output.append(view(source))
+                continue
             skipped[label] = skipped.get(label, 0) + 1
-            continue
-        source = _new(p, expected_binding=record["binding_id"], state="selection", kind=resource_kind, title=str(item.get("file_name") or item.get("doc_name") or "企业微信资料")[:200],
-                      file_id=item.get("id") if kind == "disk" else None, docid=item.get("docid"), disk=kind == "disk",
-                      url=item.get("doc_url") or item.get("url") or "", source_updated_at=item.get("update_time"))
-        output.append(view(source))
-    _check(record)
-    return {"items": output, "has_more": bool(result.get("has_more")), "next_cursor": result.get("next_cursor") or "",
-            "skipped": sum(skipped.values()), "skipped_kinds": list(skipped)}
+        _check(record)
+        cursor = result.get("next_cursor")
+        more = bool(result.get("has_more") and isinstance(cursor, str) and cursor and cursor != payload.get("cursor"))
+        return {"items": output, "has_more": more, "next_cursor": cursor if more else "",
+                "skipped": sum(skipped.values()), "skipped_kinds": list(skipped)}
+    finally:
+        _cleanup_cli(record)
+        _path(p.id, record["id"]).unlink(missing_ok=True)
 
 
 def start(p, *, url="", source_id="", table_id=""):
@@ -201,6 +236,8 @@ def start(p, *, url="", source_id="", table_id=""):
     if source_id:
         old = _load(p.id, source_id)
         _check(old)
+        if old.get("kind") not in SUPPORTED:
+            raise bad_request("请选择具体的企微资料")
         source = {k: old[k] for k in ("kind", "title", "file_id", "docid", "disk", "url", "source_updated_at") if k in old}
     else:
         source = parse_link(url)
@@ -283,9 +320,11 @@ def prepare(user_id, source_id):
                 params = {"file_id": record["file_id"]} if record.get("file_id") else {"url": record["url"]}
                 result = _call(record, "disk.files.get", params)
                 info = result.get("file")
-                if not isinstance(info, dict) or not info.get("id") or info.get("type") not in SUPPORTED:
+                if not isinstance(info, dict) or not info.get("id") or _disk_type(info.get("type")) not in SUPPORTED:
                     raise bad_request("该链接不是可导入的具体文件或文档")
-                record.update(kind=info["type"], file_id=info["id"], title=info.get("file_name") or record["title"],
+                if record.get("file_id") and record["file_id"] != info["id"]:
+                    raise conflict("企微原件与所选文件不一致，请重新选择")
+                record.update(kind=_disk_type(info["type"]), file_id=info["id"], title=info.get("file_name") or record["title"],
                               docid=info.get("docid"), source_updated_at=info.get("update_time"))
                 if info.get("doc_url"):
                     record["url"] = info["doc_url"]
@@ -379,7 +418,8 @@ def list_sources(p):
     return result
 
 
-def _payload(record):
+def recheck_source(record, *, check_file=False):
+    """复核当前授权和来源，不依赖已完成导入后清理的本地预览文件。"""
     _check(record)
     try:
         if record.get("disk"):
@@ -388,6 +428,14 @@ def _payload(record):
                 raise forbidden("企微原件已不可访问，请重新选择")
             if record.get("source_updated_at") and latest.get("update_time") != record["source_updated_at"]:
                 raise conflict("企微原件已更新，请重新预览")
+        if record["kind"] == "file" and check_file:
+            reply = _call(record, "disk.files.download", {"file_id": record["file_id"]})
+            if reply.get("file_path"):
+                raw = fmt.read_output(record["user_id"], record["id"], reply["file_path"])
+            else:
+                raw = base64.b64decode(reply.get("file_content", ""), validate=True)
+            if not raw or hashlib.sha256(raw).hexdigest() != record["payload_hash"]:
+                raise conflict("微盘文件发生变化，请重新读取")
         if record["kind"] in {"doc", "word", "smartpage"}:
             current_record = dict(record, warnings=[])
             latest, _ = _document(current_record)
@@ -407,6 +455,10 @@ def _payload(record):
     finally:
         _cleanup_cli(record)
     _check(record)
+
+
+def _payload(record):
+    recheck_source(record)
     try:
         payload = _path(record["user_id"], record["id"]).with_suffix(".payload").read_bytes()
     except OSError:
@@ -467,6 +519,25 @@ def attach(db, p, source_ids, destination, session_id=None):
             state.path("files", f["id"]).unlink(missing_ok=True)
             (state.root() / "files" / (f["id"] + ".bin")).unlink(missing_ok=True)
         raise
+
+
+def check_saved_source(db, batch):
+    """旧入口不能用已撤销的企微连接确认过往读取的草稿。只检查个人 CLI 来源。"""
+    info = (batch.suggestion or {}).get("external_source") or {}
+    if batch.channel != "wecom" or not info or batch.suggestion.get("auto_import"):
+        return
+    from app.models import SysFile
+    raw = db.get(SysFile, info["raw_file_id"]) if info.get("raw_file_id") else None
+    match = re.fullmatch(rf"import/wecom/{batch.uploader_id}/([a-f0-9]{{32}})/typed-source",
+                         raw.storage_key if raw and raw.uploader_id == batch.uploader_id else "")
+    if not match:
+        raise forbidden("找不到本人企微来源，请重新读取后再确认")
+    record = _load(batch.uploader_id, match[1])
+    _check(record)
+    if (record.get("state") != "imported" or record.get("batch_id") != batch.id
+            or record.get("snapshot_hash") != info.get("snapshot_hash")
+            or record.get("payload_hash") != batch.sha256):
+        raise conflict("来源与保存时不一致，请重新读取")
 
 
 def confirm(db, p, source_id, purpose=""):

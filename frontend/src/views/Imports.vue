@@ -4,7 +4,6 @@
     <PageHeader eyebrow="全员 · 资料导入" title="资料导入"
       desc="小聚可核对重复数据、整理文件和压缩包。请先核对清单中的去向与影响，确认后再导入。" />
 
-    <ArchiveNotice />
     <WecomImport :purpose="purpose" :intelligent="limits.agent_available !== false" @imported="externalImported" />
 
     <el-alert type="info" :closable="false" class="mt-16" title="小聚整理完成后会弹出清单，你确认后才会写入业务数据。扫描件和图片使用公司配置的模型识别。" />
@@ -186,7 +185,6 @@ import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 import KbDocForm from '@/components/KbDocForm.vue'
-import ArchiveNotice from '@/components/ArchiveNotice.vue'
 import LocalFolderPicker from '@/components/LocalFolderPicker.vue'
 import { documentScope, validScope } from './kb/library'
 import WecomImport from '@/components/WecomImport.vue'
@@ -336,11 +334,11 @@ async function load() {
     }
     if (tab.value === 'mine' && !route.query.batch && !decisionOpen.value && r.counts.mine_pending) {
       let candidates = r.items
-      if (!candidates.some(b => !b.sensitive && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))) {
+      if (!candidates.some(b => !b.sensitive && !b.suggestion?.auto_import && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))) {
         candidates = (await api.get('/imports', { scope: 'mine', status: 'pending', page_size: 100 }, { signal: lifecycle.signal })).items
         if (!valid() || decisionOpen.value || route.query.batch) return
       }
-      const ready = candidates.find(b => !b.sensitive && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))
+      const ready = candidates.find(b => !b.sensitive && !b.suggestion?.auto_import && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))
       if (ready) openDecision(ready)
     }
     for (const item of queue.value) {

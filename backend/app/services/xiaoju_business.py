@@ -348,7 +348,7 @@ def preview_file(file_id, user_id, page=1, sheet=0):
 
 def _snapshot(op, request, user_id):
     if not request["path"] or (op.method not in {"PUT", "PATCH", "DELETE"} and not (
-        op.method == "POST" and (op.module in {"receivables", "kb"} or op.id.startswith("operations.") and "task_id" in request["path"])
+        op.method == "POST" and (op.module in {"receivables", "kb", "vehicles"} or op.id.startswith("operations.") and "task_id" in request["path"])
     )):
         return None
     candidates = [item for item in catalog.operations().values() if item.source == "api" and item.method == "GET"
@@ -371,6 +371,11 @@ def _snapshot(op, request, user_id):
 
 def _concrete_targets(op, request, user_id):
     """Freeze outbound recipients so later joiners are never added after approval."""
+    if op.module == "vehicles":
+        from app.services import vehicle_chat
+        p = principal(user_id)
+        with SessionLocal() as db:
+            return request, vehicle_chat.targets(db,p,op.id,request)
     if op.id in {"kb.create_entry", "kb.edit_entry"}:
         from app.services import kb_scope, kb_service, kb_editor, kb_privacy
         p = principal(user_id)
@@ -631,6 +636,12 @@ def _check_action_access(record, user_id):
     if record.get("actor_signature") != (signature or actor_signature(user_id)):
         raise forbidden("账号权限已变化，请重新准备业务执行单")
     request = record["request"]
+    if op.module == "vehicles":
+        from app.services import vehicle_chat
+        ids = {request["path"].get("vehicle_id"), (request.get("body") or {}).get("vehicle_id")} - {None}
+        ids.update(vehicle_chat.references((record.get("before") or {}).get("operation_id"),
+                                           (record.get("before") or {}).get("data")))
+        vehicle_chat.recheck(user_id, ids)
     if op.module == "kb" and request["path"].get("doc_id"):
         check_documents(user_id, {int(request["path"]["doc_id"])})
     if op.module == "imports" and request["path"].get("batch_id"):
@@ -714,6 +725,9 @@ def read_result(result_id, user_id, full=False):
     if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，请重新查询业务数据")
     for attachment_id in record.get("source_attachments", []):
         state.attachment(attachment_id, user_id)
+    if op.module == "vehicles":
+        from app.services import vehicle_chat
+        vehicle_chat.recheck(user_id, vehicle_chat.references(op.id,record["data"]))
     check_documents(user_id, kb_receipts.reference_ids(op.id, record["data"]),
                     kb_receipts.batch_ids(op.id, record["data"]))
     if op.module == "operations" and isinstance(record["data"], dict):
@@ -926,7 +940,9 @@ class BusinessExecutor:
                    "运营": ["operations", "performance"], "智慧校园": ["operations"], "重点任务": ["operations"], "产品库": ["operations"],
                    "任务": ["operations"], "月度": ["operations"], "月计划": ["operations"], "自行安排": ["operations"],
                    "审核任务": ["operations"], "设备": ["operations"], "进展反馈": ["operations", "market"],
-                   "人事": ["hr"], "考勤": ["hr"], "员工": ["hr"], "招聘": ["hr"], "入职": ["hr"], "工单": ["service", "technical_orders"], "客服": ["service", "cs_workbench"],
+                   "车辆": ["vehicles"], "用车": ["vehicles"], "加油": ["vehicles"], "年检": ["vehicles"],
+                   "车险": ["vehicles"], "车牌": ["vehicles"], "保养": ["vehicles"],
+                   "人事": ["hr","vehicles"], "考勤": ["hr"], "员工": ["hr"], "招聘": ["hr"], "入职": ["hr"], "工单": ["service", "technical_orders"], "客服": ["service", "cs_workbench"],
                    "校付通": ["cs_workbench"], "咨询": ["cs_workbench"],
                    "技术部": ["technical_orders"], "接单": ["technical_orders"], "售后": ["technical_orders"],
                    "标书": ["tender"], "投标": ["tender"], "方案": ["tender"], "知识": ["kb"], "制度": ["kb", "hr"], "清洗": ["clean"],

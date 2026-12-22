@@ -33,6 +33,7 @@ MODULES = {
     "hr": ("人事考勤与招聘", "/hr"), "service": ("客服工单", "/service"),
     "cs_workbench": ("客服咨询与绩效", "/service/consult"),
     "technical_orders": ("技术部工单", "/technical-orders"),
+    "vehicles": ("车辆管理", "/hr?tab=vehicles"),
     "tender": ("标书与方案", "/tender"), "kb": ("知识库", "/kb"),
     "admin": ("系统管理", "/admin"), "notify": ("我的通知", "/notifications"),
     "mcp_config": ("公司工具接入", "/workbuddy"),
@@ -49,7 +50,9 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
-    "imports.wecom_attach",
+    "vehicles.export_vehicle",  # 原始车队明细仅通过实时鉴权的页面导出。
+    "imports.wecom_attach", "imports.wecom_discover", "imports.wecom_batches", "imports.wecom_batch",
+    "imports.wecom_decision", "imports.wecom_retry",
     # 部门档案仅通过服务器生成的本人核对卡操作，模型不能调用终审接口。
     "hr_entries.roster_preview", "hr_entries.roster_read", "hr_entries.roster_revise", "hr_entries.roster_confirm",
     # Evidence and administrator audit exports stay in the dedicated, read-only UI.
@@ -263,6 +266,11 @@ ROUTE_LABELS = {
     "record_followups.linked_record": "查看通知关联的跟进记录",
     "record_followups.history": "查看业务记录的留言、办理要求和进展",
     "record_followups.recipients": "查询可查看此记录的跟进接收人",
+    "vehicles.dashboard": "按起止日期和车辆汇总用车审批、费用、加油及保养年检保险提醒",
+    "vehicles.create_vehicle": "建立公司车辆档案", "vehicles.update_vehicle": "更新或停启车辆档案及保养计划",
+    "vehicles.vehicle_detail": "核对车辆责任人、里程和版本", "vehicles.event_detail": "核对车辆费用及加油明细",
+    "vehicles.add_event": "登记加油、里程、维修、保养或其他车辆费用", "vehicles.update_event": "更正车辆明细",
+    "vehicles.approval_detail": "查看原始车辆审批及归属", "vehicles.link_approval": "关联或重置车辆审批归属",
     "record_followups.add": "提交业务留言、办理要求、回复或进展",
     "role_members": "查角色实名名单", "effective_permissions": "查指定人员有效权限",
     "signing": "查询累计、本月、本周和今日签约统计",
@@ -367,6 +375,7 @@ def _effect(module, method, path, name):
     if method == "DELETE": return "confirm"
     if module in {"record_followups", "competitor_projects"}: return "confirm"
     if module == "business_workbook" and name in {"save_collection_reminder", "save_collection_receipt_review"}: return "confirm"
+    if module == "vehicles": return "confirm"
     if module == "operations":
         return "query" if name in {"draft_feedback", "draft_proposal"} else "confirm"
     if module == "market" and name in {"create_key_project", "edit_key_project", "create_key_task", "edit_key_task", "key_task_feedback"}: return "confirm"
@@ -457,6 +466,9 @@ def operations():
                     body = attachment_request_schema(model)["requestBody"]["content"]["application/json"]["schema"]
                     schema.update(body=body, body_required=True, content_type="application/json")
                     break
+            if op_id == "imports.wecom_confirm":
+                schema["body"]["properties"].pop("auto_import", None)
+                schema["body"]["additionalProperties"] = False
             if op_id == "wecom_console.call":
                 # The model cannot grant its own approval. The executor injects it after the user's click.
                 schema["body"]["properties"].pop("confirm", None)
@@ -805,7 +817,7 @@ class _AccountCatalog:
             return None
         if op.mcp_code:
             return self._mcp(op)
-        if op.module == "hr":
+        if op.module in {"hr", "vehicles"}:
             # 复用接口 Depends，避免小聚目录与实际可执行分区不一致。
             for dep in op.route.dependant.dependencies:
                 if not inspect.isfunction(dep.call):

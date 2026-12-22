@@ -67,7 +67,7 @@ const snap = async name => { await page.screenshot({ path: out + '/' + name + '.
 try {
   await page.goto(web + '/imports')
   await row('个人档案-测试').waitFor()
-  check('上传前显示个人档案提示', await page.getByText('员工登记表等个人档案请在人事模块处理，勿作为共享知识上传。', { exact: true }).isVisible())
+  check('上传页不显示常驻档案说明', await page.locator('.archive-notice').count() === 0)
   for (const width of [1360, 390, 320]) {
     await page.setViewportSize({ width, height: 950 })
     await row('个人档案-测试').waitFor()

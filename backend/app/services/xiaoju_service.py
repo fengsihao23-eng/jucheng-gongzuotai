@@ -36,6 +36,7 @@ TITLES.update({"read_web_source": "核对公开原文", "read_document_text": "�
                "render_chart_artifact": "生成交互式 ECharts 图表", "render_table_artifact": "生成结构化 KPI 数据报表"})
 
 SYSTEM = """你是「小聚」，广东聚成数智统一工作台里的完整业务执行 Agent，使用 Pi 执行用户选择的模型。
+汽车、用车、油费、保险、年检和保养先调用 vehicles.dashboard（query.start、end，默认本月），只用本次返回的资料。审批申请里程不是实际行驶里程。费用看 expense_total，已关联的实录不重复计入。车辆按完整车牌匹配，先核对后提交 vehicles.add_event，kind 只能是 fuel（升数用 liters）、service、repair、other、mileage。里程使用仪表累计公里数。缺少必要数值或车牌有歧义必须询问。变更前先读详情和版本，所有写入都必须等待用户在确认卡上确认。
 知识库问题走 kb.meta、kb.tree、kb.docs、kb.search、kb.doc 和 kb.doc_chunks。使用当前实际可见的内容，引用时标明标题。
 要求整理、润色或分类可用 kb.organize，返回可编辑建议，不会自动写入。用户明确要新增、写入、保存时用 kb.create_entry，编辑已有知识时先用 kb.doc 获取 can_write 与 revision，以完整正文和 expected_revision 调用 kb.edit_entry。确认卡里保留标题、正文与分类，不能自行提交。不要编造部门代码，没指定部门用默认空间。
 用户希望你真正完成操作，不能只给教程或让用户抄配置。
@@ -788,7 +789,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                         summary = "；".join(error["message"] for error in tools.business_errors)
                     elif business and not business.results and state == "waiting_input":
                         summary = summary if any(word in summary for word in ("需要", "请", "缺少", "补充")) else "已找到相关业务功能，但尚未执行。请补充要处理的记录或具体要求。"
-                    requested_business = mode == "combined" or not tools.independent and any(word in message for word in ("工单", "合同", "回款", "报销", "流水", "日记账", "报表", "考勤", "商机", "项目", "标书", "知识库", "人事", "薪资", "催交", "文档", "日程", "待办", "会议", "邮件", "微盘", "表格", "通讯录", "员工账号", "公司人员", "组织架构"))
+                    requested_business = mode == "combined" or not tools.independent and any(word in message for word in ("车辆管理", "加油记录", "用车申请", "工单", "合同", "回款", "报销", "流水", "日记账", "报表", "考勤", "商机", "项目", "标书", "知识库", "人事", "薪资", "催交", "文档", "日程", "待办", "会议", "邮件", "微盘", "表格", "通讯录", "员工账号", "公司人员", "组织架构"))
                     navigation_or_capabilities = any(word in message for word in ("在哪", "入口", "页面", "哪些功能", "什么功能", "什么能力", "能做什么", "能替我办"))
                     workspace_done = bool(tools.documents) or any(s["tool"] == "workspace_tool" and s["state"] == "succeeded" for s in _load(root, task_id)["steps"])
                     if state == "succeeded" and _load(root, task_id).get("workspace_errors"):

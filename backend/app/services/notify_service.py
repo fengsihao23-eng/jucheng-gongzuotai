@@ -69,7 +69,7 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     from app.services.operations_notifications import TYPES as OPS_TYPES, eligible as ops_eligible
     from app.services.collection_followups import NOTICE_TYPES as COLLECTION_TYPES, eligible_notice as collection_eligible
     from app.services.collection_reminders import NOTICE as REMINDER_TYPE, OWNER_NOTICE, PAYMENT_NOTICE, eligible as reminder_eligible
-    from app.services import key_projects, milestone_notices
+    from app.services import key_projects, milestone_notices, vehicle_notices
     from app.services.market_service import TEAM_SCOPED_REPORT_TYPES, can_read_project_report
     from app.services.task_feedback_deadlines import KEY_OVERDUE, PROJECT_OVERDUE
     project_checks = {
@@ -88,6 +88,10 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     }
     pending_rows = []
     for r in rows:
+        if r.ref_type == vehicle_notices.REF or r.msg_type == vehicle_notices.NOTICE:
+            if not vehicle_notices.eligible(db, r):
+                r.send_status, r.error_msg, r.retry_count = 2, "车辆提醒已失效或接收人已无权限", MAX_RETRY
+                continue
         if r.ref_type in ("hr_alert", "hr_monthly"):
             from app.services import hr_service
             if not hr_service.eligible_notice(build_principal(by_user[r.user_id]), r.ref_type):
@@ -162,7 +166,7 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
         return
     # 同一内容批量发送（企微 touser 支持 | 分隔，最多 1000 人）
     groups: dict[tuple, list[SysNotify]] = {}
-    card_types = OPS_TYPES | COLLECTION_TYPES | set(project_checks) | {REMINDER_TYPE, OWNER_NOTICE}
+    card_types = OPS_TYPES | COLLECTION_TYPES | set(project_checks) | {REMINDER_TYPE, OWNER_NOTICE, vehicle_notices.NOTICE}
     for r in rows:
         # 带业务入口的提醒在首次投递和重试中使用同一格式。
         delivery_type = "textcard" if (r.msg_type in card_types or r.msg_type == RECORD_FOLLOWUP) and r.link else msg_type
