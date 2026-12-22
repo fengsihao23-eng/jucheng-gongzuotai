@@ -245,7 +245,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; padding: 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr)); gap: 14px; padding: 16px; }
 .pcard { border: 1px solid var(--jc-line); border-radius: var(--jc-radius); padding: 14px 16px; background: var(--jc-surface); cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
 .pcard:hover { border-color: var(--jc-brand-100); box-shadow: var(--jc-shadow-pop); }
 .pcard.alert { border-left: 3px solid var(--jc-down); }

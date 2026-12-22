@@ -3,7 +3,7 @@
   <section class="jc-card panel" :class="{ flush: !padding }">
     <div v-if="title || $slots.extra" class="hd">
       <div>
-        <h3>{{ title }}</h3>
+        <h3 v-if="title">{{ title }}</h3>
         <span v-if="sub" class="jc-muted jc-small">{{ sub }}</span>
       </div>
       <div class="extra"><slot name="extra" /></div>
@@ -24,4 +24,19 @@ defineProps({ title: String, sub: String, padding: { type: Boolean, default: tru
 .bd { padding: 16px 18px; flex: 1; min-height: 0; }
 .flush .bd { padding: 0; }
 .flush :deep(.el-table) { border-radius: 0 0 var(--jc-radius) var(--jc-radius); }
+@media (max-width: 900px) {
+  .hd { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+  .hd > :empty { display: none; }
+  .hd > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .extra { flex-wrap: wrap; }
+  .extra > :deep(*) { max-width: 100%; }
+  .extra > :deep(.el-input), .extra > :deep(.el-select) { flex-grow: 1; }
+  .extra :deep(.el-button + .el-button) { margin-left: 0; }
+  .extra :deep(.el-checkbox) { margin-right: 4px; }
+}
+@media (max-width: 560px) {
+  .panel:not(.flush) .bd { padding: 12px 14px; }
+  .extra :deep(.el-input__wrapper), .extra :deep(.el-select__wrapper),
+  .extra :deep(.el-button) { min-height: 38px; }
+}
 </style>
