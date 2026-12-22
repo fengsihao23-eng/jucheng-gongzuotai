@@ -271,6 +271,11 @@ class CollectionDraftIn(BaseModel):
 
 
 class CollectionSummaryIn(BaseModel):
+    # 小聚可逐页核对全部明细；默认值保持原汇报页的范围。
+    include_cleared: bool = False
+    activity_period: str = Field(default="", pattern=r"^(?:20[0-9]{2}-(?:0[1-9]|1[0-2]))?$")
+    offset: int = Field(default=0, ge=0, le=800000)
+    limit: int = Field(default=150, ge=1, le=300)
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
     scope: Literal['all', 'current_month', 'next_month', 'tracked', 'problems'] = 'all'
     owner: str = Field(default='', max_length=80)
@@ -321,7 +326,11 @@ def draft_collection_execution(sheet: str, row_number: int, body: CollectionDraf
 def collection_summary_report(body: CollectionSummaryIn, p: Principal = Depends(get_principal),
                               db: Session = Depends(get_db)):
     from app.services.workbook_query_report import build_collection_summary
-    return ok(build_collection_summary(db, p, scope=body.scope, owner=body.owner, focus_prompt=body.focus_prompt), headers=HEADERS)
+    result = build_collection_summary(db, p, **body.model_dump(exclude={"activity_period"}))
+    if body.activity_period:
+        from app.services.collection_report_activity import attach
+        attach(db, p, result, body.activity_period)
+    return ok(result, headers=HEADERS)
 
 
 @router.get('/collections/progress-brief')

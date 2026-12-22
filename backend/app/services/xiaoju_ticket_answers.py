@@ -15,7 +15,9 @@ _SCOPE = {"售后": "after_sales", "售后工程师": "after_sales", "项目": "
 _CATEGORY = re.compile("|".join(sorted(_SCOPE, key=len, reverse=True)))
 _QUERY = re.compile(
     r"(?:请|帮我|给我|麻烦|统计|汇总|查询|看|查|一下|下|我想知道|请问|全公司|公司|的|有|共|一共|总共|多少|几|张|个|单|条|笔|件)*工单"
-    r"(?:的|量|数|总数|统计|一共|共|总共|是|有|了|多少|几|张|个|单|条|笔|件|呢)*")
+    r"(?:的|量|数|总数|统计|一共|共|总共|是|有|了|多少|几|张|个|单|条|笔|件|呢|记录)*")
+# 限定企微审批/管理后台入口。保留审批状态、指定人员、办理等其他限定词，避免误报总数。
+_SYSTEM = re.compile(r"^(?:在)?(?:(?:企业微信|企微)(?:流程审批|审批流程|审批)|(?:公司)?管理后台)(?:里|内|中)?的?")
 
 
 def _month(match):
@@ -37,6 +39,9 @@ def _question(message, history):
     if len(matches) > 1:
         return None
     request = _MONTH.sub("", text)
+    if "项目工单" in request and "审批中的" not in request:
+        request = _SYSTEM.sub("", request)
+        request = re.sub(r"^项目工单(?:里|内|中)(?=.*项目工单)", "", request)
     # 只接管数量查询，保留明细、非月度区间、办理、指定人员等请求的正常工具流程。
     categories = _CATEGORY.findall(request)
     if len(categories) > 1:
@@ -88,7 +93,7 @@ def _technical(p, executor, month, requested):
 
     label = {"all": "全部项目工单", "department": "技术服务部工单",
              "mine": "本人负责的项目工单", "after_sales": "售后工程师工单"}[expected]
-    origin = "企业微信项目工单审批"
+    origin = "企业微信项目工单审批 · 含审批中及已通过"
     if data.get("source_mode") == "mock":
         origin += "（演示数据）"
     if synced := data.get("last_synced_at"):
@@ -97,6 +102,8 @@ def _technical(p, executor, month, requested):
         except (ValueError, TypeError):
             origin += " · 核对时间不明"
     lines = []
+    if expected == "department" and requested != "department":
+        lines.append("当前账号未获全部项目工单汇总权限，以下仅含技术服务部。")
     sales = data.get("after_sales") or {}
     if expected == "after_sales" and not sales.get("headcount"):
         return f"当前没有可核对的在职售后工程师名单，无法确认售后工单数量。\n\n{origin}"
@@ -114,8 +121,6 @@ def _technical(p, executor, month, requested):
         lines.append("按技术服务部在职售后工程师负责的项目工单统计。")
     elif expected == "mine":
         lines.append("仅有本人范围，不能作为团队或公司总数。")
-    elif not team and requested != "department":
-        lines.append("当前账号未获全部项目工单汇总权限，以上仅含技术服务部。")
     if expected in {"all", "department"} and sales.get("headcount") and _count(sales.get("order_count")) and submitted:
         lines.append(f"当月提交中，售后工程师负责 {sales['order_count']} 张，已计入上述提交量。")
     return "".join(lines) + "\n\n" + origin

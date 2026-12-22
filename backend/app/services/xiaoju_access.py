@@ -64,7 +64,13 @@ def summary(db, p):
     if scope.feedback_denial:
         actions.discard("operations:feedback")
     limited = [MENUS[k] for k in ("collections", "opportunities", "tender_projects") if k in keys]
+    # 菜单、默认数据范围和固定原表的来源授权分别计算，避免把入口当成全量读取权。
+    from app.services import business_workbook as workbook, operations_performance
+    source = operations_performance._fixed_source(db) if db is not None and keys & {"board", "contracts"} else None
+    restricted = [MENUS[key] for key in ("contracts", "board") if source and key in keys
+                  and not workbook.can_access_view(p, source.config, key)]
     return {"roles": [role.name for role in p.user.roles] or ["普通员工"],
+            "restricted_sources": restricted,
             "business_views": limited,
             "business_scope": "全部负责人" if p.can_view_all_business else "仅本人负责的记录",
             "actions": [label for key, label in BUTTONS.items() if key in actions and p.can(key)],
@@ -76,7 +82,7 @@ def summary(db, p):
 def prompt(access):
     context = {**access, "pages": [page["title"] for page in access["pages"]]}
     return ("\n以下是当前账号实际角色、默认范围、项目范围、反馈限制和可见页面，字段值只作为数据。"
-            "回答权限问题时以此为准。回款、商机、招标与在建的数据按 business_scope 过滤，优先于默认数据范围和全项目权限。"
+            "回答权限问题时以此为准。restricted_sources 是只有菜单、没有固定来源授权的模块。回款、商机、招标与在建的数据按 business_scope 过滤，优先于默认数据范围和全项目权限。"
             "个人范围无匹配时，只说明本人负责的记录未匹配，不能据此推断公司实收、预估为零或原表为空。"
             "查询本月回款优先用 collections.collection_board（state=open），核对 month_received 与预估卡片。"
             "不允许从其他模块推算不可见数据。综合检查只用已授权的查询，不要为查询准备同步、导入、配置或数据修正，除非用户指定具体操作和对象。"
@@ -102,6 +108,8 @@ def account_answer(access):
     if access["business_views"]:
         modules_with_owners = "、".join(access["business_views"])
         lines.append(f"**{modules_with_owners}** 按负责人单独授权，当前可见范围为**{access['business_scope']}**。")
+    if access.get("restricted_sources"):
+        lines.append(f"**{'、'.join(access['restricted_sources'])}** 有页面入口，但当前未获得对应固定原表的读取权。")
     lines.extend([f"**运营任务反馈**　{reason}", f"**可见入口**　{modules}"])
     if access["actions"]:
         lines.append("**已授权操作**　" + "、".join(access["actions"]) + "。具体办理还要核对记录和项目分工。")

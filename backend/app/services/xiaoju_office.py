@@ -285,11 +285,17 @@ def build(title, fmt, text, artifacts):
     return title + "." + fmt, out.getvalue()
 
 
-def publish(user_id, session_id, title, fmt, text, artifacts):
+def publish(user_id, session_id, title, fmt, text, artifacts, *, blank=False):
     from app.services import xiaoju_sessions as sessions, xiaoju_workspace as workspace
     sessions.load(user_id, session_id)
     root = workspace.prepare(user_id, session_id)
-    filename, content = build(title, fmt, text, artifacts)
+    if blank and fmt == "docx" and not text and not artifacts:
+        from docx import Document
+        stream = io.BytesIO()
+        Document().save(stream)
+        filename, content = "空白文档.docx", stream.getvalue()
+    else:
+        filename, content = build(title, fmt, text, artifacts)
     if workspace.over_limit(root) or sum(f["size"] for f in workspace.list_files(user_id, session_id)) + len(content) > workspace.MAX_WORKSPACE:
         raise bad_request("工作文件空间已满，请新建对话")
     # 只在对话根目录独占创建新文件，不覆盖已有原件。

@@ -77,6 +77,9 @@ const syncing = ref(false)
 const syncNote = computed(() => {
   if (!sync.value.bound) return '尚未绑定企业微信个人连接，绑定后才能读取你自己的待办和日程'
   const total = (sync.value.counts || []).reduce((sum, item) => sum + item.items, 0)
+  const failures = (sync.value.counts || []).filter(item => item.last_result === 'failed')
+  if (failures.length) return `已绑定 · ${failures.map(item => item.name).join('、')}最近同步失败，当前仅显示已保存记录。请核对个人连接的授权后重试。`
+  if (!sync.value.last_sync_at) return '已绑定 · 尚无成功同步记录'
   const last = datetime(sync.value.last_sync_at)
   return `已同步 ${total} 条${last && last !== '—' ? ' · 上次 ' + last : ''} · 每 2 小时自动刷新`
 })

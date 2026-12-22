@@ -169,13 +169,24 @@ def sync_all(db: Session) -> dict:
 
 def status(db: Session, user_id: int) -> dict:
     counts = dict(db.execute(select(SysWecomItem.service, func.count()).where(
-        SysWecomItem.user_id == user_id).group_by(SysWecomItem.service)).all())
+        SysWecomItem.user_id == user_id, SysWecomItem.status != "removed").group_by(SysWecomItem.service)).all())
     last = db.scalar(select(func.max(SysWecomItem.synced_at)).where(SysWecomItem.user_id == user_id))
     stamp = _read_stamp(user_id)
     stamped = datetime.fromtimestamp(stamp["at"], TZ) if isinstance(stamp.get("at"), (int, float)) else None
-    last_sync = max([value for value in (last, stamped) if value], default=None)
-    return {"bound": bool(cli.binding(user_id)), "last_sync_at": last_sync,
-            "counts": [{"service": key, "name": SERVICES[key], "items": counts.get(key, 0)} for key in SERVICES],
+    checks = stamp.get("result") or {}
+    def outcome(key):
+        value = checks.get(key)
+        if not isinstance(value, dict):
+            return "unknown"
+        if "error" in value:
+            return "failed"
+        return "ok" if isinstance(value.get("items"), int) else "unknown"
+
+    success = stamped if any(outcome(key) == "ok" for key in SERVICES) else None
+    last_sync = max([value for value in (last, success) if value], default=None)
+    return {"bound": bool(cli.binding(user_id)), "last_sync_at": last_sync, "last_attempt_at": stamped,
+            "counts": [{"service": key, "name": SERVICES[key], "items": counts.get(key, 0),
+                        "last_result": outcome(key)} for key in SERVICES],
             "note": "绑定后立即同步，此后每 2 小时增量刷新"}
 
 

@@ -168,3 +168,77 @@ def test_worker_keeps_verified_receipts_without_needing_model(query, db, monkeyp
     assert "2026-09" in result["message"] and result["metrics"]["tool_count"] in {1, 2}
     assert not result["business_actions"]
     assert all(r["ok"] and not r["changed"] for r in result["business_results"])
+
+
+ENGINEER_GROUP = ("我们公司技术工程师有职员甲、职员乙。你帮我拉一下工作台里面的运营项目、重点项目、一般项目，"
+                  "公司和他们自己布置的任务，9月份有多少件任务，完成了多少件任务，以表格形式数据呈现给我看")
+ENGINEER_ONE = "帮我统计技术工程师（职员甲）在运营项目、重点项目、一般项目，9月份有多少任务布置给到他们，完成情况怎么样"
+
+
+def test_engineer_counts_match_authorized_roster_without_ticket_or_node_counts(db, client):
+    p = principal(db, "operations", "technical_orders", buttons=["technical_orders:department"])
+    project = _project(db, p)
+    a, b = _person(db), _person(db, "职员乙")
+    extra = [_person(db, f"名单占位{i}") for i in range(12)]
+    old = engineers.roster_ids(db)
+    dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, [x.id for x in [*extra, a, b]])
+    _ops_task(db, project, a, DUE, status="done").source = "company"
+    _ops_task(db, project, a, PAST).source = "self"
+    _ops_task(db, project, b, DUE).source = "project_plan"
+    _ops_task(db, project, a, DUE, approval="department_pending")
+    _project_task(db, "PERSONAL-KEY", a, DUE, key=True, done=True)
+    _project_task(db, "PERSONAL-GENERAL", a, PAST, general=True)
+    _project_task(db, "PERSONAL-HISTORY", b, DUE, key=True, project_status=5)
+    _project_task(db, "PERSONAL-OUT", b, DUE)
+    db.commit()
+    try:
+        result, receipts = _run(p, ENGINEER_GROUP)
+        assert [r["operation_id"] for r in receipts] == ["technical_orders.engineer_monthly_orders", "operations.monthly_plan"]
+        assert receipts[0]["data_truncated"] and "名单占位" not in result
+        assert "| 职员甲 | 2 | 1 | 1 | 4 | 2 | 2 | 50.0% |" in result
+        assert "| 职员乙 | 1 | 0 | 0 | 1 | 0 | 1 | 0.0% |" in result
+        assert "| 合计 | 3 | 1 | 1 | 5 | 2 | 3 | 40.0% |" in result
+        assert "公司安排 1 项（已完成 1 项）" in result and "自行安排 1 项（已完成 0 项）" in result
+        assert "负责人计划 1 项（已完成 0 项）" in result
+        single, records = _run(p, ENGINEER_ONE)
+        assert [r["operation_id"] for r in records] == ["technical_orders.engineer_monthly_orders"]
+        assert "职员乙" not in single and "已核实 1 人，共 **4 项**" in single
+        # 同一工程师的其他项目明细不可见时，只展示授权的月表合计，不用可见子集填充分类。
+        outside = _project(db, a)
+        _ops_task(db, outside, a, DUE, status="done").source = "company"
+        db.commit()
+        partial = _run(p, ENGINEER_GROUP)[0]
+        assert "| 职员甲 | 3 | 1 | 1 | 5 | 3 | 2 | 60.0% |" in partial
+        assert "来源明细未完整核实" in partial and "公司安排 1 项" not in partial
+    finally:
+        dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, old)
+        db.commit()
+
+
+def test_engineer_list_match_requires_permission_and_preserves_ambiguities(db):
+    p = principal(db, "technical_orders", buttons=["technical_orders:team"])
+    a, b = _person(db), _person(db, "职员乙")
+    namesake = _person(db, "职员乙")
+    old = engineers.roster_ids(db)
+    dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, [a.id, b.id, namesake.id])
+    staff = principal(db, "technical_orders")
+    db.commit()
+    try:
+        result, receipts = _run(p, ENGINEER_GROUP.replace("职员乙", "职员甲、职员乙、职员丙"))
+        assert len(receipts) == 1
+        assert "已核实 1 人" in result and "| 职员甲 | 0 | 0 | 0 | 0 | 0 | 0 | 不适用 |" in result
+        assert "职员乙”存在同名" in result and "职员丙”未匹配" in result and "来源明细未完整核实" in result
+        unmatched = _run(p, ENGINEER_ONE.replace("职员甲", "职员丙"))[0]
+        assert "未按零计算" in unmatched and "0 项" not in unmatched
+        refused, calls = _run(staff, ENGINEER_GROUP)
+        assert "没有技术工程师月表" in refused and not calls and "职员甲" not in refused
+    finally:
+        dict_service.put(db, engineers.ROSTER_TYPE, engineers.ROSTER_KEY, old)
+        db.commit()
+
+
+@pytest.mark.parametrize("message", [ENGINEER_GROUP + "，然后提醒各负责人", ENGINEER_ONE + "，请给出明细",
+                                     ENGINEER_GROUP + "，生成Excel", ENGINEER_ONE.replace("9月份", "8月和9月"),
+                                     ENGINEER_ONE.replace("9月份", "13月份"), ENGINEER_ONE + "，只看已完成"])
+def test_three_source_statistics_respect_other_constraints(message):
+    assert answer(message, [], None, None) is None

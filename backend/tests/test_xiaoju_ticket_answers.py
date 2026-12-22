@@ -107,3 +107,32 @@ def test_monthly_read_respects_returned_scope(db, department, scope, label):
 
     result = tickets.answer("2026年10月份，公司有多少个工单", [], limited, SimpleNamespace(execute=fetch))
     assert label in result and "当月提交 **7 张**" in result and "未开通客服" in result
+
+
+def test_project_order_followups_use_department_receipts_only(db, monkeypatch):
+    monkeypatch.setattr(tickets, "today", lambda: date(2026, 2, 10))
+    p = build_principal(db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin")))
+    limited = replace(p, role_codes=["EMP"], menus={"technical_orders"}, buttons={"technical_orders:department"})
+    calls, history = [], []
+
+    def fetch(operation, request):
+        calls.append(operation)
+        assert request["query"] == {"month": "2026-01", "scope": "department", "basis": "submitted", "page": 1, "page_size": 1}
+        return {"ok": True, "data": {"scope": "department", "basis": "submitted", "month": "2026-01",
+                "total": 4, "totals": {"order_count": 4, "submitted_completed_count": 3,
+                                        "completed_count": 5, "carryover_completed_count": 2}}}
+
+    for question in ("1月份有多少项目工单", "企业微信流程审批中，1月有多少个项目工单",
+                     "全公司的项目工单", "公司管理后台的项目工单里1月份有几个项目工单记录"):
+        result = tickets.answer(question, history, limited, SimpleNamespace(execute=fetch))
+        assert "当前账号未获全部项目工单汇总权限" in result and "仅含技术服务部" in result
+        assert "2026 年 1 月" in result and "当月提交 **4 张**" in result
+        assert "已完成 3 张" in result and "当月完成 5 张" in result and "其中 2 张由以前月份转入" in result
+        history += [{"role": "user", "content": question}, {"role": "assistant", "content": "2月份已核对。"}]
+    assert calls == ["technical_orders.monthly_orders"] * 4
+
+
+@pytest.mark.parametrize("message", ["审批中的项目工单", "企业微信审批中的项目工单数量", "管理后台项目工单里7月的异常记录",
+                                      "公司管理后台的项目工单里1月份有多少个已完成项目工单", "企业微信流程审批中，1月项目工单发给客户"])
+def test_project_order_does_not_collapse_scoped_requests(message):
+    assert tickets._question(message, []) is None

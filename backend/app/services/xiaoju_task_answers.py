@@ -197,9 +197,123 @@ def _by_owner(month, name, p, executor):
     return "\n\n".join(lines)
 
 
+_ENGINEER_MONTH = re.compile(r"(?<![\d年/-])" + _MONTH + r"(?![\d/-])")
+_ENGINEER_NAMES = re.compile(
+    r"(?:技术(?:服务)?部?)?工程师(?:名单)?(?:分别是|包括|名单为|有|为|是|如下)?[：:(（]?"
+    r"(?P<names>[\u4e00-\u9fff·、,，]+?)(?=[。；;）)]|在(?:运营|重点|一般)项目|(?:的)?\d+月|$)")
+_ENGINEER_FIELDS = ("operations_count", "key_count", "general_count", "completed_count")
+
+
+def _engineer_query(text):
+    if len(text) > 500 or not all(word in text for word in ("工程师", "运营项目", "重点项目", "一般项目", "任务")):
+        return None
+    if not re.search("多少|几项|几件|总数|合计|汇总|统计|完成情况", text):
+        return None
+    # 明细、指定项目、状态过滤或后续操作交给支持这些条件的正常业务工具。
+    if re.search(r"单独|只看|仅看|仅限|不含|排除|不要|逾期|未审核|截止|截至|明细|清单|新建|"
+                 r"创建|删除|修改|变更|标记|提醒|通知|催办|导出|下载|生成|发给|发送|"
+                 r"工单|帮我布置|帮我安排|项目ID|Word|Excel|PDF|上月|今年|去年", text, re.I):
+        return None
+    periods = list(_ENGINEER_MONTH.finditer(text))
+    if len(periods) != 1:
+        return None
+    match = periods[0]
+    month = match["iso"] or f"{match['year'] or today().year}-{int(match['month'] or match['short']):02d}"
+    match = _ENGINEER_NAMES.search(text)
+    if not match:
+        return None
+    names = list(dict.fromkeys(re.split(r"[、,，]", match["names"])))
+    if len(names) > 30 or not all(re.fullmatch(r"[\u4e00-\u9fff·]{2,12}", name) for name in names):
+        return None
+    return month, names
+
+
+def _engineer_sources(month, matched, p, executor):
+    """仅在个人可见的运营明细与工程师月表人数及数量吻合时再拆分任务来源。"""
+    limited = "运营项目的来源明细未完整核实，未推算公司安排和自行安排各自的数量。"
+    if not p.has_menu("operations"):
+        return limited
+    try:
+        data = _read(executor, p, "operations.monthly_plan", month=month)
+    except BizError:
+        return limited
+    stats = ops.task_stats(data["items"])
+    if stats != data["stats"]:
+        return limited
+    groups = defaultdict(list)
+    for row in data["items"]:
+        if row["approval_status"] == "approved":
+            groups[row["owner_id"]].append(row)
+    sources = []
+    for person in matched:
+        tasks = groups[person["user_id"]]
+        if len(tasks) != person["operations_count"] or any(t["source"] not in ops.SOURCE_LABELS for t in tasks):
+            return limited
+        sources.extend(tasks)
+    counts = []
+    for source in ("company", "self", "project_plan"):
+        tasks = [t for t in sources if t["source"] == source]
+        done = sum(t["status"] == "done" for t in tasks)
+        counts.append(f"{ops.SOURCE_LABELS[source]} {len(tasks)} 项（已完成 {done} 项）")
+    return "上述运营任务中，" + "、".join(counts) + "。重点和一般项目按负责人统计，月表未区分派单来源。"
+
+
+def _engineers(month, names, p, executor, by_source):
+    if not p.has_menu("technical_orders") or not (can_view_team(p) or p.can("technical_orders:department")):
+        return "当前账号没有技术工程师月表的汇总权限，无法核实指定人员三类项目的全部任务和完成情况。"
+    try:
+        data = _read(executor, p, "technical_orders.engineer_monthly_orders", month=month)
+    except BizError:
+        return "当前未能读取技术工程师月表，请核对账号授权和统计月份。"
+    roster = defaultdict(list)
+    for row in data["people"]:
+        roster[row["name"]].append(row)
+
+    table = ["| 负责人 | 运营 | 重点 | 一般 | 合计 | 已完成 | 未完成 | 完成率 |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    matched, notes = [], []
+
+    def append(name, operations, key, general, done):
+        total = operations + key + general
+        rate = f"{done / total:.1%}" if total else "不适用"
+        table.append(f"| {_table_cell(name)} | {operations} | {key} | {general} | {total} | {done} | {total - done} | {rate} |")
+
+    for name in names:
+        rows = roster[name]
+        if len(rows) != 1:
+            notes.append(f"“{_table_cell(name)}”" + ("存在同名人员，请补充人员编号。" if rows else "未匹配工程师名单。"))
+            continue
+        person = rows[0]
+        counts = [person.get(k) for k in _ENGINEER_FIELDS]
+        if not all(type(n) is int and n >= 0 for n in counts) or counts[-1] > sum(counts[:3]):
+            notes.append(f"“{_table_cell(name)}”的月表数量未核实。")
+            continue
+        append(name, *counts)
+        matched.append(person)
+    title = f"**{month} 技术工程师项目任务** · 当前账号获授权的工程师月表"
+    if not matched:
+        return title + "\n\n" + "".join(notes) + "无法核实任务数，未按零计算。"
+    counts = [sum(row[k] for row in matched) for k in _ENGINEER_FIELDS]
+    total, done = sum(counts[:3]), counts[-1]
+    if len(matched) > 1:
+        append("已核实合计" if notes else "合计", *counts)
+    result = [title, f"已核实 {len(matched)} 人，共 **{total} 项**，已完成 {done} 项，未完成 {total - done} 项。",
+              "\n".join(table)]
+    if notes:
+        result.append("".join(notes) + "以上人员未计入合计。")
+    if by_source:
+        result.append(_engineer_sources(month, matched, p, executor))
+    result.append(f"截至 {today()} 的完成状态。运营项目按审核生效的计划月份，重点和一般项目按计划完成日，"
+                  "均含跨月延续任务。未计入已作废的运营任务、已结项的重点和一般项目、阶段子节点或企微工单。")
+    return "\n\n".join(result)
+
+
 def answer(message, history, p, executor):
     """只处理范围明确的月度读取，额外操作和复合需求仍走原工具流程。"""
-    text = re.sub(r"[\s，,。？！!?]", "", message)
+    compact = re.sub(r"\s+", "", message)
+    if engineer_query := _engineer_query(compact):
+        return _engineers(*engineer_query, p, executor, by_source=bool(re.search("自己|公司安排|自行", compact)))
+    text = re.sub(r"[，,。？！!?]", "", compact)
     if len(text) > 145:
         return None
     text = _PREFIX.sub("", text, count=1)

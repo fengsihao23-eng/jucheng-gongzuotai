@@ -97,6 +97,10 @@ class _Review:
             self.notes.append("企业微信个人连接未绑定，个人待办未核实")
             self.add("企业微信待办", "个人连接未绑定，无法核对待办", data, "本人")
             return
+        if any(c.get("service") == "todo" and c.get("last_result") == "failed" for c in data.get("counts", [])):
+            self.notes.append("个人待办最近同步失败，数量未核实")
+            self.add("企业微信待办", "个人待办最近同步失败，无法判断是否有待办", data, "本人")
+            return
         if not data.get("last_sync_at"):
             self.notes.append("企业微信个人待办未同步")
             self.add("企业微信待办", "尚无同步时间，未核实待办", data, "本人")

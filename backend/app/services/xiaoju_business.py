@@ -446,6 +446,10 @@ def _wecom_links(data):
 
 
 def operation_data_mode(op):
+    if op.id == "business_workbook.operations_performance_view":
+        return "local"
+    if op.id == "finance_data.vouchers":
+        return settings.source_mode("lemoncloud")
     if op.id == "technical_orders.monthly_orders":
         return settings.source_mode("wecom")
     if op.id in {"notify.my_notifications", "notify.my_approvals", "market.key_monthly_tasks", "technical_orders.engineer_monthly_orders",

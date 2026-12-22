@@ -365,6 +365,19 @@ def _direct_answer(message, history, principal, account, tools):
     from app.services import xiaoju_access as access
     if access.account_question(message):
         return access.account_answer(account)
+    from app.services import xiaoju_personal_answers, xiaoju_operations_answers, xiaoju_revenue
+    response = xiaoju_personal_answers.answer(message, history, principal, account, tools)
+    if response is not None:
+        return response
+    response = xiaoju_operations_answers.answer(message, history, principal, tools)
+    if response is not None:
+        # 项目或编号未能定位时并没有取得业务回执，保留补充条件的入口。
+        if tools._business is None or not tools.business.results:
+            return "waiting_input", response
+        return response
+    response = xiaoju_revenue.answer(message, history, principal, tools)
+    if response is not None:
+        return response
     if access.monthly_question(message):
         response = access.monthly_answer(principal, tools.business)
         if tools.business.results:
@@ -378,7 +391,7 @@ def _direct_answer(message, history, principal, account, tools):
             if result.get("requires_confirmation"):
                 return _decision_status(result["action"])[1]
             return ("waiting_input", result.get("message") or "没有匹配到可反馈的任务，请核对项目名称和任务名称。")
-    if "工单" in message or history and "工单" in history[-1]["content"]:
+    if "工单" in message or history and any("工单" in turn["content"] for turn in history[-4:]):
         from app.services import xiaoju_ticket_answers
         response = xiaoju_ticket_answers.answer(message, history, principal, tools.business)
         if response is not None:
@@ -436,8 +449,16 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         if _change(root, task_id, start)["state"] != "running":
             return
         conversation = sessions.load(user_id, session_id)
-        simple = not previous and not reference and not attachment_ids and initial.get("action") == "prompt"
-        response = _direct_answer(message, history, principal, account, tools) if simple else None
+        response = None
+        if not reference and not initial.get("continued_from") and initial.get("action") == "prompt":
+            from app.services import xiaoju_personal_answers, xiaoju_source_answers, xiaoju_safe_followups
+            response = xiaoju_personal_answers.confirmation_followup(message, previous)
+            if response is None:
+                response = xiaoju_source_answers.answer(message, history, principal, tools, attachment_ids)
+            if response is None and not attachment_ids:
+                response = xiaoju_safe_followups.answer(message, history, principal, tools)
+                if response is None:
+                    response = _direct_answer(message, history, principal, account, tools)
         if response is not None:
             state, response = response if isinstance(response, tuple) else ("succeeded", response)
             sessions.load(user_id, session_id)
@@ -451,8 +472,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                 task.update(state=state, message=response, artifacts=list(tools.artifacts),
                             links=tools.links, workspace_files=generated)
                 _sync_business(task, tools)
-                if task["business_actions"]:
-                    task["state"], task["message"] = _decision_status(task["business_actions"][-1])
+                task["outcomes"] = tools.outcomes
+                if tools._business and tools.business.actions:
+                    task["state"], task["message"] = _decision_status(tools.business.actions[-1])
                 elif tools.selection:
                     task.update(state="waiting_input", selection=tools.selection,
                                 message="找到多个相近任务，请选定一项。选定后会先显示反馈确认卡。")
