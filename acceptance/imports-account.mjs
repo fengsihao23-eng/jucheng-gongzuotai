@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import fs from 'node:fs'
+import { checkMobileHeader } from './mobile-header.mjs'
 
 const web = process.env.WEB || 'http://127.0.0.1:15872'
 assert.ok(['127.0.0.1', 'localhost'].includes(new URL(web).hostname))
@@ -74,11 +75,7 @@ try {
     check(width + 'px 个人资料只有原件和撤回', await head.locator('button').count() === 1 && await head.locator('a.fn').count() === 1 && (await head.innerText()).includes('停止智能整理'))
     check(width + 'px 已撤回资料不提供链接和操作', await old.locator('a,button').count() === 0)
     await snap('privacy-' + width)
-    if (width < 500) check(width + 'px 顶栏不换行', await page.evaluate(() =>
-      ['.avatar', '.xj-full-btn', '.xj-copilot-btn', '.crumb'].every(sel => {
-        const el = document.querySelector(sel)
-        return el.scrollHeight <= 34 && el.scrollWidth <= el.clientWidth + 1
-      })))
+    if (width < 500) check(width + 'px 顶栏不溢出，菜单可打开并显示同步与全屏小聚', await checkMobileHeader(page, '资料导入'))
   }
   await page.setViewportSize({ width: 1360, height: 950 })
   check('旧响应含其他账号个人档案时不展示', await row('其他账号的档案').count() === 0)
