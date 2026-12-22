@@ -539,7 +539,10 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             try:
                 if not current_files:
                     from app.services import vehicle_chat
-                    response = vehicle_chat.organize_request(tools, principal, message)
+                    from app.services.organizer.chat import answer as organize_answer
+                    response = organize_answer(tools, principal, message)
+                    if response is None:
+                        response = vehicle_chat.organize_request(tools, principal, message)
                 if response is None:
                     response = departments.prepare(tools, principal, message, current_files)
             except BizError as exc:

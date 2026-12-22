@@ -40,6 +40,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, MagicStick } from '@element-plus/icons-vue'
 import { useAuth } from '@/store/auth'
 import api, { sessionChanged } from '@/api/client'
@@ -48,6 +49,7 @@ import IntakeCard from './IntakeCard.vue'
 const props = defineProps({ data: Object, disabled: Boolean, vehicleId: Number })
 const emit = defineEmits(['refresh','opened'])
 const auth = useAuth(), owner = auth.profile?.id, epoch = auth.sessionEpoch, revision = auth.profile?.permission_revision
+const route = useRoute(), router = useRouter()
 const path = '/hr/vehicles/intake'
 const plan = ref(null), chosen = ref(null), error = ref(''), issue = ref(''), receipt = ref('')
 const pending = ref(false), running = ref(false), saving = ref(false), conflict = ref(false)
@@ -92,6 +94,16 @@ function forApproval(number) { open(groups.value.find(g => g.kind !== 'profile' 
 defineExpose({profileIds,sourceNumbers,forVehicle,forApproval})
 function display(result) {
   plan.value = result
+  // 按整理中心指定的版本定位，不把失效链接落到其它审批组。
+  if (route.query.review) {
+    const { review, ...query } = route.query
+    const group = groups.value.find(g => g.version === review && (!props.vehicleId || g.vehicle_id === props.vehicleId))
+    initial = false
+    router.replace({ query })
+    if (group) open(group)
+    else { close(); receipt.value = '该组资料已有变化，请按最新清单核对。' }
+    return
+  }
   if (!groups.value.length) { close(); initial = false; return }
   if (nextIndex != null) {
     const pos = Math.min(nextIndex, groups.value.length - 1)
@@ -164,6 +176,7 @@ async function confirm(payload) {
   } finally { saving.value = false }
 }
 watch(() => props.data, load, {immediate:true})
+watch(() => route.query.review, review => { if (review && !props.disabled) load() })
 onBeforeUnmount(() => { disposed = true; controller?.abort(); plan.value = chosen.value = null })
 </script>
 

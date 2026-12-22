@@ -537,3 +537,22 @@ def execute(op, request, user_id):
     if len(serialized.encode()) > 48000: raise bad_request("企业微信参数过长，请分批处理")
     result = _run(user_id, [*op.cli_method.split("."), "--json", serialized], binding_id=op.connection_id)
     return result, "已从企业微信读取真实数据" if op.effect == "query" else "企业微信业务操作已执行"
+
+
+def recover_sync_reader(user_id, binding_id):
+    """Only re-check the same previously verified source after a transient failure. Never retry a business call."""
+    def due():
+        document = saved_binding(user_id)
+        if (not document or document.get("binding_id") != binding_id
+                or document.get("identity_version") != IDENTITY_VERSION or not document.get("identity_verified")):
+            return False
+        health = _health(user_id, document)
+        return (health.get("state") == "unavailable" and isinstance(health.get("checked_at"), (int, float))
+                and time.time() - health["checked_at"] >= 60)
+    if not due():
+        return None
+    with connection_lock(user_id):
+        if not due():
+            return None
+        info = checked_status(user_id)
+        return info["binding_state"]

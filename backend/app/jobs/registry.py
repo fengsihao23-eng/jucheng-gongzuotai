@@ -88,7 +88,12 @@ def run_job(name: str, params: dict | None = None, trigger: str = "schedule", fo
             log.exception("job %s failed", name)
             try:
                 from app.services.notify_service import alert_admins
-                alert_admins(db, f"定时任务失败：{jd.title}", f"{name} 执行失败：{exc}")
+                with db.begin_nested():
+                    evidence = getattr(exc, "data", None)
+                    state = evidence.get("binding_state") if isinstance(evidence, dict) else None
+                    message = "同步未完成，请查看任务日志" if jd.automatic_sync else str(exc)[:300]
+                    alert_admins(db, f"定时任务失败：{jd.title}", f"{name} 执行失败：{message}",
+                                 binding_state=state, manual=trigger != "schedule")
             except Exception:  # noqa: BLE001
                 log.exception("alert admins failed")
         entry.finished_at = utcnow()

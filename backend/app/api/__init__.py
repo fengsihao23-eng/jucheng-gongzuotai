@@ -29,7 +29,7 @@ MODULES = [
     # 客服部工作模块（日常咨询 / 校付通 / 客服绩效 / 一键报警欠费催收入口）
     "cs_workbench",
     # 统一资料导入（全员）
-    "imports",
+    "imports", "organizer",
     # MCP 配置
     "mcp_config", "assistant",
     "arrears",

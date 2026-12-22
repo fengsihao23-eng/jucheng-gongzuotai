@@ -67,7 +67,8 @@
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { useAuth } from '@/store/auth'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import dayjs from 'dayjs'
 import api from '@/api/client'
 
@@ -120,7 +121,14 @@ async function open(row) {
   detailLoading.value = true
   try { detail.value = await api.get(`/wecom-approval/records/${row.sp_no}`) } finally { detailLoading.value = false }
 }
-onMounted(load)
+const route = useRoute()
+watch(() => route.query.keyword, value => {
+  f.keyword = typeof value === 'string' ? value.slice(0, 100) : ''
+  f.status = null
+  f.template_key = null
+  drawer.value = false
+  search()
+}, { immediate:true })
 
 const deletionAuth = useAuth()
 const approvalMenu = rowDeletion(row => deletionAuth.canDelete('contracts:write') && recordRemoval('approval', row.sp_no, row.sp_name || row.sp_no, load, { title: '删除审批记录' }))

@@ -183,7 +183,7 @@ const isApplicable = (row) => ['pending', 'error'].includes(row.state)
 let requestNo = 0
 
 function fromRoute() {
-  tab.value = route.query.tab === 'receipts' ? 'receipts' : 'invoices'
+  tab.value = route.query.tab === 'sources' && can('source') ? 'sources' : route.query.tab === 'receipts' ? 'receipts' : 'invoices'
   filter.period = typeof route.query.period === 'string' ? route.query.period : ''
   filter.state = route.query.state === 'outstanding' ? 'outstanding' : ''
   filter.kind = route.query.kind === 'non_contract' ? 'non_contract' : ''

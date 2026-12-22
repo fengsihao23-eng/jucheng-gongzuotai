@@ -36,3 +36,29 @@ def audit_recover(db, params):
     from app.core.operation_audit import recover
     count = recover()
     return {"rows": count, "message": f"恢复 {count} 条操作记录"}
+
+
+@job("verify_sync_connections", "同步连接复核", {"minute": "3-59/5"}, "每 5 分钟检查暂不可用的同步连接")
+def verify_sync_connections(db, params):
+    from sqlalchemy import select
+    from app.models import ContractWorkbook, FinLedgerOnlineSource, WecomSyncSource
+    from app.services import wecom_cli_service as cli
+
+    if settings.source_mode("wecom") != "live" or not cli.directory_ready():
+        return {"rows": 0, "message": "未开启正式企业通讯录核验"}
+    pairs = set()
+    for cfg in db.scalars(select(ContractWorkbook.config)):
+        if isinstance(cfg, dict) and cfg.get("enabled", True) and type(cfg.get("reader_id")) is int and isinstance(cfg.get("binding_id"),str):
+            pairs.add((cfg["reader_id"], cfg["binding_id"]))
+    for model, active in ((FinLedgerOnlineSource, FinLedgerOnlineSource.enabled),
+                          (WecomSyncSource, WecomSyncSource.automatic)):
+        pairs.update(db.execute(select(model.reader_id, model.binding_id).where(active.is_(True))).all())
+    recovered = waiting = 0
+    for user_id, binding_id in pairs:
+        if not user_id or not binding_id:
+            continue
+        result = cli.recover_sync_reader(user_id, binding_id)
+        recovered += int(result == "ready")
+        waiting += int(result == "unavailable")
+    return {"rows": recovered, "status": "partial" if waiting else "success",
+            "message": f"恢复 {recovered} 个同步连接，{waiting} 个稍后再核验"}

@@ -33,6 +33,7 @@ MODULES = {
     "hr": ("人事考勤与招聘", "/hr"), "service": ("客服工单", "/service"),
     "cs_workbench": ("客服咨询与绩效", "/service/consult"),
     "technical_orders": ("技术部工单", "/technical-orders"),
+    "organizer": ("小聚整理", "/account?organize=1"),
     "vehicles": ("车辆管理", "/hr?tab=vehicles"),
     "tender": ("标书与方案", "/tender"), "kb": ("知识库", "/kb"),
     "admin": ("系统管理", "/admin"), "notify": ("我的通知", "/notifications"),
@@ -50,6 +51,7 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "organizer.mine", "organizer.run", "organizer.decision",
     "vehicles.intake", "vehicles.run_intake", "vehicles.confirm_intake",
     "imports.revise", "imports.wecom_revise",
     "vehicles.export_vehicle",  # 原始车队明细仅通过实时鉴权的页面导出。
@@ -268,6 +270,7 @@ ROUTE_LABELS = {
     "record_followups.linked_record": "查看通知关联的跟进记录",
     "record_followups.history": "查看业务记录的留言、办理要求和进展",
     "record_followups.recipients": "查询可查看此记录的跟进接收人",
+    "organizer.summary": "查询本人可见的跨模块历史关联、待核对和保留独立的数量",
     "vehicles.intake_summary": "查看历史审批自动建档、已关联和待人事核对数量",
     "vehicles.dashboard": "按起止日期和车辆汇总用车审批、费用、加油及保养年检保险提醒",
     "vehicles.create_vehicle": "建立公司车辆档案", "vehicles.update_vehicle": "更新或停启车辆档案及保养计划",

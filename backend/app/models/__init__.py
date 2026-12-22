@@ -38,3 +38,4 @@ from app.models.ext_cs_workbench import (CsConsultRecord, CsConsultSource,  # no
                                          CsPerformanceMonthly, CsXftConsult)
 from app.models.ext_operating_amount import FinOperatingAmount  # noqa: F401
 from app.models.vehicles import HrVehicle, HrVehicleApprovalLink, HrVehicleEvent  # noqa: F401
+from app.models.organizer import OrganizedLink  # noqa: F401

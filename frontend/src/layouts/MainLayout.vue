@@ -5,6 +5,10 @@
                id="workspace-menu" class="jc-menu-drawer" modal-class="jc-menu-overlay">
       <MainSidebar mobile :mode="mode" :alarm-entry="alarmEntry" @close="menuOpen = false">
         <div v-if="syncModule || assistant.available" class="menu-tools">
+          <button v-if="assistant.available" type="button" class="menu-organizer" @click="openOrganizer">
+            <el-icon :size="17"><MagicStick /></el-icon>{{ organizerLabel }}
+            <span v-if="pendingCount">{{ pendingCount }}</span>
+          </button>
           <router-link v-if="syncModule" :to="syncTarget" @click="menuOpen = false">
             <el-icon :size="18"><Connection /></el-icon>模块同步管理
           </router-link>
@@ -32,6 +36,12 @@
         </div>
         <div class="jc-spacer" />
         <span class="jc-muted jc-small today">{{ today }}</span>
+        <button v-if="assistant.available" type="button" class="organizer-entry" :aria-label="organizerLabel"
+          :title="pendingCount ? organizerLabel + ' · ' + pendingCount + ' 项待核对' : organizerLabel" @click="openOrganizer">
+          <el-icon><MagicStick /></el-icon>
+          <span>{{ organizerLabel }}</span>
+          <b v-if="pendingCount" aria-hidden="true">{{ pendingCount > 99 ? '99+' : pendingCount }}</b>
+        </button>
         <WecomImport v-if="enabled" :key="profile?.permission_revision" v-slot="{ open }" destination="sync"
           @connected="personal?.begin()" @blocked="personal?.reset()" @imported="personal?.track($event)"
           @visible="personal?.setPicker($event)" @records="personal?.showRecords()">
@@ -101,6 +111,7 @@
         </el-dropdown>
       </header>
       <PersonalSync v-if="enabled" :key="profile?.permission_revision" ref="personal" />
+      <Organizer v-if="assistant.available" :key="'organizer-' + profile?.permission_revision" ref="organizer" :module-key="syncModule" />
       <main class="content">
         <RecordRouteOutlet />
       </main>
@@ -113,7 +124,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
-import { Connection, FullScreen } from '@element-plus/icons-vue'
+import { Connection, FullScreen, MagicStick } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { useMediaQuery } from '@/composables/useMediaQuery'
@@ -122,6 +133,7 @@ import { fromNow } from '@/utils/format'
 import { useAssistant } from '@/store/assistant'
 import RecordRouteOutlet from '@/components/records/RecordRouteOutlet.vue'
 import WecomImport from '@/components/WecomImport.vue'
+import Organizer from '@/components/organizer/Organizer.vue'
 import PersonalSync from '@/components/PersonalSync.vue'
 import XiaojuDrawer from '@/components/XiaojuDrawer.vue'
 
@@ -150,6 +162,14 @@ const assistant = useAssistant()
 const profile = computed(() => auth.profile)
 const enabled = computed(() => profile.value && profile.value.workbench_enabled !== false)
 const personal = ref()
+const organizer = ref()
+const organizerLabel = computed(() => route.name === 'hr' && auth.hasSection('hr','vehicles') ? '小聚整理中心' : '小聚整理')
+const pendingCount = computed(() => organizer.value?.pending || 0)
+function openOrganizer() {
+  menuOpen.value = false
+  notificationPopover.value?.hide()
+  organizer.value?.open()
+}
 const mode = ref('mock')
 const unread = ref(0)
 const notices = ref([])
@@ -347,5 +367,31 @@ onBeforeUnmount(() => {
   .top .icon-btn, .me { width:36px; }
   .xj-copilot-btn { padding-inline:5px; font-size:12px; }
   .sync-entry { padding-inline:4px; font-size:12px; }
+}
+.organizer-entry {
+  position:relative; display:inline-flex; align-items:center; gap:5px; flex:none; padding:0 8px; min-height:36px;
+  border:0; border-radius:8px; background:none; color:var(--jc-brand); font:inherit; font-weight:500; cursor:pointer;
+}
+.organizer-entry:hover,.organizer-entry:focus-visible { background:var(--jc-brand-50); }
+.organizer-entry .el-icon { font-size:17px; }
+.organizer-entry b { min-width:18px; padding:1px 5px; border-radius:10px; font-size:11px; line-height:16px; color:white; background:#ad5b22; font-weight:550; }
+.menu-tools > * { flex-direction:column; gap:3px; min-width:0; font-size:12px; white-space:nowrap; }
+.menu-tools .menu-organizer { position:relative; }
+.menu-organizer span { position:absolute; top:0; left:calc(50% + 8px); color:#97541c; font-size:10px; }
+@media (max-width:1350px) { .today { display:none; } }
+@media (max-width:1220px) { .top .password-entry { display:none; } }
+@media (max-width:900px) { .organizer-entry { padding:0 5px; min-height:44px; font-size:13px; } }
+@media (max-width:630px) {
+  .organizer-entry { width:38px; justify-content:center; }
+  .organizer-entry span { display:none; }
+  .organizer-entry .el-icon { font-size:20px; }
+  .organizer-entry b { position:absolute; top:0; right:-1px; font-size:10px; min-width:15px; padding:0 3px; line-height:15px; }
+  .menu-trigger { padding-inline:3px; gap:4px; font-size:14px; }
+}
+@media (max-width:402px) {
+  .top { gap:2px; padding-inline:4px; }
+  .top .icon-btn,.me { width:36px; }
+  .organizer-entry { width:34px; }
+  .xj-copilot-btn,.sync-entry { padding-inline:4px; font-size:12px; }
 }
 </style>

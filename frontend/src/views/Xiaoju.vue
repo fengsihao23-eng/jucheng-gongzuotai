@@ -71,6 +71,9 @@
           <span>{{ pinging ? '检查中…' : currentModelMeta.name }}</span>
           <small v-if="pingState?.reachable">{{ pingState.latency_ms }} ms</small>
         </button>
+        <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
+          <el-icon><MagicStick /></el-icon><span>小聚整理</span><b v-if="organizer?.pending">{{ organizer.pending }}</b>
+        </button>
         <button v-if="automaticMode" type="button" class="bar-action ready" :disabled="composerBusy" @click="businessMenu = true">
           <el-icon><Grid /></el-icon>能办什么
         </button>
@@ -82,6 +85,7 @@
         </button>
       </header>
 
+      <Organizer ref="organizer" module-key="xiaoju" :quiet="!!messages.length || panelOpen" />
       <div class="stage">
         <div class="stage-center" :inert="panelOpen && x.expanded.value">
           <div ref="scrollArea" class="scroll" @scroll="onScroll">
@@ -234,7 +238,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { FolderOpened, Grid, TopRight } from '@element-plus/icons-vue'
+import { FolderOpened, Grid, MagicStick, TopRight } from '@element-plus/icons-vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
 import PreviewPane from './xiaoju/PreviewPane.vue'
 import ReplyTools from './xiaoju/ReplyTools.vue'
@@ -242,6 +246,7 @@ import FileCards from './xiaoju/FileCards.vue'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
 import { useXiaoju } from '@/composables/useXiaoju'
+import Organizer from '@/components/organizer/Organizer.vue'
 import Composer from './xiaoju/Composer.vue'
 import ProcessBlock from './xiaoju/ProcessBlock.vue'
 import ThinkingBlock from './xiaoju/ThinkingBlock.vue'
@@ -253,6 +258,7 @@ import BusinessMenu from './xiaoju/BusinessMenu.vue'
 import IndependentActions from './xiaoju/IndependentActions.vue'
 import { canOpenPage, officeSubject, quickActions } from './xiaoju/quickActions'
 
+const organizer = ref()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
@@ -590,4 +596,10 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 @media (max-width: 640px) { .top { height: 52px; padding: 0 8px; gap: 2px; } .bar-action { font-size: 12px; padding-inline: 6px; } .col { padding: 0 16px; } .scroll .col { padding-top: 8px; } .turn { margin-bottom: 28px; } .foot { font-size: 10px; } }
 @media (hover: none) { .more { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } .side { transition: none; } .typing i, .ct > .conversation-dot { animation: none; } }
+.organize { position:relative; flex:none; }
+.organize b { font-size:11px; color:#9d551d; }
+@media(max-width:1060px) {
+  .organize span { display:none; }
+  .organize b { position:absolute; top:-4px; right:0; font-size:10px; }
+}
 </style>

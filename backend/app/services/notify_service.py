@@ -1,8 +1,10 @@
 """消息通知中心（FR-12）：企微应用消息 + 站内通知，发送记录入 sys_notify，失败重试 3 次。"""
 import logging
 from collections.abc import Iterable
+from datetime import timedelta
+from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -48,6 +50,13 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     allowed = []
     for row in rows:
         user = by_user.get(row.user_id)
+        if row.msg_type == "job_failed":
+            # Revalidate stale queued recipients. Previously queued network errors must not repeat.
+            if (not user or not build_principal(user).is_admin or
+                    "暂时无法核实企业微信连接" in row.content or row.ref_id == "wecom:unavailable"):
+                row.send_status, row.retry_count = 2, MAX_RETRY
+                row.error_msg = "连接告警已合并或接收人权限发生变化"
+                continue
         if user and user.status == 1 and not user.is_deleted and user.workbench_enabled:
             allowed.append(row)
         else:
@@ -244,6 +253,35 @@ def users_by_userids(db: Session, userids: Iterable[str]) -> list[SysUser]:
     return list(db.scalars(select(SysUser).where(SysUser.wecom_userid.in_(list(userids)))))
 
 
-def alert_admins(db: Session, title: str, content: str) -> None:
-    send(db, users_by_roles(db, ["ADMIN-01"]), "job_failed", title, content, link="/admin?tab=jobs")
-    db.commit()
+def alert_admins(db: Session, title: str, content: str, *, binding_state=None, manual=False) -> None:
+    """Coalesce related failures across workers. Each run still has its own complete SyncJobLog."""
+    transient = binding_state == "unavailable" or "暂时无法核实企业微信连接" in content
+    if transient:
+        incident = "wecom:unavailable"
+        title = "企业微信同步暂缓"
+        content = "连接核验暂未完成，已保留原绑定和上次数据。系统会再次核验，受影响的任务可在运行记录中查看。"
+    elif binding_state in {"expired", "identity_mismatch", "identity_unverified", "directory_unavailable"}:
+        incident = "wecom:" + binding_state
+        title = "企业微信同步需要核对"
+        content = "请检查同步来源的授权与企业身份，系统不会使用其他账号代替。"
+    else:
+        incident = "job:" + sha256(title.encode()).hexdigest()[:40]
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:incident))"), {"incident": incident})
+    recipients = {u.id:u for u in users_by_roles(db, ["ADMIN-01"]) if build_principal(u).is_admin}
+    # A manual run already has a result on the jobs page. It cannot silence a later scheduled alert.
+    if not recipients or manual:
+        return
+    recent = db.scalars(select(SysNotify).where(
+        SysNotify.user_id.in_(recipients), SysNotify.msg_type == "job_failed", SysNotify.channel == "inapp",
+        or_(SysNotify.ref_id == incident, SysNotify.content.contains("暂时无法核实企业微信连接") if transient else False),
+        SysNotify.created_at >= utcnow() - timedelta(hours=6 if transient else 2),
+    ).order_by(SysNotify.id.desc()))
+    for entry in recent:
+        if recipients.pop(entry.user_id, None) is not None and transient:
+            entry.title, entry.content = title, content
+            entry.ref_type, entry.ref_id = "sync_incident", incident
+    if recipients:
+        send(db, recipients.values(), "job_failed", title, content, link="/admin?tab=jobs",
+             ref_type="sync_incident", ref_id=incident, wecom=not transient)
+    db.flush()
