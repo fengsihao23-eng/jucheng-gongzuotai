@@ -2,6 +2,7 @@
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { checkMobileHeader } from './mobile-header.mjs'
 
 const web = process.env.WEB || 'http://127.0.0.1:15872'
 assert.ok(['127.0.0.1', 'localhost'].includes(new URL(web).hostname))
@@ -104,11 +105,7 @@ try {
   for (const width of [390,320]) {
     await page.setViewportSize({ width, height: 844 })
     await snap('flow-' + width)
-    check(width + 'px 顶栏头像、导航和小聚入口不换行', await page.evaluate(() =>
-      ['.crumb', '.avatar', '.xj-full-btn', '.xj-copilot-btn'].every(sel => {
-        const n = document.querySelector(sel)
-        return n.scrollHeight <= 34 && n.scrollWidth <= n.clientWidth + 1 && n.offsetWidth >= 31
-      })))
+    check(width + 'px 顶栏不溢出，菜单可打开并显示同步与全屏小聚', await checkMobileHeader(page, '知识库'))
     check(width + 'px 画廊不溢出', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.kb-page').scrollWidth <= innerWidth))
   }
   await page.setViewportSize({ width: 1440, height: 940 })
