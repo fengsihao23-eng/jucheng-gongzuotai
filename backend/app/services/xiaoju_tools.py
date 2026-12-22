@@ -215,6 +215,8 @@ class XiaoJuTools:
         self.web_sources = []
         self.pages = {}
         self.independent = False
+        self.allowed_names = None
+        self.combined = False
         self.file_reference = None
         self.task_id, self.workflow_id, self.intent = task_id, workflow_id, intent
         self._business = None
@@ -265,6 +267,12 @@ class XiaoJuTools:
             follow = re.search(r"(?:登记|提交|完成|确认|保存|更新)后[，, ]*(?:再)?((?:查询|核对|检查|生成|整理|导出).{1,140})", self.intent)
             if follow:
                 next_action = follow[1]
+        if self.combined:
+            from app.services.xiaoju_business import current_operation, write_requested
+            operation = current_operation(operation_id, self.user_id)
+            if operation.effect != "query" and (not write_requested(self.intent) or
+                    operation.module in {"wecom_cli", "wecom_approval", "wecom_console", "imports", "admin", "auth", "wecom_personal"}):
+                raise BizError(40301, "联合检索只处理已明确提出的内部操作，发送或接入请另开纯业务任务")
         result = self.business.execute(operation_id, request, next_action=redact(next_action or "")[:160])
         self.business_errors = [item for item in self.business_errors if item.get("operation_id") != operation_id]
         return result
@@ -300,6 +308,8 @@ class XiaoJuTools:
 
     def execute(self, name: str, args: dict) -> dict:
         allowed = {item["name"] for item in TOOL_SPECS}
+        if self.allowed_names is not None:
+            allowed &= self.allowed_names
         if name not in allowed or not isinstance(args, dict) or (self.independent and name not in work.TOOLS):
             return {"ok": False, "message": "工具不存在或参数不正确"}
         try:

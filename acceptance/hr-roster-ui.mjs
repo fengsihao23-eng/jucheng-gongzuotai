@@ -59,7 +59,15 @@ await ctx.route('**/api/v1/**', async r => {
   if (path === '/assistant/sessions') return ok([{ id: sid, title: '档案' }])
   if (path === '/assistant/sessions/' + sid) return ok({ id: sid, last_task_id: tid, messages: [{ role: 'user', text: '整理资料' }, { role: 'assistant', text: '请核对人事档案', task_id: tid }] })
   if (path === '/assistant/tasks/' + tid) return ok(task())
-  if (path === '/assistant/tasks') return ok(req.method() === 'POST' ? task() : [])
+  if (path === '/assistant/tasks') {
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON()
+      assert.equal(body.business_enabled, true)
+      assert.equal(body.web_search, false)
+      return ok(task())
+    }
+    return ok([])
+  }
   if (path === '/assistant/business/files') {
     const name = req.postData().match(/filename="([^"]+)"/)?.[1]
     if (name === 'second.csv' && failUpload) { failUpload = false; return r.fulfill({ json: { code: 40001, message: '模拟失败' } }) }

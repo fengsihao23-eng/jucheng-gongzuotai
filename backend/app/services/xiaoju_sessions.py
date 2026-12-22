@@ -156,6 +156,23 @@ def archive(user_id, session_id):
         return value["title"]
 
 
+def accept_first_binding(user_id, session_id):
+    """只允许未绑定的同一员工首次连接时保留草稿。曾绑定的对话不能更换身份。"""
+    with locked(user_id, session_id):
+        value = _read(user_id, session_id)
+        current = scope(user_id)
+        if _same_scope(value, current):
+            return
+        old = value["scope"]
+        if (value.get("active_task_id") or old.get("connection") or old.get("cli")
+                or not current.get("connection") or not current.get("cli")
+                or any(old.get(key) != current[key] for key in ("actor", "source", "password", "grants"))):
+            raise forbidden("当前对话授权已变化，请新建对话再添加企微文件")
+        _verify_references(value)
+        value["scope"] = current
+        save(value)
+
+
 def refresh_connection_scope(user_id, session_id):
     with locked(user_id, session_id):
         value = load(user_id, session_id, check=False)
@@ -439,6 +456,7 @@ def finish(user_id, session_id, task_id, message):
             index = max((i + 1 for i, m in enumerate(value["messages"]) if m.get("task_id") == task_id),
                         default=len(value["messages"]))
             value["messages"].insert(index, {"role": "assistant", "text": redact(message), "task_id": task_id,
+                                             **({"source_mode": task["source_mode"]} if task.get("source_mode") else {}),
                                              **({"web_sources": task["web_sources"]} if task.get("web_sources") else {})})
         if value.get("active_task_id") == task_id:
             value["active_task_id"] = None

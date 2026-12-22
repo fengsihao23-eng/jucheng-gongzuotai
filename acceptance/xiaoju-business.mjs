@@ -52,6 +52,8 @@ async function finish(page, taskId) {
   return task
 }
 async function ask(page, text) {
+  const scope = page.getByRole('button', { name: '公司业务', exact: true })
+  if (await scope.getAttribute('aria-pressed') !== 'true') await scope.click()
   const response = page.waitForResponse((r) => r.url().endsWith('/assistant/tasks') && r.request().method() === 'POST')
   await page.getByRole('textbox', { name: '向小聚描述需求' }).fill(text)
   await page.getByRole('button', { name: '发送需求', exact: true }).click()

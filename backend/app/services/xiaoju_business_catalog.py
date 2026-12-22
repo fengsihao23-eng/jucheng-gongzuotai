@@ -49,6 +49,7 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "imports.wecom_attach",
     # 部门档案仅通过服务器生成的本人核对卡操作，模型不能调用终审接口。
     "hr_entries.roster_preview", "hr_entries.roster_read", "hr_entries.roster_revise", "hr_entries.roster_confirm",
     # Evidence and administrator audit exports stay in the dedicated, read-only UI.

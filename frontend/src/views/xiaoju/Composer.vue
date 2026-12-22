@@ -45,14 +45,16 @@
     </div>
 
     <div v-if="attachments.length && !model.trim()" class="file-prompts">
-      <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; x.webSearch = false; box?.focus()">{{ item.label }}</button>
+      <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; x.webSearch = false; x.businessEnabled = !!item.business; box?.focus()">{{ item.label }}</button>
     </div>
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
 
     <p v-if="x.webSearch && x.automaticMode && !executing" class="search-note" role="status">
-      本次联网检索，请勿填写敏感关键词。不会自动附带企业记录或文件正文。
+      <template v-if="x.businessEnabled">分开写公开主题和内部问题，例如「联网主题：教育数字化政策」换行「结合我的运营项目写方案」。</template>
+      不会自动附带企业记录或文件正文，请勿在检索词中填写敏感信息。
     </p>
+    <p v-else-if="x.businessEnabled && !executing" class="search-note" role="status">本次按你的业务权限办理，写入前会请你确认。</p>
     <div class="bar">
       <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（也可以拖进来或粘贴）" aria-label="添加文件" @click="$emit('attach')">
         <i v-if="uploading" class="spin" />
@@ -79,16 +81,26 @@
         </svg>
       </button>
 
-      <button v-if="x.automaticMode && !executing" type="button" class="tool search-btn" :disabled="disabled"
-        :aria-pressed="x.webSearch" aria-label="联网搜索" :title="x.webSearch ? '关闭本次联网搜索' : '本次联网搜索公开资料'"
-        @click="x.webSearch = !x.webSearch">
-        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5" /><ellipse cx="10" cy="10" rx="3.35" ry="7.5" />
-          <path d="M2.5 10h15" />
-        </svg>
-        <span>联网</span>
-      </button>
+      <div v-if="!executing && (x.automaticMode || x.rosterOnly)" class="scope-pair" role="group" aria-label="本轮使用范围">
+        <button v-if="x.automaticMode" type="button" class="tool search-btn" :disabled="disabled"
+          :aria-pressed="x.webSearch" aria-label="联网搜索" :title="x.webSearch ? '关闭本次联网搜索' : '本次联网搜索公开资料'"
+          @click="x.webSearch = !x.webSearch">
+          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" /><ellipse cx="10" cy="10" rx="3.35" ry="7.5" />
+            <path d="M2.5 10h15" />
+          </svg>
+          <span>联网</span>
+        </button>
 
+        <button type="button" class="tool search-btn business-switch" :disabled="disabled"
+          :aria-pressed="x.businessEnabled" aria-label="公司业务" :title="x.businessEnabled ? '关闭本次公司业务' : '按当前权限使用公司业务'"
+          @click="x.businessEnabled = !x.businessEnabled">
+          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.3" y="6.2" width="15.4" height="10.2" rx="2" /><path d="M6.7 6.2v-2a1 1 0 0 1 1-1h4.6a1 1 0 0 1 1 1v2M2.5 10a18 18 0 0 0 15 0M10 10.5V13" />
+          </svg>
+          <span>公司业务</span>
+        </button>
+      </div>
       <!-- 7 款旗舰模型 + 思考深度下拉 -->
       <el-dropdown v-if="displayModels.length" trigger="click" :disabled="executing" @command="onOption">
         <button type="button" class="chip" :disabled="executing" :title="`${modelLabel} · ${THINK[thinking] || '标准'}`" aria-label="选择模型与思考深度">
@@ -137,6 +149,16 @@
         <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 15.5v-11M5.5 9L10 4.5 14.5 9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
+    <div v-if="!executing && (x.automaticMode || x.rosterOnly)" class="file-origins">
+      <LocalFolderPicker :mode="x.rosterOnly ? 'roster' : 'assistant'" :context="x.sessionId"
+        :limit="Math.max(0, 20 - attachments.length - x.uploads.length)" :disabled="disabled || !canAttach || uploading || x.restoring"
+        :available-bytes="x.rosterOnly ? 50 * 1024 ** 2 - attachments.reduce((n, f) => n + f.size, 0) : Infinity"
+        @picked="files => emit('files', files)" />
+      <WecomImport ref="wecomPicker" destination="assistant" :context="x.sessionId"
+        :limit="Math.max(0, 20 - attachments.length - x.uploads.length)"
+        :disabled="disabled || !canAttach || uploading || x.restoring || attachments.length + x.uploads.length >= 20"
+        @connected="x.connectedWecom" @attached="x.attachWecom" />
+    </div>
     <div v-if="drag" class="drop">松开即可添加文件</div>
   </form>
 </template>
@@ -144,6 +166,8 @@
 <script setup>
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
+import LocalFolderPicker from '@/components/LocalFolderPicker.vue'
+import WecomImport from '@/components/WecomImport.vue'
 import { useAuth } from '@/store/auth'
 import { canRoster, rosterPrompt } from '../hr/roster'
 import { useVoiceInput } from '@/composables/useVoiceInput'
@@ -167,15 +191,16 @@ const props = defineProps({
 const emit = defineEmits(['send', 'stop', 'attach', 'files', 'remove', 'options'])
 
 const box = ref()
+const wecomPicker = ref()
 const drag = ref(false)
 const audioFile = ref()
 
 const x = inject('xiaoju')
 const auth = useAuth()
-const filePrompts = computed(() => x.rosterOnly ? [{ label: '录入员工档案', text: rosterPrompt }] : [
+const filePrompts = computed(() => x.rosterOnly ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : [
   ...(auth.hasMenu('imports') && x.catalog.business_operations?.includes('imports.upload')
-    ? [{ label: '核对业务台账', text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
-  ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt }] : []),
+    ? [{ label: '核对业务台账', business: true, text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
+  ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : []),
   { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
   props.attachments.length > 1
     ? { label: '对比差异', text: '请按共同字段对齐这些附件，列出新增、缺失、重复及数值差异，保留原文件位置并生成 Excel 差异表。' }
@@ -270,7 +295,7 @@ function onOption(c) {
   if (c.model) selectedModel.value = c.model
   emit('options')
 }
-defineExpose({ focus: () => box.value?.focus(), toggleVoice, stopVoice, cancelVoice: voice.cancel })
+defineExpose({ closeImport: () => wecomPicker.value?.close(), focus: () => box.value?.focus(), toggleVoice, stopVoice, cancelVoice: voice.cancel })
 </script>
 
 <style scoped>
@@ -325,22 +350,28 @@ textarea {
   font: inherit; font-size: 15px; line-height: 1.6;
 }
 textarea::placeholder { color: var(--jc-ink-3); }
-.bar { container: tools / inline-size; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.bar { container: tools / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .sp { flex: 1; }
 .tool, .chip {
   display: inline-flex; align-items: center; gap: 5px; height: 32px; border: 0;
   background: transparent; color: var(--jc-ink-2); border-radius: 9px; font: inherit; font-size: 12px; cursor: pointer;
 }
 .tool { min-width: 32px; padding: 0 7px; flex-shrink: 0; justify-content: center; }
+.scope-pair { display: flex; gap: 5px; flex: none; }
+.search-btn { white-space: nowrap; background: #f5f7fb; }
+.search-btn[aria-pressed="true"]::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .search-btn[aria-pressed="true"] {
   color: var(--jc-brand); background: #eaf0fb; box-shadow: inset 0 0 0 1px #d0dcf1;
 }
 .search-note { margin: -3px 0 0; font-size: 12px; line-height: 1.5; color: var(--jc-ink-2); }
-@container tools (max-width: 350px) {
+@container tools (max-width: 510px) {
   .thinking { display: none; }
 }
+@container tools (max-width: 398px) {
+  .scope-pair { order: -1; flex-basis: 100%; }
+}
 @container tools (max-width: 290px) {
-  .search-btn span { display: none; }
+  .search-btn { padding: 0 5px; }
 }
 .voice-btn.active {
   background: #fdf2f2; color: #d64545; padding: 0 10px;
@@ -351,7 +382,10 @@ textarea::placeholder { color: var(--jc-ink-3); }
   background: var(--jc-surface-2); border: 1px solid var(--jc-line-2);
 }
 .model-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--jc-up); flex-shrink: 0; }
-.bar :deep(.el-dropdown) { min-width: 0; max-width: calc(100% - 116px); }
+.bar :deep(.el-dropdown) { min-width: 0; max-width: calc(100% - 125px); }
+@container tools (min-width: 399px) {
+  .bar:has(.business-switch) :deep(.el-dropdown) { max-width: calc(100% - 312px); }
+}
 .model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--jc-ink); }
 .thinking { padding-left: 7px; margin-left: 2px; border-left: 1px solid var(--jc-line); color: var(--jc-ink-3); white-space: nowrap; }
 .chip svg { flex-shrink: 0; }
@@ -368,6 +402,7 @@ textarea::placeholder { color: var(--jc-ink-3); }
 .send:not(:disabled):active { transform: scale(.94); }
 .send.stop { background: var(--jc-ink); }
 .sq { width: 10px; height: 10px; border-radius: 2px; background: #fff; }
+.file-origins { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: -5px; }
 .upload-progress { max-height: 90px; overflow-y: auto; font-size: 12px; }
 .upload-progress div { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px; overflow-wrap: anywhere; }
 .upload-progress span { flex: 1; }

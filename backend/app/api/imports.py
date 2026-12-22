@@ -1,4 +1,6 @@
 """统一资料导入（全员）：上传 → 自动分流到台账清洗 / 知识库 / 待整理池；整理人（imports:handle）处理待整理池。"""
+from typing import Literal
+
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Query, Request, UploadFile
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -7,7 +9,7 @@ from app.api.kb import _list
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
-from app.core.deps import Principal, client_ip, get_principal
+from app.core.deps import Principal, client_ip, get_principal, require_menu
 from app.core.response import ok
 from app.services import import_service as svc, kb_privacy
 
@@ -26,6 +28,12 @@ class WecomPreviewIn(BaseModel):
     url: str = Field(default="", max_length=1000)
     source_id: str = Field(default="", max_length=32)
     table_id: str = Field(default="", max_length=200)
+
+
+class WecomAttachIn(BaseModel):
+    source_ids: list[str] = Field(min_length=1, max_length=20)
+    destination: Literal["roster", "assistant"]
+    session_id: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
 
 
 class WecomConfirmIn(BaseModel):
@@ -67,9 +75,20 @@ def wecom_sources(p: Principal = User):
     return ok(external.list_sources(p))
 
 
+@router.post("/wecom/attach")
+def wecom_attach(body: WecomAttachIn, request: Request, p: Principal = User, db: Session = Depends(get_db)):
+    """确认附加本人已预览的企微原件，不通过知识库或公共整理池。"""
+    from app.services import wecom_import_service as external
+    result = external.attach(db, p, body.source_ids, body.destination, body.session_id)
+    log_op(db, p.id, "import.wecom_attach", "wecom_source",
+           after={"destination": body.destination, "files": len(body.source_ids)}, ip=client_ip(request))
+    db.commit()
+    return ok(result)
+
+
 @router.post("/wecom/confirm")
 def wecom_confirm(body: WecomConfirmIn, request: Request, background_tasks: BackgroundTasks,
-                  p: Principal = User, db: Session = Depends(get_db)):
+                  p: Principal = Depends(require_menu("imports")), db: Session = Depends(get_db)):
     from app.services import wecom_import_service as external
     batch, reused = external.confirm(db, p, body.source_id, body.purpose)
     if not reused and kb_privacy.protected_batch(batch):

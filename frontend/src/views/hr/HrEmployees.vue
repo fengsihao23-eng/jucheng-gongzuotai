@@ -14,6 +14,7 @@
             :aria-pressed="mode === item.key" @click="mode = item.key; warning = ''">
             <el-icon><component :is="item.icon" /></el-icon>{{ item.name }}
           </button>
+          <WecomImport destination="roster" :disabled="busy" @roster="receive" />
         </div>
         <template v-if="mode === 'file'">
           <HrFilePicker v-model="files" :busy="busy" :failed="!!warning" accept=".xlsx,.csv" roster
@@ -72,6 +73,7 @@ import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { canRoster, rosterFields, rosterInput } from './roster'
+import WecomImport from '@/components/WecomImport.vue'
 import HrFilePicker from './HrFilePicker.vue'
 import RosterFields from './RosterFields.vue'
 import RosterReview from './RosterReview.vue'

@@ -62,6 +62,7 @@ export function useXiaoju() {
   const busy = computed(() => loading.value || restoring.value || chatting.value || working.value || testing.value || saving.value || executing.value || uploading.value)
   const input = ref('')
   const webSearch = ref(false)
+  const businessEnabled = ref(false)
   const uploads = ref([])
   const messages = ref([])
   const conversations = ref([])
@@ -71,8 +72,8 @@ export function useXiaoju() {
   // 只在本次登录的页面内暂存草稿，切换对话时不把附件和引用带到别的业务。
   function rememberDraft() {
     const id = sessionId.value
-    if (input.value || webSearch.value || attachments.value.length || files.reference.value) {
-      drafts.set(id, { text: input.value, webSearch: webSearch.value, files: [...attachments.value], ref: files.reference.value, pendingSend })
+    if (input.value || webSearch.value || businessEnabled.value || attachments.value.length || files.reference.value) {
+      drafts.set(id, { text: input.value, webSearch: webSearch.value, businessEnabled: businessEnabled.value, files: [...attachments.value], ref: files.reference.value, pendingSend })
     } else drafts.delete(id)
   }
   function restoreDraft(id) {
@@ -80,6 +81,7 @@ export function useXiaoju() {
     if (!draft) return
     input.value = draft.text
     webSearch.value = !!draft.webSearch
+    businessEnabled.value = !!draft.businessEnabled
     attachments.value = draft.files
     files.reference.value = draft.ref
     pendingSend = draft.pendingSend
@@ -119,90 +121,17 @@ export function useXiaoju() {
     try { return ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(new URL(catalog.value.public_base_url).hostname) } catch { return false }
   })
   const secretPattern = /jcmcp_[\w-]+|sk-[\w-]{12,}|(?:secret|token|密钥|令牌|api[_ -]?key)\s*[:=：]\s*\S+|[A-Za-z0-9_+/=-]{28,}/i
-  const bindVisible = ref(false)
-  const bindSession = ref('')
-  const bindQr = ref('')
-  const bindState = ref('')
-  const bindMessage = ref('')
-  const bindLink = ref('')
-  const bindOperations = ref(0)
-  const bindCountdown = ref(0)
-  const bindingLoading = ref(false)
-  let bindPoll
-  let bindClock
-  let bindObjectUrl = ''
-
-  function stopBindTimers() {
-    if (bindPoll) clearInterval(bindPoll)
-    if (bindClock) clearInterval(bindClock)
-    bindPoll = bindClock = null
+  function connectedWecom(info) {
+    // 授权只更新个人连接状态；当前对话、附件和未发送的输入均保留。
+    catalog.value.wecom_cli = { ...catalog.value.wecom_cli, ...info }
   }
-  function setBindQr(blob) {
-    if (bindObjectUrl) URL.revokeObjectURL(bindObjectUrl)
-    bindObjectUrl = URL.createObjectURL(blob)
-    bindQr.value = bindObjectUrl
-  }
-  async function startBind() {
-    if (bindingLoading.value) return
-    bindingLoading.value = true
-    stopBindTimers()
-    try {
-      if (bindSession.value) {
-        try { await api.del(`/wecom-personal/bind/${bindSession.value}`, null, { silent: true }) } catch { /* 会话可能已结束 */ }
-      }
-      bindState.value = 'pending'
-      bindMessage.value = ''
-      bindLink.value = ''
-      bindQr.value = ''
-      bindOperations.value = 0
-      const session = await api.post('/wecom-personal/bind', null, { silent: true })
-      bindSession.value = session.session_id
-      bindLink.value = session.link || ''
-      bindVisible.value = true
-      const picture = await api.get(`/wecom-personal/bind/${session.session_id}/qr`, null, { responseType: 'blob', silent: true })
-      setBindQr(picture.data)
-      bindCountdown.value = Math.max(0, Math.round(session.expires_at - Date.now() / 1000))
-      bindClock = setInterval(() => { bindCountdown.value = Math.max(0, bindCountdown.value - 1) }, 1000)
-      bindPoll = setInterval(pollBind, 2500)
-    } catch (error) {
-      bindState.value = 'failed'
-      bindMessage.value = error.message || '无法发起绑定，请稍后重试'
-      bindVisible.value = true
-    } finally {
-      bindingLoading.value = false
-    }
-  }
-  async function pollBind() {
-    if (!bindSession.value) return
-    try {
-      const state = await api.get(`/wecom-personal/bind/${bindSession.value}`, null, { silent: true })
-      if (state.state === 'ready') {
-        stopBindTimers()
-        bindState.value = 'ready'
-        bindOperations.value = state.operations || 0
-        bindQr.value = ''
-        ElMessage.success('企业微信个人连接已绑定')
-        await loadCatalog()
-        newConversation()
-      } else if (['expired', 'failed', 'cancelled'].includes(state.state)) {
-        stopBindTimers()
-        bindState.value = state.state
-        bindMessage.value = state.message || ''
-      }
-    } catch { /* 轮询短暂中断时保持当前状态 */ }
-  }
-  function closeBind() {
-    stopBindTimers()
-    if (bindState.value === 'pending' && bindSession.value) {
-      api.del(`/wecom-personal/bind/${bindSession.value}`, null, { silent: true }).catch(() => {})
-    }
-    if (bindObjectUrl) URL.revokeObjectURL(bindObjectUrl)
-    bindObjectUrl = ''
-    bindQr.value = ''
-    bindSession.value = ''
-    bindState.value = ''
-    bindMessage.value = ''
-    bindLink.value = ''
+  function attachWecom(files) {
+    if (!files?.length || busy.value) return
+    const next = new Map(attachments.value.map(item => [item.id, item]))
+    for (const item of files) next.set(item.id, item)
+    if (next.size + uploads.value.length > 20) return ElMessage.warning('本轮至多添加 20 份附件。')
+    attachments.value = [...next.values()]
+    if (rosterOnly.value) businessEnabled.value = true
   }
   async function unbindCli() {
     try {
@@ -234,18 +163,24 @@ export function useXiaoju() {
     active.value?.fields?.forEach((f) => { form[f.key] = f.secret ? '' : f.value })
     scrollDown()
   }
-  async function ask(text = input.value, resume = false, action = 'prompt') {
+  async function ask(text = input.value, resume = false, action = 'prompt', workbenchAction = false) {
     const message = text.trim()
     if (!message || composerBusy.value) return
     if (secretPattern.test(message)) {
       input.value = ''
       webSearch.value = false
+      businessEnabled.value = false
       messages.value.push({ role: 'assistant', text: '这条内容可能含有密钥，内容未发送。公司密钥请由管理员通过接入文件管理。' })
       scrollDown()
       return
     }
     // 联网只用于手动发送的这份草稿，接入配置和业务操作按钮不继承开关。
-    const search = action === 'prompt' && text === input.value && webSearch.value
+    const draft = action === 'prompt' && text === input.value
+    const search = draft && webSearch.value
+    const business = workbenchAction || (draft && businessEnabled.value)
+    if (rosterOnly.value && !business && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message))) {
+      return ElMessage.info('核对员工档案请先开启「公司业务」。')
+    }
     const generation = pollGeneration
     const account = auth.profile?.id
     const outOfDate = () => generation !== pollGeneration || account !== auth.profile?.id
@@ -276,10 +211,11 @@ export function useXiaoju() {
     scrollDown()
     try {
       if (automaticMode.value || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
-        const payload = { message, web_search: search, reference: files.reference.value?.request, context: context.value,
-          history: sessionId.value ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
+        const payload = { message, web_search: search, business_enabled: business, reference: files.reference.value?.request,
+          context: business ? context.value : [],
+          history: sessionId.value || !business ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
           thinking: selectedThinking.value, action, attachment_ids: attachments.value.map(file => file.id),
-          current_page: (fromPage.value || route.path).slice(0, 250), resume_task_id: continuing ? previousId : null }
+          current_page: business ? (fromPage.value || route.path).slice(0, 250) : '', resume_task_id: continuing && business ? previousId : null }
         const key = JSON.stringify(payload)
         if (pendingSend?.key !== key) {
           pendingSend = { key, id: [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('') }
@@ -288,6 +224,7 @@ export function useXiaoju() {
         if (outOfDate()) return
         pendingSend = null
         webSearch.value = false
+        businessEnabled.value = false
         uploads.value = []
         const submitted = messages.value[messages.value.length - 1]
         submitted.task_id = task.id
@@ -301,8 +238,12 @@ export function useXiaoju() {
         trackTask(task)
         return
       }
-      const r = await api.post('/assistant/chat', { message, context: context.value }, { silent: true })
+      const r = await api.post('/assistant/chat', {
+        message, context: business ? context.value : [], business_enabled: business, web_search: search,
+      }, { silent: true })
       if (outOfDate()) return
+      webSearch.value = false
+      businessEnabled.value = false
       messages.value.push({ role: 'assistant', text: r.message, links: r.links, providers: r.providers })
       if (r.providers?.length) { context.value = r.providers; selectProvider(r.providers[0]) }
       else { activeKey.value = ''; Object.keys(form).forEach((k) => delete form[k]) }
@@ -545,20 +486,24 @@ export function useXiaoju() {
     }
     if (files.length + attachments.value.length + uploads.value.filter(item => !files.includes(item.file)).length > 20) { ElMessage.warning('一次最多上传 20 个文件'); return }
     const generation = pollGeneration
+    const owner = auth.profile?.id, epoch = auth.sessionEpoch, revision = auth.profile?.permission_revision
+    const valid = () => generation === pollGeneration && auth.profile?.id === owner &&
+      auth.sessionEpoch === epoch && auth.profile?.permission_revision === revision
     const selected = files.map(file => ({ file, state: '等待上传' }))
     uploads.value = [...uploads.value.filter(item => !files.includes(item.file)), ...selected]
     uploading.value = true
     try {
       for (const item of uploads.value.filter(item => item.state === '等待上传')) {
-        if (generation !== pollGeneration) return
+        if (!valid()) return
         item.state = '上传中'
         try {
           if (item.file.size > 50 * 1024 ** 2 || !item.file.size) throw new Error('文件为空或超过 50 MB')
           const uploaded = await api.upload('/assistant/business/files', item.file, {}, { silent: true })
-          if (generation !== pollGeneration) return
+          if (!valid()) return
           attachments.value.push(uploaded)
           uploads.value = uploads.value.filter(entry => entry !== item)
         } catch (error) {
+          if (!valid()) return
           item.state = '上传失败'
           item.error = error.message || '上传失败'
         }
@@ -632,6 +577,7 @@ export function useXiaoju() {
     result.value = null
     activeKey.value = ''
     webSearch.value = false
+    businessEnabled.value = false
     uploads.value = []
     input.value = ''
     attachments.value = []
@@ -726,13 +672,20 @@ export function useXiaoju() {
       if (draft.account === auth.profile?.id && draft.sessionId === sessionId.value) {
         input.value = draft.text
         webSearch.value = !!draft.webSearch
+        businessEnabled.value = !!draft.businessEnabled
         attachments.value = draft.attachments
         files.reference.value = draft.reference
         selectedModel.value = draft.model
         selectedThinking.value = draft.thinking
       }
     }
-    if (assistant.initialDraft) { input.value = assistant.initialDraft; assistant.initialDraft = ''; return }
+    if (assistant.initialDraft) {
+      businessEnabled.value = true
+      input.value = assistant.initialDraft
+      assistant.initialDraft = ''
+      return
+    }
+    const workbenchAction = !!assistant.initialMessage
     const initial = assistant.initialMessage || (typeof route.query.q === 'string' ? route.query.q : '')
     if (initial && !loadError.value) {
       assistant.initialMessage = ''
@@ -742,7 +695,7 @@ export function useXiaoju() {
         await router.replace({ query })
         if (obsolete()) return
       }
-      await ask(initial)
+      await ask(initial, false, 'prompt', workbenchAction)
     }
   }
   function dispose() {
@@ -754,8 +707,6 @@ export function useXiaoju() {
     drafts.clear()
     taskRefresh.clear()
     cardDrafts.clear()
-    stopBindTimers()
-    if (bindObjectUrl) URL.revokeObjectURL(bindObjectUrl)
     clearSensitive()
     clearTasks()
     conversations.value = []; messages.value = []; execution.value = null; sessionId.value = ''
@@ -798,6 +749,7 @@ export function useXiaoju() {
     busy,
     input,
     webSearch,
+    businessEnabled,
     uploads,
     messages,
     conversations,
@@ -817,20 +769,8 @@ export function useXiaoju() {
     scrollArea,
     localAddress,
     secretPattern,
-    bindVisible,
-    bindSession,
-    bindQr,
-    bindState,
-    bindMessage,
-    bindLink,
-    bindOperations,
-    bindCountdown,
-    bindingLoading,
-    stopBindTimers,
-    setBindQr,
-    startBind,
-    pollBind,
-    closeBind,
+    connectedWecom,
+    attachWecom,
     unbindCli,
     scrollDown,
     connectorName,

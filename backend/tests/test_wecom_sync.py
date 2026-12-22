@@ -26,6 +26,9 @@ def _bind(uid: int) -> None:
 @pytest.fixture
 def synced(db, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "storage_dir", tmp_path / "var/files")
+    binary = tmp_path / "wecom-cli"
+    binary.touch()
+    monkeypatch.setattr(settings, "wecom_cli_bin", str(binary))
     uid = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
     other = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "zhaoli"))
     db.execute(delete(SysWecomItem).where(SysWecomItem.user_id.in_([uid, other])))
@@ -33,7 +36,7 @@ def synced(db, tmp_path, monkeypatch):
     _bind(uid)
     calls = []
 
-    def fake_run(user_id, args):
+    def fake_run(user_id, args, **kwargs):
         calls.append(args)
         return TODO if args[0] == "todo" else SCHEDULE
 
@@ -63,7 +66,7 @@ def test_sync_writes_then_updates_without_duplicates(synced, db):
 def test_removed_todo_is_marked_not_deleted(synced, db, monkeypatch):
     uid, _, _ = synced
     sync.sync_user(db, uid)
-    monkeypatch.setattr(cli, "_run", lambda user_id, args: {"items": [], "has_more": False}
+    monkeypatch.setattr(cli, "_run", lambda user_id, args, **kwargs: {"items": [], "has_more": False}
                         if args[0] == "todo" else SCHEDULE)
     sync.sync_user(db, uid)
     todo = db.scalar(select(SysWecomItem).where(SysWecomItem.user_id == uid, SysWecomItem.service == "todo"))
@@ -80,7 +83,7 @@ def test_items_are_isolated_per_account(synced, db):
 
 def test_status_records_sync_time_even_without_items(synced, db, monkeypatch):
     uid, _, _ = synced
-    monkeypatch.setattr(cli, "_run", lambda user_id, args: {"items": [], "has_more": False}
+    monkeypatch.setattr(cli, "_run", lambda user_id, args, **kwargs: {"items": [], "has_more": False}
                         if args[0] == "todo" else {"schedule_list": []})
     assert sync.sync_user(db, uid)["todo"]["items"] == 0
     status = sync.status(db, uid)
@@ -94,3 +97,37 @@ def test_contact_event_parsed():
     event = parse_contact_event(xml)
     assert event == {"change_type": "update_user", "user_id": "zhangsan", "department_id": "", "name": ""}
     assert parse_contact_event("<xml><Event>sys_approval_change</Event></xml>") is None
+
+
+def test_switching_binding_hides_old_items_counts_and_last_attempt(synced, db):
+    from app.services.wecom_cli_bind import unbind
+    uid, _, _ = synced
+    sync.sync_user(db, uid)
+    assert len(sync.items(db, uid)) == 2
+    unbind(uid)
+    assert not sync.items(db, uid)
+    _bind(uid)
+    status = sync.status(db, uid)
+    assert not status["last_attempt_at"] and not status["last_sync_at"]
+    assert not any(item["items"] for item in status["counts"])
+    assert not sync.items(db, uid)
+    sync.sync_user(db, uid)
+    assert len(sync.items(db, uid)) == 2
+
+
+def test_switch_during_sync_rolls_back_old_binding(synced, db, monkeypatch):
+    from app.core.response import BizError
+    uid, _, _ = synced
+
+    def changed(user_id, args, **kwargs):
+        assert kwargs["binding_id"]
+        if args[0] == "calendar":
+            _bind(uid)
+            return SCHEDULE
+        return TODO
+
+    monkeypatch.setattr(cli, "_run", changed)
+    with pytest.raises(BizError, match="连接已变化"):
+        sync.sync_user(db, uid)
+    assert not sync.items(db, uid)
+    assert not list(db.scalars(select(SysWecomItem).where(SysWecomItem.user_id == uid)))

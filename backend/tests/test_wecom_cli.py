@@ -116,7 +116,7 @@ def test_cli_schema_rejects_unknown_parameters_and_local_file_inputs(connection,
     with pytest.raises(BizError, match="参数格式"):
         business.BusinessExecutor(uid).execute("wecom_cli.doc.search", {"body": {"impersonate": "other"}})
     target = cli.home(uid) / "schemas/doc.search.json"; target.unlink()
-    monkeypatch.setattr(cli, "_run", lambda *args: {"method": "doc.search", "request": {"type": "object", "properties": {"file_path": {"type": "string"}}}})
+    monkeypatch.setattr(cli, "_run", lambda *args, **kwargs: {"method": "doc.search", "request": {"type": "object", "properties": {"file_path": {"type": "string"}}}})
     with pytest.raises(BizError, match="本机文件"):
         cli.method_schema(uid, "doc.search")
 
@@ -217,3 +217,41 @@ def test_untrusted_authorization_link_is_not_returned(connection, monkeypatch):
     with pytest.raises(BizError) as info:
         cli._run(uid, ["doc", "search", "--json", "{}"])
     assert info.value.code != 40301 and "850003" in info.value.message
+
+
+def test_expiry_blocks_existing_actions_until_new_binding(connection, monkeypatch):
+    uid, manifest, _ = connection
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=1, stdout=json.dumps({"errcode": 853004}), stderr=""))
+    with pytest.raises(BizError) as info:
+        cli._run(uid, ["doc", "search"])
+    assert info.value.data["binding_state"] == "expired"
+    assert not cli.status(uid)["available"] and not cli.operations(uid)
+    with pytest.raises(BizError):
+        cli._owned(uid)
+    manifest["binding_id"] = uuid.uuid4().hex
+    private_write(cli.home(uid) / "binding.json", manifest)
+    assert cli.status(uid)["available"]
+
+
+def test_transient_failure_and_per_feature_expiry_do_not_unbind(connection, monkeypatch):
+    uid, manifest, _ = connection
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(["test"], 8)
+
+    monkeypatch.setattr(cli.subprocess, "run", timeout)
+    assert cli.connection_status(uid)["binding_state"] == "unavailable"
+    assert cli.binding(uid)["binding_id"] == manifest["binding_id"]
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=1, stdout=json.dumps({"errcode": 850003}), stderr=""))
+    with pytest.raises(BizError):
+        cli._run(uid, ["doc", "search"])
+    assert cli._owned(uid)["binding_id"] == manifest["binding_id"]
+
+
+def test_model_has_no_raw_identity_tool(connection):
+    uid, manifest, _ = connection
+    manifest["services"].append({"name": "identity", "methods": [{"name": "identity.whoami"}]})
+    private_write(cli.home(uid) / "binding.json", manifest)
+    assert "wecom_cli.identity.whoami" not in cli.operations(uid)

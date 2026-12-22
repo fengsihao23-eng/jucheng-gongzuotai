@@ -9,37 +9,35 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deps import Principal, client_ip, get_principal
-from app.core.response import BizError, ok
+from app.core.response import ok
 
 router = APIRouter(prefix="/wecom-personal", tags=["企业微信个人数据"])
 
 
 @router.post("/bind")
-def bind_start(request: Request, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def bind_start(request: Request, replace: bool = False, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     """为当前账号起一次官方 CLI 扫码会话，返回二维码有效期与状态查询标识。"""
     from app.services import wecom_cli_bind as bind
-    from app.services.wecom_cli_service import binding
-    if binding(p.id):
-        raise BizError(40901, "当前账号已绑定企业微信个人连接；如需更换，请先解除绑定")
-    result = bind.start(p.id)
-    log_op(db, p.id, "wecom_cli.bind_start", "integration", "wecom-cli", after={"session": result["session_id"]},
+    from app.services.wecom_cli_service import account_stamp
+    result = bind.start(p.id, replace=replace, account_stamp=account_stamp(p.user))
+    log_op(db, p.id, "wecom_cli.bind_start", "integration", "wecom-cli", after={"state": result["state"], "replace": replace},
            ip=client_ip(request))
     db.commit()
-    return ok(result)
+    return ok(result, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/bind/{session_id}")
 def bind_status(session_id: str, p: Principal = Depends(get_principal)):
     from app.services import wecom_cli_bind as bind
-    return ok(bind.status(p.id, session_id))
+    return ok(bind.status(p.id, session_id), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/bind/{session_id}/qr")
 def bind_qr(session_id: str, p: Principal = Depends(get_principal)):
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
     from app.services import wecom_cli_bind as bind
-    path = bind.qr_path(p.id, session_id)
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+    return Response(bind.qr_bytes(p.id, session_id), media_type="image/png",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.delete("/bind/{session_id}")
@@ -61,7 +59,7 @@ def unbind(request: Request, p: Principal = Depends(get_principal), db: Session 
 @router.get("/sync")
 def sync_status(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     from app.services import wecom_sync_service
-    return ok(wecom_sync_service.status(db, p.id))
+    return ok(wecom_sync_service.status(db, p.id), headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/sync/run")
@@ -81,4 +79,4 @@ def sync_items(service: str = "", limit: int = 50, p: Principal = Depends(get_pr
     """只返回当前账号自己的数据；管理员也不能通过此接口读取他人内容。"""
     from app.services import wecom_sync_service
     return ok({"items": wecom_sync_service.items(db, p.id, service, limit),
-               "status": wecom_sync_service.status(db, p.id)})
+               "status": wecom_sync_service.status(db, p.id)}, headers={"Cache-Control": "private, no-store"})

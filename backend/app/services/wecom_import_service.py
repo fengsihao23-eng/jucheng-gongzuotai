@@ -80,7 +80,7 @@ def _principal(user_id):
     from app.core.db import SessionLocal
     with SessionLocal() as db:
         user = db.get(SysUser, user_id)
-        if not user or user.status != 1 or user.is_deleted:
+        if not user or user.status != 1 or user.is_deleted or not user.workbench_enabled:
             raise forbidden("账号已停用，不能读取企业微信资料")
         return build_principal(user)
 
@@ -88,7 +88,8 @@ def _principal(user_id):
 def _scope(p):
     return hashlib.sha256(json.dumps({"password": password_version(p.user.password_hash),
         "menus": sorted(p.menus), "buttons": sorted(p.buttons), "dept": p.dept_code,
-        "scope": p.data_scope}, sort_keys=True).encode()).hexdigest()
+        "scope": p.data_scope, "sections": p.sections, "roles": sorted(p.role_codes),
+        "account": p.user.wecom_userid, "enabled": p.workbench_enabled}, sort_keys=True).encode()).hexdigest()
 
 
 def _check(record):
@@ -154,7 +155,7 @@ def parse_link(raw):
 
 
 def status(p):
-    info = cli.status(p.id)
+    info = cli.connection_status(p.id)
     return {**info, "snapshot_notice": "确认导入的是本次读取快照，源文档后续修改不会自动覆盖台账。默认仅本人可见，发布前可再次核对范围。"}
 
 
@@ -204,7 +205,7 @@ def start(p, *, url="", source_id="", table_id=""):
 
 
 def _call(record, method, payload):
-    if time.time() - record["created_at"] > 900:
+    if record.get("state") != "ready" and time.time() - record["created_at"] > 900:
         raise bad_request("本次读取已超过 15 分钟，请缩小源资料后重新预览")
     _check(record)
     result = cli.import_read(record["user_id"], method, payload, record["binding_id"], record["id"])
@@ -374,6 +375,94 @@ def list_sources(p):
     return result
 
 
+def _payload(record):
+    _check(record)
+    try:
+        if record.get("disk"):
+            latest = _call(record, "disk.files.get", {"file_id": record["file_id"]}).get("file", {})
+            if not latest or latest.get("id") != record["file_id"]:
+                raise forbidden("企微原件已不可访问，请重新选择")
+            if record.get("source_updated_at") and latest.get("update_time") != record["source_updated_at"]:
+                raise conflict("企微原件已更新，请重新预览")
+        if record["kind"] in {"doc", "word", "smartpage"}:
+            current_record = dict(record, warnings=[])
+            latest, _ = _document(current_record)
+            if record.get("version") is not None and current_record.get("version") != record["version"]:
+                raise conflict("源文档在预览后更新，请重新读取后确认")
+            current = (f"# {record['title']}\n\n来源：{record.get('url', '')}\n\n" + latest).encode()
+            if hashlib.sha256(current).hexdigest() != record["payload_hash"]:
+                raise conflict("源文档在预览后更新，请重新读取后确认")
+        elif record["kind"] in {"sheet", "smartsheet"}:
+            reader = fmt.smart_table if record["kind"] == "smartsheet" else fmt.online_table
+            result = reader(lambda name, params: _call(record, name, params), dict(record), record["table_id"])
+            if not result:
+                raise conflict("数据表已变化，请重新读取")
+            raw = json.dumps(_raw_value(result[1]), ensure_ascii=False, sort_keys=True).encode()
+            if hashlib.sha256(raw).hexdigest() != record["snapshot_hash"]:
+                raise conflict("源表在预览后更新，请重新读取后确认")
+    finally:
+        _cleanup_cli(record)
+    _check(record)
+    try:
+        payload = _path(record["user_id"], record["id"]).with_suffix(".payload").read_bytes()
+    except OSError:
+        raise conflict("读取记录已失效，请重新预览") from None
+    if hashlib.sha256(payload).hexdigest() != record["payload_hash"]:
+        raise conflict("读取快照已变化，请重新预览")
+    return payload
+
+
+def _selected(p, source_ids):
+    if not 1 <= len(source_ids) <= 20 or len(set(source_ids)) != len(source_ids):
+        raise bad_request("请选择 1 至 20 个不同的企微来源")
+    items, total = [], 0
+    for ident in source_ids:
+        with _locked(p.id, ident):
+            record = _load(p.id, ident)
+            _check(record)
+            if record["state"] != "ready":
+                raise conflict("请选择已完整读取的资料，表格请先选择子表")
+            if record.get("complex_columns"):
+                raise bad_request("该表含附件、公式或关联列，请到资料导入核对列映射，或另选纯数据表")
+            total += record["byte_size"]
+            if total > fmt.MAX_BYTES:
+                raise bad_request("本次企微资料合计超过 50 MB，请分批选择")
+            items.append((record, _payload(record)))
+    for record, _ in items:
+        _check(record)
+    return items
+
+
+def attach(db, p, source_ids, destination, session_id=None):
+    from app.services import hr_roster, roster_cards, xiaoju_business_state as state, xiaoju_sessions
+    from app.services.xiaoju_access import require_access
+    if destination == "roster":
+        hr_roster.require(p)
+    elif destination == "assistant":
+        require_access(p)
+    else:
+        raise bad_request("请选择资料去向")
+    items = _selected(p, source_ids)
+    if destination == "roster":
+        sources = [{"id": record["id"], "binding_id": record["binding_id"]} for record, _ in items]
+        return roster_cards.preview(db, p, files=[(r["filename"], data) for r, data in items], sources=sources)
+    if session_id:
+        xiaoju_sessions.accept_first_binding(p.id, session_id)
+    files = []
+    try:
+        for record, content in items:
+            item = state.upload(p.id, record["filename"], content, wecom_source={
+                "user_id": p.id, "id": record["id"], "binding_id": record["binding_id"], "scope": record["scope"]})
+            files.append(item)
+        return {"files": files}
+    except Exception:
+        # 批量选择失败时，不留下已暂存的部分副本。
+        for f in files:
+            state.path("files", f["id"]).unlink(missing_ok=True)
+            (state.root() / "files" / (f["id"] + ".bin")).unlink(missing_ok=True)
+        raise
+
+
 def confirm(db, p, source_id, purpose=""):
     with _locked(p.id, source_id):
         record = _load(p.id, source_id)
@@ -383,29 +472,7 @@ def confirm(db, p, source_id, purpose=""):
             return batch, True
         if record["state"] != "ready":
             raise conflict("资料尚未完整读取，请核对预览后再导入")
-        # 保存前再次通过原接口核验读取权限，不能只相信一小时前的已授权预览。
-        try:
-            if record.get("disk"):
-                latest = _call(record, "disk.files.get", {"file_id": record["file_id"]}).get("file", {})
-                if record.get("source_updated_at") and latest.get("update_time") != record["source_updated_at"]:
-                    raise conflict("源文件在预览后更新，请重新读取后确认")
-            elif record["kind"] in {"doc", "word"}:
-                latest = _call(record, "doc.contents.get", {"docid": record["docid"], "content_type": "markdown"})
-                if record.get("version") is not None and latest.get("version") != record["version"]:
-                    raise conflict("源文档在预览后更新，请重新读取后确认")
-            elif record["kind"] == "smartpage":
-                latest = _call(record, "smartpage.pages.get", {"docid": record["docid"], "content_type": "markdown"})
-                if record.get("version") is not None and latest.get("rev") != record["version"]:
-                    raise conflict("源智能文档在预览后更新，请重新读取后确认")
-            elif record["kind"] == "smartsheet":
-                _call(record, "smartsheet.records.list", {"docid": record["docid"], "sheet_id": record["table_id"], "limit": 1, "key_type": "field_title"})
-            else:
-                _call(record, "sheet.workbook.get", {"docid": record["docid"]})
-        finally:
-            _cleanup_cli(record)
-        payload = _path(p.id, source_id).with_suffix(".payload").read_bytes()
-        if hashlib.sha256(payload).hexdigest() != record["payload_hash"]:
-            raise conflict("读取快照已变化，请重新预览")
+        payload = _payload(record)
         resource_key = f"{record['kind']}:{record.get('docid') or record.get('file_id')}:{record.get('table_name', '')}"
         if db.bind.dialect.name == "postgresql":
             key = int(hashlib.sha256(f"wecom-import:{p.id}:{resource_key}".encode()).hexdigest()[:15], 16)
@@ -417,7 +484,7 @@ def confirm(db, p, source_id, purpose=""):
         if duplicate:
             record.update(state="imported", batch_id=duplicate.id)
             _save(record)
-            return duplicate, True
+            return import_service._get(db, p, duplicate.id), True
         try:
             batch = import_service.create_many(db, p, payload, record["filename"], purpose or None, channel="wecom", deferred=True)["batches"][0]
         except BizError as error:

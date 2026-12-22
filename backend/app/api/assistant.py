@@ -2,7 +2,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
@@ -81,6 +81,7 @@ class PreviewBody(BaseModel):
 
 class ChatBody(BaseModel):
     web_search: bool = False
+    business_enabled: StrictBool | None = None
     request_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     message: str = Field(min_length=1, max_length=16000)
     context: list[Literal["workbuddy", "wecom", "lemoncloud"]] = Field(default_factory=list, max_length=3)
@@ -110,6 +111,8 @@ def chat(body: ChatBody, p: Principal = Depends(get_principal), db: Session = De
     from app.services.xiaoju_departments import roster_request
     if roster_request(body.message, []):
         raise bad_request("请通过小聚对话的员工档案核对单提交资料")
+    if body.business_enabled is False or body.web_search:
+        raise BizError(50301, "当前模型暂不可用，无法完成本次请求，未调用公司业务或联网检索")
     return ok(service.chat(body.message.strip(), body.context, p, db=db))
 
 
@@ -118,6 +121,8 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
     from app.services.xiaoju_service import create
     reference = None
     if body.reference:
+        if body.reference.source == "business" and body.business_enabled is False:
+            raise bad_request("引用业务回执中的原件需打开「公司业务」")
         from app.services.xiaoju_preview import excerpt
         ref = body.reference
         if ref.source == "workspace" and ref.id != body.session_id:
@@ -130,7 +135,7 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
                      session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id,
-                     web_search=body.web_search))
+                     web_search=body.web_search, business_enabled=body.business_enabled))
 
 
 @router.get("/sessions")

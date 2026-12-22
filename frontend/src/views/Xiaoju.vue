@@ -49,9 +49,9 @@
           <i class="ok" />企业微信个人连接 · {{ catalog.wecom_cli.operations }} 项
           <button type="button" class="link" @click="unbindCli">解除</button>
         </div>
-        <button v-else-if="catalog.wecom_cli" type="button" class="cli" :disabled="bindingLoading" @click="startBind">
-          <i />绑定我的企业微信<span>读取本人待办、日程、文档</span>
-        </button>
+        <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom">
+          <button type="button" class="cli" @click="open"><i />绑定我的企业微信<span>读取本人待办、日程、文档</span></button>
+        </WecomImport>
         <button type="button" class="back" aria-label="关闭小聚" @click="router.push(backTo)">
           <svg viewBox="0 0 20 20" width="14" height="14"><path d="M11.5 5.5L7 10l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
           返回工作台
@@ -88,7 +88,7 @@
             <div class="col">
               <div v-if="loadError" class="load-err"><p>暂时无法连接小聚。</p><el-button @click="loadCatalog">重新加载</el-button></div>
 
-              <div v-else-if="restoring" class="load-err" role="status">正在读取对话…</div>
+              <div v-else-if="opening || restoring" class="load-err" role="status">正在读取对话…</div>
               <section v-else-if="!messages.length && !chatting && !execution" class="hero">
                 <div class="hello">
                   <div class="hero-mark"><XiaojuMark :size="42" /></div>
@@ -203,7 +203,7 @@
             <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 4.5v11M5.5 11L10 15.5 14.5 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
 
-          <footer v-if="messages.length || chatting || execution" class="dock">
+          <footer v-if="!opening && !restoring && (messages.length || chatting || execution)" class="dock">
             <div class="col">
               <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking"
                 :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
@@ -223,27 +223,11 @@
     <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
     <BusinessMenu v-model="businessMenu" :from="backTo" :access="catalog.access" @pick="fillBusinessPrompt" />
 
-    <el-dialog v-model="bindVisible" title="绑定企业微信个人连接" width="min(400px, 92vw)" :close-on-click-modal="false" @closed="closeBind">
-      <div class="bind-body">
-        <p class="jc-small jc-muted">用手机企业微信扫描下方二维码，确认授权后本页会自动完成绑定。凭证只保存在你个人的目录，其他成员不可见。</p>
-        <div v-loading="!bindQr && bindState !== 'ready'" class="bind-qr">
-          <img v-if="bindQr && bindState !== 'ready'" :src="bindQr" alt="企业微信授权二维码" />
-          <div v-else-if="bindState === 'ready'" class="bind-ok">绑定成功 · 已开通 {{ bindOperations }} 项操作</div>
-        </div>
-        <p v-if="bindState === 'pending'" class="jc-small">等待扫码确认… 二维码还剩 {{ bindCountdown }} 秒</p>
-        <p v-else-if="bindState === 'ready'" class="jc-small">现在可以在小聚里问「我有哪些待办」「查看我本周的日程」。</p>
-        <p v-else class="jc-small bind-error">{{ bindMessage || '二维码已失效，请重新获取' }}</p>
-        <a v-if="bindLink && bindState === 'pending'" :href="bindLink" target="_blank" rel="noopener noreferrer" class="jc-small">手机上打不开二维码？点这里打开授权入口 ↗</a>
-      </div>
-      <template #footer>
-        <el-button @click="bindVisible = false">关闭</el-button>
-        <el-button v-if="bindState !== 'ready'" type="primary" :loading="bindingLoading" @click="startBind">重新获取二维码</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
 <script setup>
+import WecomImport from '@/components/WecomImport.vue'
 import { deleteRecord } from '@/composables/useRecordDeletion'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -255,6 +239,7 @@ import PreviewPane from './xiaoju/PreviewPane.vue'
 import ReplyTools from './xiaoju/ReplyTools.vue'
 import FileCards from './xiaoju/FileCards.vue'
 import { useAuth } from '@/store/auth'
+import { useAssistant } from '@/store/assistant'
 import { useXiaoju } from '@/composables/useXiaoju'
 import Composer from './xiaoju/Composer.vue'
 import ProcessBlock from './xiaoju/ProcessBlock.vue'
@@ -276,10 +261,9 @@ const {
   catalog, loadError, chatting, executing, execution, pollError, manualMode, uploading, attachments, businessInput,
   credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, conversations, sessionId,
   selectedModel, selectedThinking, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
-  bindVisible, bindQr, bindState, bindMessage, bindLink, bindOperations, bindCountdown, bindingLoading,
   testing, saving, working,
 } = toRefs(reactive(x))
-const { startBind, closeBind, unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, newConversation,
+const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, newConversation,
   loadConversation, forkConversation, saveConversationOptions, taskFor, cancelExecution, uploadFiles,
   removeAttachment, uploadBusinessFiles, importCredentialFile, navigate, copy, downloadConfig, prepareWorkbuddy, generateCallback,
   copyCallback, configure, init, dispose, refreshConversations } = x
@@ -352,7 +336,7 @@ const groups = computed(() => {
 const suggestions = computed(() => quickActions(auth, catalog.value, backTo.value))
 function chooseSuggestion(item) {
   if (item.upload) businessInput.value?.click()
-  else fillBusinessPrompt(item.text)
+  else fillBusinessPrompt(item.text, !item.personal)
 }
 function focusInput() { nextTick(() => composer.value?.focus()) }
 
@@ -361,8 +345,9 @@ const liveTurn = computed(() => (chatting.value || executing.value || execution.
   messages.value[messages.value.length - 1]?.role === 'user')
 
 function send() { ask(); nextTick(() => composer.value?.focus()) }
-function fillBusinessPrompt(prompt) {
+function fillBusinessPrompt(prompt, business = true) {
   x.webSearch.value = false
+  x.businessEnabled.value = business
   const topic = officeSubject(input.value).trim()
   input.value = topic ? `${topic}\n${prompt}` : prompt
   nextTick(() => composer.value?.focus())
@@ -416,9 +401,13 @@ function onKey(e) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); startNew() }
   else if (e.key === '/' && !panelOpen.value && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) { e.preventDefault(); composer.value?.focus() }
 }
+// 首次恢复历史或抽屉草稿期间，不显示会被初始化覆盖的新会话输入框。
+const opening = ref(Boolean(route.params.id || useAssistant().draftTransfer))
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
-  await init(route.params.id ? String(route.params.id) : '')
+  try { await init(route.params.id ? String(route.params.id) : '') }
+  finally { opening.value = false }
+  if (messages.value.length) scrollDown()
   nextTick(() => composer.value?.focus())
 })
 onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); dispose() })
@@ -563,11 +552,6 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .connection-result { margin-top: 16px; padding: 12px; border: 1px solid var(--jc-line); border-radius: 8px; font-size: 12px; line-height: 1.8; }
 .connection-result.success { border-left: 3px solid var(--jc-up); }
 .connection-result.failure { border-left: 3px solid var(--jc-down); }
-.bind-body { font-size: 12px; line-height: 1.8; }
-.bind-qr { display: grid; place-items: center; min-height: 210px; margin: 14px 0; }
-.bind-qr img { width: 210px; height: 210px; padding: 8px; border: 1px solid var(--jc-line-2); border-radius: 8px; background: #fff; }
-.bind-ok { padding: 16px 20px; border-radius: 8px; background: var(--jc-up-bg); color: var(--jc-up); font-size: 13px; }
-.bind-error { color: var(--jc-down); }
 
 /* ---------- 手机 / 窄屏 ---------- */
 @container chat (max-width: 635px) {

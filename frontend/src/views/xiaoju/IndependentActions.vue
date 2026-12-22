@@ -19,6 +19,7 @@ function choose(item) {
   const content = officeSubject(x.input)
   x.input = item.text + (content && !item.text.endsWith('：') ? '\n' : '') + content
   x.webSearch = Boolean(item.web)
+  x.businessEnabled = false
   emit('focus-input')
 }
 </script>

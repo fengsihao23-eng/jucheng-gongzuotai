@@ -62,11 +62,14 @@ def roster(db, p, message, ids, task_id, session_id):
     from app.services import hr_roster, roster_cards
     hr_roster.require(p)
     args = {}
+    sources = []
     if ids:
         files = []
         size = 0
         for ident in ids:
             meta, path = state.attachment(ident, p.id)
+            if source := meta.get("wecom_source"):
+                sources.append(source)
             size += meta["size"]
             if meta["size"] > hr_roster.MAX_BYTES or size > hr_roster.MAX_TOTAL_BYTES:
                 raise bad_request("人事档案单份不超过 10 MB，合计不超过 50 MB。")
@@ -77,7 +80,7 @@ def roster(db, p, message, ids, task_id, session_id):
         args["files"] = files
     else:
         args["text"] = _person_text(message)
-    return roster_cards.preview(db, p, task_id=task_id, session_id=session_id, **args)
+    return roster_cards.preview(db, p, task_id=task_id, session_id=session_id, sources=sources, **args)
 
 
 def _period(message):

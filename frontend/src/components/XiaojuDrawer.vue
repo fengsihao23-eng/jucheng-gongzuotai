@@ -48,7 +48,7 @@
           type="button"
           class="dr-chip"
           :disabled="busy"
-          @click="fillBusinessPrompt(chip.text)"
+          @click="fillBusinessPrompt(chip.text, !chip.personal)"
         >
           {{ chip.title }}
         </button>
@@ -194,8 +194,9 @@ const currentModelName = computed(() => {
 const businessMenu = ref(false)
 const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
 const contextChips = computed(() => quickActions(auth, catalog.value, route.fullPath, true))
-function fillBusinessPrompt(prompt) {
+function fillBusinessPrompt(prompt, business = true) {
   x.webSearch.value = false
+  x.businessEnabled.value = business
   const topic = officeSubject(input.value).trim()
   input.value = topic ? `${topic}\n${prompt}` : prompt
   focusInput()
@@ -218,7 +219,7 @@ function goFullScreen() {
   const sid = sessionId.value
   const from = route.fullPath
   assistant.draftTransfer = {
-    account: auth.profile?.id, sessionId: sid, text: input.value, webSearch: x.webSearch.value, attachments: [...attachments.value],
+    account: auth.profile?.id, sessionId: sid, text: input.value, webSearch: x.webSearch.value, businessEnabled: x.businessEnabled.value, attachments: [...attachments.value],
     reference: x.reference.value, model: selectedModel.value, thinking: selectedThinking.value,
   }
   visible.value = false
@@ -226,7 +227,7 @@ function goFullScreen() {
 }
 
 watch(visible, async (open) => {
-  if (!open) { businessMenu.value = false; composer.value?.cancelVoice(); x.closePreview(); return }
+  if (!open) { businessMenu.value = false; composer.value?.cancelVoice(); composer.value?.closeImport(); x.closePreview(); return }
   fromPage.value = route.fullPath
   if (!initialized.value) {
     initialized.value = true
@@ -237,7 +238,7 @@ watch(visible, async (open) => {
   if (assistant.drawerPrompt) {
     const q = assistant.drawerPrompt
     assistant.drawerPrompt = ''
-    await ask(q)
+    await ask(q, false, 'prompt', true)
   }
   focusInput()
 }, { immediate: true })

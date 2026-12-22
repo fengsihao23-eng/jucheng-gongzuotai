@@ -70,9 +70,9 @@ export function quickActions(auth, catalog, from, drawer = false) {
   add('/notifications', has('notify.my_expenses'), '我的报销', '核对本人最近的报销状态', Coin, '请按状态整理我最近提交的报销记录及付款情况。')
 
   const common = [
-    { title: '整理周报', desc: '根据你提供的记录生成文稿', icon: Calendar, text: '请根据我提供的工作记录整理一份 Word 周报。缺少的信息先向我确认。' },
-    { title: '准备会议', desc: '将讨论要点整理成议程', icon: Notebook, text: '请把我接下来提供的讨论要点整理成会议议程，列出需要决策的问题。' },
-    { title: '润色文稿', desc: '精简表达并保留原意', icon: Reading, text: '请帮我润色接下来提供的文稿，保留原意、数字和关键日期。' },
+    { personal: true, title: '整理周报', desc: '根据你提供的记录生成文稿', icon: Calendar, text: '请根据我提供的工作记录整理一份 Word 周报。缺少的信息先向我确认。' },
+    { personal: true, title: '准备会议', desc: '将讨论要点整理成议程', icon: Notebook, text: '请把我接下来提供的讨论要点整理成会议议程，列出需要决策的问题。' },
+    { personal: true, title: '润色文稿', desc: '精简表达并保留原意', icon: Reading, text: '请帮我润色接下来提供的文稿，保留原意、数字和关键日期。' },
   ]
   const local = choices.filter(item => item.local)
   const other = choices.filter(item => !item.local)

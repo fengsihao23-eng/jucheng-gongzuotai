@@ -1,27 +1,24 @@
-"""企业微信个人连接自助绑定。
-
-每位员工在小聚里点一次「绑定我的企业微信」，服务端起一次官方 CLI 的扫码会话：
-二维码落在该账号自己的目录，扫码确认后把 CLI 写入的凭证整体落位并生成 binding.json。
-凭证按账号隔离，其他账号无法读取；绑定失败或过期会自动清理，不留半份配置。
-"""
-import fcntl
+"""按登录账号隔离的企业微信扫码会话。替换连接前先在独立目录验证新授权。"""
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from app.core.response import bad_request, conflict, not_found
+from app.core.response import BizError, bad_request, conflict, not_found
 from app.services import wecom_cli_service as cli
 from app.services.xiaoju_tools import private_write
 
-SESSION_TTL = 300          # 二维码有效期（秒）
-QR_TIMEOUT = 30            # 等待 CLI 产出二维码的上限
+SESSION_TTL = 300
+QR_TIMEOUT = 30
 LINK_RE = re.compile(r"https://work\.weixin\.qq\.com/[^\s\"'<>]+")
+_children = {}
+_timers = {}
 
 
 def _root(user_id: int) -> Path:
@@ -32,199 +29,281 @@ def _session_path(user_id: int) -> Path:
     return _root(user_id) / "session.json"
 
 
-def _read(user_id: int) -> dict | None:
+def _read(user_id, *, terminal=False):
+    path = cli.home(user_id) / ".bind-result.json" if terminal else _session_path(user_id)
     try:
-        record = json.loads(_session_path(user_id).read_text())
-    except (OSError, ValueError, TypeError):
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
         return None
-    return record if isinstance(record, dict) else None
+    return record if isinstance(record, dict) and record.get("user_id") == user_id else None
 
 
-def _write(user_id: int, record: dict) -> None:
-    private_write(_session_path(user_id), record)
-
-
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (OSError, ValueError, TypeError):
+def _alive(record):
+    child = _children.get(record["id"])
+    if child:
+        return child.poll() is None
+    pid = record.get("pid")
+    if not isinstance(pid, int) or pid <= 1:
         return False
-    return True
-
-
-def _kill(pid) -> None:
     try:
-        os.killpg(os.getpgid(int(pid)), signal.SIGTERM)
-    except (OSError, ValueError, TypeError):
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except (OSError, ValueError, TypeError):
-            pass
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
-def _env(config_dir: Path) -> dict:
-    env = {key: value for key, value in os.environ.items() if not key.startswith("WECOM_CLI_")}
-    env["WECOM_CLI_CONFIG_DIR"] = str(config_dir)
-    return env
-
-
-def _view(record: dict) -> dict:
-    expires = record.get("started_at", 0) + SESSION_TTL
-    state = record.get("state") or "pending"
-    if state == "pending" and time.time() > expires:
-        state = "expired"
-    return {"session_id": record.get("id"), "state": state, "expires_at": expires,
-            "link": record.get("link") or "", "message": record.get("message") or "",
-            "operations": record.get("operations") or 0, "services": record.get("services") or 0}
-
-
-def _cleanup(user_id: int) -> None:
-    shutil.rmtree(_root(user_id), ignore_errors=True)
-
-
-def _authorized(config_dir: Path) -> bool:
+def _stop(user_id, record):
+    """只停止本次创建的进程。跨进程轮询须核对工作目录，避免停止复用同一个 PID 的其他业务。"""
+    timer = _timers.pop(record["id"], None)
+    if timer:
+        timer.cancel()
+    child = _children.pop(record["id"], None)
+    pid = record.get("pid")
+    if not isinstance(pid, int) or pid <= 1:
+        return
     try:
-        result = subprocess.run([str(cli.launcher()), "auth", "show", "--status"], capture_output=True,
-                                text=True, timeout=20, env=_env(config_dir))
+        if child:
+            if child.pid != pid or child.poll() is not None:
+                return
+        elif not Path(f"/proc/{pid}/cwd").samefile(_root(user_id) / "work"):
+            return
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGTERM)
+        if child:
+            child.wait(timeout=1)
     except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _view(record):
+    pending = record["state"] == "pending"
+    return {"session_id": record["id"], "state": record["state"],
+            "expires_at": record["started_at"] + SESSION_TTL if pending else 0,
+            "link": record.get("link", "") if pending else "", "message": record.get("message", ""),
+            "operations": record.get("operations", 0), "services": record.get("services", 0),
+            "identity_verified": bool(record.get("identity_verified")), "reused": bool(record.get("reused"))}
+
+
+def _finish(user_id, record, state, message, **extra):
+    _stop(user_id, record)
+    result = {"id": record["id"], "user_id": user_id, "state": state, "message": message, **extra}
+    private_write(cli.home(user_id) / ".bind-result.json", result)
+    shutil.rmtree(_root(user_id), ignore_errors=True)
+    return _view(result)
+
+
+def _expired(record):
+    return time.time() >= record["started_at"] + SESSION_TTL
+
+
+def _expire(user_id, record):
+    return _finish(user_id, record, "expired", "二维码已过期，请重新获取。")
+
+
+def _watch(user_id, session, folder):
+    # 浏览器关闭后无人轮询也要清理二维码。其他 worker 完成或取消时只回收本机进程对象。
+    _timers.pop(session, None)
+    if cli.home(user_id) != folder:
+        _children.pop(session, None)
+        return
+    with cli.connection_lock(user_id):
+        record = _read(user_id)
+        if record and record["id"] == session and _expired(record):
+            _expire(user_id, record)
+        _children.pop(session, None)
+
+
+def _authorized(config_dir):
+    try:
+        cli._probe(config_dir, ["auth", "show", "--status"])
+        return True
+    except BizError:
         return False
-    return "authorized" in (result.stdout or "").lower()
 
 
-def _services(config_dir: Path) -> list:
-    result = subprocess.run([str(cli.launcher()), "schema", "list"], capture_output=True, text=True,
-                            timeout=40, env=_env(config_dir))
-    data = json.loads(result.stdout or "null")
-    if not isinstance(data, list):
-        raise ValueError("服务目录格式异常")
-    return data
+def _services(config):
+    try:
+        result = subprocess.run([str(cli.launcher()), "schema", "list"], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=12, cwd=config, env=cli.cli_env(config))
+        data = json.loads(result.stdout)
+        if (result.returncode or not isinstance(data, list) or not data
+                or not all(isinstance(s, dict) and isinstance(s.get("name"), str)
+                           and isinstance(s.get("methods"), list) and all(isinstance(m, dict)
+                           and isinstance(m.get("name"), str) for m in s["methods"]) for s in data)):
+            raise ValueError()
+        return data
+    except (subprocess.TimeoutExpired, OSError, TypeError, ValueError):
+        raise cli.connection_error("unavailable") from None
 
 
-def _finalize(user_id: int, record: dict) -> dict:
-    """把扫码会话里的凭证整体落位，生成 binding.json。"""
-    bind = _root(user_id)
-    config = bind / "config"
-    if not (config / "credentials.enc").is_file():
-        raise bad_request("企业微信尚未完成授权，请重新扫码")
+def _finalize(user_id, record):
+    stage = _root(user_id)
+    config = stage / "config"
+    cli._probe(config, ["auth", "show", "--status"])
     services = _services(config)
-    target = cli.home(user_id) / "config"
-    if target.exists():
-        shutil.move(str(target), str(cli.home(user_id) / f"config.bak-{int(time.time())}"))
-    shutil.move(str(config), str(target))
+    verified = cli.check_identity(config, services, user_id)
+    if _expired(record):
+        return _expire(user_id, record)
+    if cli.requires_password_change(user_id):
+        raise cli.connection_error("password_required")
+    if not cli.account_matches(user_id, record):
+        raise cli.connection_error("identity_mismatch")
+    target, prior = cli.home(user_id) / "config", stage / "previous"
     document = {"user_id": user_id, "binding_id": uuid.uuid4().hex, "services": services,
-                "created_at": time.time(), "source": "self-service"}
-    private_write(cli.home(user_id) / "binding.json", document)
-    record.update(state="ready", message="企业微信个人连接已绑定", operations=len(cli.eligible_methods(document)),
-                  services=len(services))
-    shutil.rmtree(bind, ignore_errors=True)
-    return {"session_id": record.get("id"), "state": "ready", "expires_at": 0, "link": "",
-            "message": record["message"], "operations": record["operations"], "services": record["services"]}
+                "identity_verified": verified, "keyring": not (config / ".encryption_key").is_file(),
+                "created_at": time.time(), "source": "self-service", "session_id": record["id"],
+                "account_stamp": record.get("account_stamp")}
+    # 所有验证完成再换位；持锁至清单原子写入完成。失败时还原原连接，绝不主动解绑。
+    if target.exists():
+        target.rename(prior)
+    try:
+        config.rename(target)
+        private_write(cli.home(user_id) / "binding.json", document)
+    except OSError:
+        if target.exists():
+            target.rename(config)
+        if prior.exists():
+            prior.rename(target)
+        raise cli.connection_error("unavailable") from None
+    return _finish(user_id, record, "ready", "企业微信个人连接已绑定", identity_verified=verified,
+                   operations=len(cli.eligible_methods(document)), services=len(services))
 
 
-def start(user_id: int) -> dict:
-    launcher = cli.launcher()
-    if not launcher.is_file():
-        raise bad_request("服务器未安装企业微信 CLI，请联系管理员")
-    cli.home(user_id).mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (cli.home(user_id) / ".bind.lock").open("a") as guard:
-        os.chmod(guard.name, 0o600)
-        fcntl.flock(guard, fcntl.LOCK_EX)
+def _poll(user_id, record):
+    if _expired(record):
+        return _expire(user_id, record)
+    if not cli.account_matches(user_id, record):
+        return _finish(user_id, record, "failed", cli.MESSAGES["identity_mismatch"])
+    if (_root(user_id) / "config" / "credentials.enc").is_file():
+        try:
+            return _finalize(user_id, record)
+        except BizError as error:
+            if error.data and error.data.get("binding_state") == "unavailable":
+                return _view({**record, "message": "企业微信暂时不可达，正在重试授权核验。"})
+            return _finish(user_id, record, "failed", error.message)
+    if not _alive(record):
+        return _finish(user_id, record, "failed", "扫码已取消或授权未完成，请重新获取二维码。")
+    return _view(record)
+
+
+def start(user_id: int, *, replace=False, account_stamp=None) -> dict:
+    with cli.connection_lock(user_id):
+        if cli.requires_password_change(user_id):
+            raise cli.connection_error("password_required")
+        if not cli.launcher().is_file():
+            raise bad_request("服务器未安装企业微信 CLI，请联系管理员")
         current = _read(user_id)
-        if current and current.get("state") == "pending" and _alive(current.get("pid")):
-            if time.time() < current.get("started_at", 0) + SESSION_TTL:
-                return _view(current)
-            _kill(current.get("pid"))
-        _cleanup(user_id)
-        bind = _root(user_id)
-        config, work = bind / "config", bind / "work"
-        for folder in (bind, config, work):
+        if current:
+            found = _poll(user_id, current)
+            if found["state"] in ("pending", "ready"):
+                return found
+        if not replace and cli.binding(user_id):
+            info = cli.checked_status(user_id)
+            if info["available"]:
+                session = cli.binding(user_id).get("session_id") or uuid.uuid4().hex
+                return _finish(user_id, {"id": session}, "ready", "已复用当前账号的企业微信连接",
+                               reused=True, operations=info["operations"], services=info["services"],
+                               identity_verified=info["identity_verified"])
+            if info["binding_state"] not in ("expired", "identity_mismatch"):
+                raise cli.connection_error(info["binding_state"])
+        stage = _root(user_id)
+        shutil.rmtree(stage, ignore_errors=True)
+        config, work = stage / "config", stage / "work"
+        for folder in (cli.home(user_id), stage, config, work):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = work / "bind.log"
-        with log_path.open("w") as log:
-            try:
-                process = subprocess.Popen(
-                    [str(launcher), "auth", "init", "--noninteractive", "--no-browser", "--output-qrcode", "qr.png"],
-                    cwd=work, env=_env(config), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True)
-            except OSError:
-                shutil.rmtree(bind, ignore_errors=True)
-                raise bad_request("企业微信 CLI 无法启动，请检查服务器运行环境") from None
-        deadline = time.time() + QR_TIMEOUT
-        while time.time() < deadline:
-            if (work / "qr.png").is_file() and (work / "qr.png").stat().st_size > 512:
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(0.4)
-        qr = work / "qr.png"
-        if not qr.is_file() or qr.stat().st_size <= 512:
-            _kill(process.pid)
-            shutil.rmtree(bind, ignore_errors=True)
-            raise bad_request("未能获取企业微信授权二维码，请稍后重试")
+        record = {"id": uuid.uuid4().hex, "state": "pending", "started_at": time.time(),
+                  "user_id": user_id, "account_stamp": account_stamp}
         try:
+            with log_path.open("w") as log:
+                os.fchmod(log.fileno(), 0o600)
+                process = subprocess.Popen(
+                    [str(cli.launcher()), "auth", "init", "--noninteractive", "--no-browser", "--output-qrcode", "qr.png"],
+                    cwd=work, env=cli.cli_env(config), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    start_new_session=True)
+            _children[record["id"]] = process
+            record["pid"] = process.pid
+            deadline = time.monotonic() + QR_TIMEOUT
+            qr = work / "qr.png"
+            while time.monotonic() < deadline:
+                if qr.is_file() and qr.stat().st_size > 512:
+                    break
+                if process.poll() is not None:
+                    break
+                time.sleep(0.15)
+            if not qr.is_file() or qr.stat().st_size <= 512:
+                raise OSError()
+            qr.chmod(0o600)
             match = LINK_RE.search(log_path.read_text(errors="ignore"))
-            link = match.group(0) if match else ""
+            record["link"] = match.group(0) if match else ""
+            private_write(_session_path(user_id), record)
         except OSError:
-            link = ""
-        record = {"id": uuid.uuid4().hex, "pid": process.pid, "state": "pending", "started_at": time.time(),
-                  "link": link, "user_id": user_id}
-        _write(user_id, record)
+            _stop(user_id, record)
+            shutil.rmtree(stage, ignore_errors=True)
+            raise bad_request("未能获取企业微信授权二维码，请稍后重试") from None
+        timer = threading.Timer(SESSION_TTL, _watch, (user_id, record["id"], cli.home(user_id)))
+        timer.daemon = True
+        _timers[record["id"]] = timer
+        timer.start()
         return _view(record)
 
 
 def status(user_id: int, session_id: str) -> dict:
-    record = _read(user_id)
-    if not record or record.get("id") != session_id:
-        # 落位后会话目录已清理；只要本人已有绑定，就按已就绪返回，避免轮询竞态报错。
-        document = cli.binding(user_id)
-        if document:
-            return {"session_id": session_id, "state": "ready", "expires_at": 0, "link": "",
-                    "message": "企业微信个人连接已绑定", "operations": len(cli.eligible_methods(document)),
-                    "services": len(document.get("services", []))}
+    with cli.connection_lock(user_id):
+        record = _read(user_id)
+        if record and record["id"] == session_id:
+            return _poll(user_id, record)
+        done = _read(user_id, terminal=True)
+        if done and done["id"] == session_id:
+            if done["state"] == "ready":
+                info = cli.status(user_id)
+                if not info["available"]:
+                    return _view({**done, "state": "failed", "message": info["message"], "identity_verified": False})
+            return _view(done)
         raise not_found("企业微信绑定会话")
-    if record.get("state") == "ready":
-        return _view(record)
-    bind = _root(user_id)
-    if (bind / "config" / "credentials.enc").is_file() and _authorized(bind / "config"):
-        return _finalize(user_id, record)
-    if not _alive(record.get("pid")):
-        record.update(state="failed", message="扫码已取消或授权未完成，请重新获取二维码")
-        _write(user_id, record)
-        _kill(record.get("pid"))
-        return _view(record)
-    if time.time() > record.get("started_at", 0) + SESSION_TTL:
-        _kill(record.get("pid"))
-        record.update(state="expired", message="二维码已过期，请重新获取")
-        _write(user_id, record)
-        return _view(record)
-    return _view(record)
 
 
-def qr_path(user_id: int, session_id: str) -> Path:
+def _qr_path(user_id, session_id):
     record = _read(user_id)
-    if not record or record.get("id") != session_id:
+    if (not record or record["id"] != session_id or record.get("state") != "pending"
+            or not cli.account_matches(user_id, record)):
         raise not_found("企业微信绑定会话")
+    if _expired(record):
+        _expire(user_id, record)
+        raise not_found("二维码")
     path = _root(user_id) / "work" / "qr.png"
     if not path.is_file():
         raise not_found("二维码")
     return path
 
 
+def qr_path(user_id: int, session_id: str) -> Path:
+    with cli.connection_lock(user_id):
+        return _qr_path(user_id, session_id)
+
+
+def qr_bytes(user_id, session_id):
+    with cli.connection_lock(user_id):
+        return _qr_path(user_id, session_id).read_bytes()
+
+
 def cancel(user_id: int, session_id: str) -> dict:
-    record = _read(user_id)
-    if not record or record.get("id") != session_id:
+    with cli.connection_lock(user_id):
+        record = _read(user_id)
+        if record and record["id"] == session_id:
+            return _finish(user_id, record, "cancelled", "已取消本次扫码。")
+        done = _read(user_id, terminal=True)
+        if done and done["id"] == session_id:
+            return _view(done)
         raise not_found("企业微信绑定会话")
-    _kill(record.get("pid"))
-    _cleanup(user_id)
-    return {"session_id": session_id, "state": "cancelled"}
 
 
 def unbind(user_id: int) -> dict:
-    """解除本人绑定：删除凭证与目录，不影响其他账号。"""
-    document = cli.binding(user_id)
-    if not document:
-        raise conflict("当前账号尚未绑定企业微信个人连接")
-    _kill((_read(user_id) or {}).get("pid"))
-    _cleanup(user_id)
-    shutil.rmtree(cli.home(user_id), ignore_errors=True)
-    return {"state": "unbound"}
+    with cli.connection_lock(user_id):
+        record = _read(user_id)
+        if not (cli.home(user_id) / "binding.json").exists() and not record:
+            raise conflict("当前账号尚未绑定企业微信个人连接")
+        if record:
+            _stop(user_id, record)
+        shutil.rmtree(cli.home(user_id))
+        return {"state": "unbound"}

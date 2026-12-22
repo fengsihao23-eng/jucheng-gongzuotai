@@ -54,6 +54,10 @@ def _read(db, p, ident):
     if scope(p) != row["scope"]:
         raise forbidden("账号权限已变化，请重新整理")
     if row["state"] == "pending":
+        if row.get("wecom_sources"):
+            from app.services import wecom_cli_service
+            for ref in row["wecom_sources"]:
+                wecom_cli_service._owned(p.id, ref["binding_id"])
         # 提交已完成但客户端断开或进程重启，也不再次写入。
         receipt = db.scalar(select(LogOperation).where(LogOperation.user_id == p.id,
             LogOperation.action == "hr.roster.commit", LogOperation.target_type == "roster_card",
@@ -74,12 +78,12 @@ def _require_current(db, p, row):
         raise conflict("员工记录或可见范围已变化，请重新预览")
 
 
-def preview(db, p, *, task_id=None, session_id=None, **kwargs):
+def preview(db, p, *, task_id=None, session_id=None, sources=None, **kwargs):
     from app.services import hr_roster
     hr_roster.require(p)
     plan = hr_roster.plan(db, p, **kwargs)
     baseline = plan["revision"]
-    row = {"id": uuid.uuid4().hex, "owner": p.id, "scope": scope(p), "plan": plan,
+    row = {"id": uuid.uuid4().hex, "owner": p.id, "wecom_sources": sources or [], "scope": scope(p), "plan": plan,
            "state": "pending", "task_id": task_id, "session_id": session_id, "baseline": baseline,
            "revision": uuid.uuid4().hex, "expires_at": int(time.time()) + TTL}
     _store(row)
@@ -129,6 +133,9 @@ def confirm(db, p, ident, revision, approve, ip=None):
             if plan.get("errors") or plan.get("error_count") or not (plan["create_count"] or plan["update_count"]):
                 raise bad_request("请先解决表格中的错误，并核对需要写入的变更")
             _require_current(db, p, row)
+            if row.get("wecom_sources"):
+                from app.services import wecom_import_service as external
+                external._selected(p, [item["id"] for item in row["wecom_sources"]])
             result = hr_roster.apply(db, p, plan)
             counts = {k: result[k] for k in ("create_count", "update_count", "unchanged_count")}
             log_op(db, p.id, "hr.roster.commit", "roster_card", ident, after=counts, ip=ip)

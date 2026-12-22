@@ -58,7 +58,7 @@ def locked(key):
         yield
 
 
-def upload(user_id, filename, content, content_type=None):
+def upload(user_id, filename, content, content_type=None, *, wecom_source=None):
     filename = Path(filename.replace("\\", "/")).name.replace("\x00", "").strip()
     if not filename or Path(filename).suffix.lower() not in FILE_TYPES:
         raise bad_request("请上传 Excel、CSV、Word、PDF 等业务文件；接入密钥请使用管理员的凭证导入入口")
@@ -77,6 +77,8 @@ def upload(user_id, filename, content, content_type=None):
     record = {"id": record_id, "user_id": user_id, "filename": filename, "size": len(content),
               "content_type": content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream",
               "sha256": hashlib.sha256(content).hexdigest(), "created_at": time.time()}
+    if wecom_source:
+        record["wecom_source"] = wecom_source
     if personnel:
         record.update(personnel=True, owner_scope=roster_cards.scope(p))
     write("files", record)
@@ -89,6 +91,11 @@ def file_view(record):
 
 def attachment(record_id, user_id):
     record = read("files", record_id, user_id)
+    if source := record.get("wecom_source"):
+        from app.services import wecom_import_service as external
+        if source["user_id"] != user_id:
+            raise forbidden("资料不属于当前账号")
+        external._check(source)
     if record.get("personnel"):
         from app.services import hr_roster, roster_cards
         from app.services.xiaoju_business import principal

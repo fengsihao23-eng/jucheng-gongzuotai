@@ -5,12 +5,13 @@
       desc="小聚可核对重复数据、整理文件和压缩包。请先核对清单中的去向与影响，确认后再导入。" />
 
     <ArchiveNotice />
-    <WecomImport :purpose="purpose" @imported="externalImported" />
+    <WecomImport :purpose="purpose" :intelligent="limits.agent_available !== false" @imported="externalImported" />
 
     <el-alert type="info" :closable="false" class="mt-16" title="小聚整理完成后会弹出清单，你确认后才会写入业务数据。扫描件和图片使用公司配置的模型识别。" />
 
     <div class="drop jc-card" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop" @click="input.click()">
       <input ref="input" type="file" multiple hidden @change="onPick" />
+      <LocalFolderPicker mode="imports" :disabled="busy || !current() || queue.some(q => !q.error && !q.ids)" @picked="upload" />
       <div class="t">{{ narrow ? '点击选择文件（可多选）' : '拖拽文件到这里，或点击选择（可多选）' }}</div>
       <div class="jc-muted jc-small">表格、Word、PDF、PPT、文本、图片：单文件 ≤ 50MB；ZIP 压缩包 ≤ {{ Math.floor(limits.zip_bytes / 1024 / 1024) }}MB，最多 {{ limits.zip_files }} 个文件，解压后 ≤ 2GB</div>
       <div class="jc-muted jc-small mt-4">扫描版 PDF 和图片由大模型逐页识别，不使用传统 OCR：识别结果会标注「扫描识别」，金额、编号、日期、签章页请对照原件核对后再入库。旧版 doc/xls/ppt 请先另存为新格式。</div>
@@ -186,6 +187,7 @@ import { datetime } from '@/utils/format'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 import KbDocForm from '@/components/KbDocForm.vue'
 import ArchiveNotice from '@/components/ArchiveNotice.vue'
+import LocalFolderPicker from '@/components/LocalFolderPicker.vue'
 import { documentScope, validScope } from './kb/library'
 import WecomImport from '@/components/WecomImport.vue'
 import ImportDecision from '@/components/ImportDecision.vue'

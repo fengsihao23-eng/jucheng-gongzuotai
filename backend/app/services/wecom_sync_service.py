@@ -34,8 +34,21 @@ def _read_stamp(user_id: int) -> dict:
         return {}
 
 
-def _write_stamp(user_id: int, result: dict) -> None:
-    private_write(_stamp_path(user_id), {"at": time.time(), "result": result})
+def _write_stamp(user_id: int, result: dict, binding_id: str) -> None:
+    private_write(_stamp_path(user_id), {"at": time.time(), "result": result, "binding_id": binding_id})
+
+
+def _active_binding(user_id):
+    doc = cli.binding(user_id)
+    if not doc or not cli.status(user_id)["available"]:
+        return None
+    return doc["binding_id"]
+
+
+def _current_items(user_id, binding_id):
+    if not binding_id:
+        return False
+    return (SysWecomItem.user_id == user_id) & (SysWecomItem.payload["_binding_id"].as_string() == binding_id)
 
 
 def puller(name):
@@ -78,10 +91,10 @@ def _moment(value) -> datetime | None:
 
 
 @puller("todo")
-def _todos(user_id: int) -> list[dict]:
+def _todos(user_id: int, binding_id) -> list[dict]:
     body, items = {}, []
     for _ in range(6):
-        data = cli._run(user_id, ["todo", "list", "--json", json.dumps(body, ensure_ascii=False)])
+        data = cli._run(user_id, ["todo", "list", "--json", json.dumps(body, ensure_ascii=False)], binding_id=binding_id)
         for item in data.get("items") or []:
             items.append({"external_id": str(item.get("todo_id") or ""), "title": item.get("title") or "未命名待办",
                           "summary": item.get("description"), "status": item.get("status") or item.get("user_status"),
@@ -94,11 +107,11 @@ def _todos(user_id: int) -> list[dict]:
 
 
 @puller("calendar")
-def _schedules(user_id: int) -> list[dict]:
+def _schedules(user_id: int, binding_id) -> list[dict]:
     begin = (now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
     end = (now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
     data = cli._run(user_id, ["calendar", "schedules", "list", "--json",
-                              json.dumps({"begin_time": begin, "end_time": end}, ensure_ascii=False)])
+                              json.dumps({"begin_time": begin, "end_time": end}, ensure_ascii=False)], binding_id=binding_id)
     items = []
     for item in data.get("schedule_list") or []:
         meeting = item.get("meeting") if isinstance(item.get("meeting"), dict) else {}
@@ -110,13 +123,17 @@ def _schedules(user_id: int) -> list[dict]:
 
 
 def sync_user(db: Session, user_id: int) -> dict:
-    if not cli.binding(user_id):
-        return {"skipped": True, "message": "该账号尚未绑定企业微信个人连接"}
+    binding_id = _active_binding(user_id)
+    if not binding_id:
+        return {"skipped": True, "message": cli.status(user_id)["message"]}
     result: dict = {}
     for service, pull in PULLERS.items():
         try:
-            items = pull(user_id)
+            items = pull(user_id, binding_id)
         except BizError as error:
+            if isinstance(error.data, dict) and error.data.get("binding_state") in ("expired", "identity_mismatch"):
+                db.rollback()
+                raise
             result[service] = {"error": error.message}
             continue
         rows = {row.external_id: row for row in db.scalars(
@@ -136,15 +153,19 @@ def sync_user(db: Session, user_id: int) -> dict:
                 updated += 1
             row.title, row.summary, row.status = item["title"][:200], (item["summary"] or None), item["status"]
             row.starts_at, row.ends_at, row.link = item["starts_at"], item["ends_at"], item["link"]
-            row.payload, row.synced_at = item["payload"], now()
+            row.payload, row.synced_at = {**item["payload"], "_binding_id": binding_id}, now()
         if service == "todo":
             # 待办返回的是全量列表：本次没有返回的，标记为已移除，不做物理删除。
             for ident, row in rows.items():
-                if ident not in seen and row.status != "removed":
+                if ident not in seen and row.status != "removed" and (row.payload or {}).get("_binding_id") == binding_id:
                     row.status, row.synced_at = "removed", now()
         result[service] = {"items": len(items), "created": created, "updated": updated}
-    db.commit()
-    _write_stamp(user_id, result)
+    with cli.connection_lock(user_id, shared=True):
+        if _active_binding(user_id) != binding_id:
+            db.rollback()
+            raise BizError(40901, "企业微信连接已变化，本次同步已停止。")
+        db.commit()
+        _write_stamp(user_id, result, binding_id)
     return result
 
 
@@ -168,10 +189,14 @@ def sync_all(db: Session) -> dict:
 
 
 def status(db: Session, user_id: int) -> dict:
+    binding_id = _active_binding(user_id)
+    current = _current_items(user_id, binding_id)
     counts = dict(db.execute(select(SysWecomItem.service, func.count()).where(
-        SysWecomItem.user_id == user_id, SysWecomItem.status != "removed").group_by(SysWecomItem.service)).all())
-    last = db.scalar(select(func.max(SysWecomItem.synced_at)).where(SysWecomItem.user_id == user_id))
+        current, SysWecomItem.status != "removed").group_by(SysWecomItem.service)).all())
+    last = db.scalar(select(func.max(SysWecomItem.synced_at)).where(current))
     stamp = _read_stamp(user_id)
+    if not binding_id or stamp.get("binding_id") != binding_id:
+        stamp = {}
     stamped = datetime.fromtimestamp(stamp["at"], TZ) if isinstance(stamp.get("at"), (int, float)) else None
     checks = stamp.get("result") or {}
     def outcome(key):
@@ -184,19 +209,23 @@ def status(db: Session, user_id: int) -> dict:
 
     success = stamped if any(outcome(key) == "ok" for key in SERVICES) else None
     last_sync = max([value for value in (last, success) if value], default=None)
-    return {"bound": bool(cli.binding(user_id)), "last_sync_at": last_sync, "last_attempt_at": stamped,
+    return {"bound": bool(binding_id), "last_sync_at": last_sync, "last_attempt_at": stamped,
             "counts": [{"service": key, "name": SERVICES[key], "items": counts.get(key, 0),
                         "last_result": outcome(key)} for key in SERVICES],
             "note": "绑定后立即同步，此后每 2 小时增量刷新"}
 
 
 def items(db: Session, user_id: int, service: str = "", limit: int = 50) -> list[dict]:
-    query = select(SysWecomItem).where(SysWecomItem.user_id == user_id,
-                                       SysWecomItem.status != "removed")
+    binding_id = _active_binding(user_id)
+    if not binding_id:
+        return []
+    query = select(SysWecomItem).where(_current_items(user_id, binding_id), SysWecomItem.status != "removed")
     if service:
         query = query.where(SysWecomItem.service == service)
     rows = db.scalars(query.order_by(SysWecomItem.starts_at.desc().nullslast(),
                                      SysWecomItem.synced_at.desc()).limit(min(limit, 100))).all()
+    if _active_binding(user_id) != binding_id:
+        return []
     return [{"id": row.id, "service": row.service, "title": row.title, "summary": row.summary,
              "status": row.status, "starts_at": row.starts_at, "ends_at": row.ends_at,
              "link": row.link, "synced_at": row.synced_at} for row in rows]
