@@ -42,7 +42,7 @@ assert ("x-jc-bridge: active" in head.lower())==(sys.argv[2]=="bridge")' "$1" "$
 drain() {
     # Old workers finish in-flight streams before the corresponding API is stopped.
     for _ in $(seq 1 200); do
-        workers=$(docker top "$gateway" -eo args) || return 1
+        workers=$(docker top "$gateway" -eo pid,args) || return 1
         if [[ "$workers" != *"worker process is shutting down"* ]]; then return 0; fi
         sleep 5
     done
@@ -93,6 +93,7 @@ on_exit() {
 }
 trap on_exit EXIT
 health "$api" "$old"
+docker top "$gateway" -eo pid,args >/dev/null
 wait_gateway "$old" main
 docker exec "$gateway" nginx -t
 docker exec "$gateway" sh -eu -c '
