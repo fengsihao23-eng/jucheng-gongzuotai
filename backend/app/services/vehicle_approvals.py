@@ -20,7 +20,8 @@ CHECKED = "vehicle_checked_at"
 _PROVINCE = "[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领]"
 _BODY = "[A-Z0-9]{4,5}[A-Z0-9挂学警港澳领使]"
 _FULL = re.compile(_PROVINCE + "[A-Z]" + _BODY)
-_IN_TEXT = re.compile(_PROVINCE + r"\s*[A-Z][\s.·•-]*" + _BODY + r"(?=ETC|[^A-Z0-9]|$)")
+_IN_TEXT = re.compile(_PROVINCE + r"\s*[A-Z][\s.·•-]*(?:" + _BODY
+                      + r"|[A-Z0-9]{1,2}\s+[0-9]{4})(?=ETC|[^A-Z0-9]|$)")
 _TAIL = re.compile(r"(?:车牌(?:号|尾号)?|车辆尾号)\s*[:为]?\s*([A-Z0-9]{3,5})(?![A-Z0-9])")
 _PLATE_FIELDS = ("车牌", "车牌号", "车牌号码", "车辆车牌", "车辆车牌号", "车牌尾号", "加油车牌", "备注(用车备注车牌号)")
 _TYPES = ("费用类型", "费用类别", "行政费用类型", "行政费用类别")
@@ -153,7 +154,7 @@ def _expense_details(fields):
     return category, plates, amount, reason
 
 
-def parse(row):
+def parse(row, *, with_evidence=False):
     """解析一条 SyncWecomApproval 或 ApprovalDto。状态和申请金额分开，只有 2 计入已批。"""
     template = _text(getattr(row, "sp_name", None))
     if template not in TEMPLATES:
@@ -186,7 +187,13 @@ def parse(row):
             return None
         odo_keys = ("车辆当前里程数", "车辆当前里程") if kind == "fuel" else ("车辆当前里程", "车辆当前里程数")
         odometer = _number(_pick(fields, *odo_keys))
-        plates = _plate_candidates(fields, note + " " + _pick(fields, "备注"))
+        remark = _pick(fields, "备注")
+        plates = _plate_candidates(fields, note + " " + remark)
+        # 旧版用车申请将车牌尾号单独放在备注中，费用备注里的金额不按车牌解释。
+        if kind == "use" and not plates and re.fullmatch(r"[A-Za-z0-9]{3,5}", remark):
+            tail = normalize_plate(remark)
+            if tail:
+                plates.add(tail)
     else:
         if template == PAYMENT and _pick(fields, "费用支付类型") != "行政费用支付":
             return None
@@ -197,7 +204,7 @@ def parse(row):
         kind = "expense"
         occurred = _day(_pick(fields, "支付日期", "付款日期", "费用日期", "发生日期")) or applied_on
     plate = _one_plate(plates)
-    return {"sp_no": row.sp_no, "template": template, "kind": kind, "category": category, "plate": plate,
+    item = {"sp_no": row.sp_no, "template": template, "kind": kind, "category": category, "plate": plate,
             "plate_ambiguous": bool(plates and not plate), "applicant_userid": getattr(row, "applicant_userid", None) or "",
             "operator": _safe(_pick(fields, "使用人", "用车人", "驾驶人"), 64),
             "department": _safe(_pick(fields, "使用部门", "用车部门"), 64),
@@ -206,6 +213,10 @@ def parse(row):
             "applied_on": applied_on, "occurred_on": occurred, "start_on": start, "end_on": end,
             "amount": amount, "approved_amount": amount if status == 2 else None,
             "distance_km": km, "odometer": odometer, "note": _safe(note)}
+    if with_evidence:
+        item["_plates"] = sorted(plates)
+        item["_fields"] = fields
+    return item
 
 
 def candidate_filter():

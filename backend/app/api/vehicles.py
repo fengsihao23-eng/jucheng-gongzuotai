@@ -10,7 +10,7 @@ from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deps import Principal, client_ip
 from app.core.response import ok
-from app.services import vehicle_service as svc, vehicle_report as report
+from app.services import vehicle_intake, vehicle_service as svc, vehicle_report as report
 
 router = APIRouter(prefix="/hr/vehicles", tags=["车辆管理"])
 Read = _access("vehicles")
@@ -86,6 +86,34 @@ def link_approval(sp_no:str, body:svc.Association, request:Request, p:Principal=
            after={"vehicle_id":out["vehicle_id"],"match":out["match"]},ip=client_ip(request))
     db.commit()
     return ok(out)
+
+
+@router.get("/intake")
+def intake(p: Principal = Match, db: Session = DB):
+    return ok(vehicle_intake.review(db, p))
+
+
+@router.get("/intake/summary")
+def intake_summary(p: Principal = Match, db: Session = DB):
+    result = vehicle_intake.review(db, p)
+    groups = result.pop("groups")
+    return ok({**result, "incomplete": sum(g["kind"] == "profile" for g in groups)})
+
+
+@router.post("/intake/run")
+def run_intake(p: Principal = Match, db: Session = DB):
+    result = vehicle_intake.organize(db, p)
+    plan = vehicle_intake.review(db, p, created=result["created"])
+    log_op(db, p.id, "hr.vehicle.intake.run", "hr_vehicle", after=result)
+    db.commit()
+    return ok(plan)
+
+
+@router.post("/intake/confirm")
+def confirm_intake(body: vehicle_intake.Confirmation, p: Principal = Match, db: Session = DB):
+    result = vehicle_intake.confirm(db, p, body)
+    db.commit()
+    return ok(result)
 
 
 @router.get("/{vehicle_id}")

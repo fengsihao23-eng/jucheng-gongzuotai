@@ -18,7 +18,7 @@ from app.services import wecom_sync_agent as agent, wecom_sync_catalog as catalo
 from app.services import wecom_sync_mapping as mapping, wecom_sync_reader as reader
 
 router = APIRouter(prefix="/wecom-sync", tags=["企业微信资料同步"])
-RelationKey = Literal["project", "operations_project", "contract", "opportunity", "expense", "employee"]
+RelationKey = Literal["project", "operations_project", "contract", "opportunity", "expense", "employee", "vehicle"]
 ColumnID = Annotated[str, Field(min_length=1, max_length=200)]
 PositiveID = Annotated[int, Field(ge=1)]
 Page = Annotated[int, Query(ge=1, le=20_000)]
@@ -211,7 +211,9 @@ def run(module: str, source_id: int, run_id: int, page: Page = 1, size: Size = 2
     rows = [item for item in row.rows if not review or item["status"] == "review"]
     selected = rows[(page - 1) * size:page * size]
     return ok({**sync.run_view(row), **page_data(
-        [{key: item[key] for key in ("position", "values", "status", "issues", "links")} for item in selected],
+        [{**{key: item[key] for key in ("position", "values", "status", "issues")},
+          "links": {role: value for role, value in item["links"].items()
+                    if mapping.visible_link(db, p, role, value)}} for item in selected],
         len(rows), page, size)})
 
 

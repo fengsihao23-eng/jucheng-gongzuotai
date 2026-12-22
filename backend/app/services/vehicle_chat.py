@@ -74,3 +74,42 @@ def targets(db, p, op, request):
         return {"车牌":body.plate, "责任人":keeper["name"], "部门":keeper["dept_name"]}
     except ValidationError:
         raise bad_request("请核对车牌、里程、金额与日期格式") from None
+
+
+def organize_request(tools, p, message):
+    """只响应本人本轮直接指令。模型和附件不能发起整理或批准核对卡。"""
+    import re
+    from app.core.audit import log_op
+    from app.services import vehicle_intake, xiaoju_business, xiaoju_service
+
+    text = re.sub(r"[ \t]", "", message)
+    command = re.fullmatch(
+        r"(?:小聚[，,]?)?(?:请|麻烦)?(?:帮我|帮忙)?(?:根据|按|用)?(?:以前的|历史的?|过去的)?"
+        r"(?:(?:用车申请|用车|行政费用|加油|审批|记录|和|及|、|，|,)){0,16}"
+        r"(?:自动|智能)?(?:整理|建立|补齐|补建)(?:一下)?(?:公司)?车辆档案(?:并关联审批)?[。！!]?", text)
+    query = re.fullmatch(r"(?:请|帮我)?(?:查一下|看一下|查询|查看)?车辆档案(?:整理结果|补充进度|待核对情况|整理进度)[？?。]?", text)
+    if not command and not query:
+        return None
+    if not tools.task_id or tools.user_id != p.id or tools.intent != message or tools.independent or tools.combined:
+        raise forbidden("请在公司业务模式中单独发起车辆档案整理")
+    op = "vehicles.intake_summary"
+    xiaoju_business.current_operation(op, p.id)
+    prefix = ""
+    if command:
+        if not tools.allow_writes:
+            raise forbidden("本次对话为只读，未执行车辆整理")
+        with SessionLocal() as db:
+            result = vehicle_intake.organize(db, p)
+            task = xiaoju_service._load(xiaoju_service.task_root(), tools.task_id)
+            if (task.get("user_id") != p.id or task.get("source_mode") != "business" or task.get("cancel_requested")
+                    or task.get("state") != "running" or task.get("action") != "prompt" or task.get("continued_from")
+                    or task.get("attachment_ids")):
+                raise forbidden("本轮整理已停止，未保存档案")
+            xiaoju_business.current_operation(op, p.id)
+            log_op(db, p.id, "hr.vehicle.intake.chat", "hr_vehicle", after=result)
+            db.commit()
+        prefix = f"核对了 {result['approved']} 笔已通过审批，本次新建 {result['created']} 辆车的档案。"
+    summary = tools.business.execute(op, {})["data"]
+    tools.links.append({"label": "查看车辆档案与核对卡", "path": "/hr?tab=vehicles"})
+    return ("succeeded", f"{prefix}已自动建档 {summary['auto_total']} 辆，已关联 {summary['linked']} 笔审批。"
+            f"还有 {summary['incomplete']} 辆车的资料待补充，{summary['unresolved']} 笔审批待核对。")

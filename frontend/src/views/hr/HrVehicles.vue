@@ -48,6 +48,8 @@
         <span v-if="data.sync.last_at">最近更新 {{ datetime(data.sync.last_at) }}</span>
         <button v-if="unmatchedCount" type="button" @click="show('approval','unmatched')">待关联 {{ unmatchedCount }} 笔 <el-icon><ArrowRight /></el-icon></button>
       </div>
+      <VehicleIntake v-if="canMatch" ref="intake" :data="data" :vehicle-id="vehicleId"
+        :disabled="loading || !!action" @refresh="announceBusinessChange" @opened="dismissFeedback" />
       <nav aria-label="车辆视图">
         <button v-for="item in views" :key="item.id" type="button" :aria-pressed="view === item.id" @click="show(item.id)">{{ item.name }}</button>
       </nav>
@@ -71,10 +73,14 @@
               <div class="heading">
                 <button type="button" class="plate" @click="focusVehicle(v.id)">{{ v.plate }}</button>
                 <StatusPill :text="v.active ? '在用' : '已停用'" :tone="v.active ? 'up' : ''" />
+                <StatusPill v-if="v.auto_created" text="自动建档" tone="brand" />
                 <button v-if="write" type="button" class="link edit" @click="edit(v)">编辑档案</button>
               </div>
-              <p class="identity">{{ [v.model,v.keeper_name,v.dept_name].filter(Boolean).join(' · ') }}</p>
-              <div class="odo"><el-icon><Odometer /></el-icon> {{ km(v.odometer) }}</div>
+              <p class="identity">{{ [v.model, v.keeper_id ? v.keeper_name : '责任人待确认', v.dept_name].filter(Boolean).join(' · ') }}</p>
+              <div class="odo"><el-icon><Odometer /></el-icon> {{ v.odometer == null ? '里程待补充' : km(v.odometer) }}</div>
+              <button v-if="intake?.profileIds.has(v.id)" type="button" class="complete" :disabled="loading" @click="intake.forVehicle(v.id)">
+                补充档案资料 <el-icon><ArrowRight /></el-icon>
+              </button>
               <dl>
                 <div v-for="field in dueFields" :key="field.key">
                   <dt>{{ field.name }}</dt><dd>{{ field.key === 'next_service_km' ? km(v[field.key]) : v[field.key] || '未设置' }}</dd>
@@ -82,7 +88,7 @@
                 </div>
               </dl>
               <small>提前 {{ v.remind_days }} 天或 {{ count(v.remind_km) }} 公里提醒</small>
-              <small v-if="v.can_receive_alerts === false && v.active" class="warn">责任人暂无车辆权限，提醒仅在本模块显示。</small>
+              <small v-if="v.keeper_id && v.can_receive_alerts === false && v.active" class="warn">责任人暂无车辆权限，提醒仅在本模块显示。</small>
               <p v-if="v.note" class="muted">{{ v.note }}</p>
               <div class="actions">
                 <button class="link" type="button" @click="drill(v.id)">查看明细</button>
@@ -98,7 +104,8 @@
         </section>
       </template>
       <FleetStats v-else-if="view === 'stats'" full :data="data" :alerts="alerts" @open="focusVehicle" />
-      <FleetRecords v-else :key="view + '-' + filterKey" :data="data" :approvals="view === 'approval'" :initial="recordFilter" :write="write" :can-match="canMatch" @action="action = $event" />
+      <FleetRecords v-else :key="view + '-' + filterKey" :data="data" :approvals="view === 'approval'" :initial="recordFilter" :write="write" :can-match="canMatch" :grouped="intake?.sourceNumbers"
+        @review="intake?.forApproval($event)" @action="action = $event" />
       <VehicleEditor v-if="action && write" :action="action" :data="data" @close="action = null" @reload="action = null; load()" @saved="saved" />
     </template>
   </section>
@@ -118,8 +125,10 @@ import { datetime, money } from '@/utils/format'
 import FleetStats from './vehicles/FleetStats.vue'
 import FleetRecords from './vehicles/FleetRecords.vue'
 import VehicleEditor from './vehicles/VehicleEditor.vue'
+import VehicleIntake from './vehicles/VehicleIntake.vue'
 import { alertText, count, km, noticeTone } from './vehicles/fleet'
 
+const intake = ref(null)
 const auth = useAuth(), assistant = useAssistant(), route = useRoute(), router = useRouter()
 const views = [
   { id:'fleet', name:'概况与档案' }, { id:'event', name:'费用与里程' },
@@ -193,7 +202,8 @@ function ask() {
     ' 的费用、加油记录、用车申请和待关联审批，排除重复计费，列出即将到期的保险、年检、保养和里程提醒。')
 }
 let sequence = 0, controller, feedback, disposed = false
-watch(action, value => { if (value) feedback?.close() })
+function dismissFeedback() { feedback?.close() }
+watch(action, value => { if (value) dismissFeedback() })
 const params = () => ({
   start:validRange.value ? start.value : data.value?.start,
   end:validRange.value ? end.value : data.value?.end,
@@ -332,6 +342,8 @@ dd { margin:0; }
 dl span { margin-left:auto; font-size:12px; }
 .vehicle small { display:block; line-height:1.7; font-size:12px; }
 .vehicle p.muted { margin-top:8px; }
+.complete { display:inline-flex; align-items:center; gap:6px; border-radius:7px; background:#eef3fd; padding:7px 11px; margin-top:12px; font-size:13px; color:var(--jc-brand); }
+.complete:hover { background:#e1eafc; }
 .actions { margin-top:12px; gap:8px 14px; }
 .actions .link { padding:4px 0; }
 .toggle { color:#777e8a; }

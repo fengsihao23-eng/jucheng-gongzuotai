@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -10,7 +11,7 @@ from sqlalchemy import select
 from app.core.deps import owner_scope
 from app.core.response import bad_request, conflict
 from app.integration import llm
-from app.models import BizContract, BizExpenseReport, BizOpportunity, BizProject, OpsProject, OpsProjectControl, SysUser
+from app.models import HrVehicle, BizContract, BizExpenseReport, BizOpportunity, BizProject, OpsProject, OpsProjectControl, SysUser
 from app.services import operations_service, project_service, smart_intake, wecom_import_formats
 
 RECORD_ID = "$record"
@@ -26,12 +27,13 @@ class Relation:
 
 
 RELATIONS = {
-    "project": Relation(BizProject, "project_code", "项目编码", ("项目编号", "项目代码", "project_code")),
+    "vehicle": Relation(HrVehicle, "plate", "完整车牌号", ("车牌", "车牌号", "车牌号码", "车辆号牌", "车辆车牌号", "车牌编号", "license_plate")),
+    "project": Relation(BizProject, "project_code", "项目编码", ("项目编号", "项目代码", "project_code", "项目编号代码", "项目ID编码", "工程项目编号", "项目立项编号")),
     "operations_project": Relation(OpsProject, "id", "运营项目 ID", ("运营项目编号", "运营项目ID", "operations_project_id")),
-    "contract": Relation(BizContract, "contract_no", "合同编号", ("合同号", "合同编码", "contract_no")),
-    "opportunity": Relation(BizOpportunity, "opp_no", "商机编号", ("商机编码", "商机号", "opp_no")),
-    "expense": Relation(BizExpenseReport, "approval_no", "报销审批编号", ("报销单号", "报销审批单号")),
-    "employee": Relation(SysUser, "wecom_userid", "员工企业微信 UserID", ("企微UserID", "企业微信UserID", "wecom_userid")),
+    "contract": Relation(BizContract, "contract_no", "合同编号", ("合同号", "合同编码", "contract_no", "销售合同编号", "主合同编号", "签约合同号", "项目合同编号")),
+    "opportunity": Relation(BizOpportunity, "opp_no", "商机编号", ("商机编码", "商机号", "opp_no", "销售商机编号", "业务机会编号")),
+    "expense": Relation(BizExpenseReport, "approval_no", "报销审批编号", ("报销单号", "报销审批单号", "报销审批流水号", "费用报销编号")),
+    "employee": Relation(SysUser, "wecom_userid", "员工企业微信 UserID", ("企微UserID", "企业微信UserID", "wecom_userid", "员工企微账号", "企业微信成员ID")),
 }
 KEY_LABELS = {"同步编号", "同步id", "记录编号", "记录id", "唯一编号", "唯一标识", "业务编号", "流水号", "交易流水号", "发票号码"}
 KEY_RELATION = {"projects": "project", "market": "project", "general_projects": "project",
@@ -86,18 +88,24 @@ def validate_mapping(snapshot, header_row, supplied):
     return {**supplied, "fields": [allowed[key] for key in fields], "mode": "table", "header_row": header_row}
 
 
+def _heading(value):
+    value = unicodedata.normalize("NFKC", value).strip().casefold()
+    value = re.sub(r"\s*[(](?:必填|选填|唯一|唯一标识)[)]$", "", value)
+    return re.sub(r"[\s*_-]+", "", value).strip(":：")
+
+
 def suggest(snapshot, module, use_ai):
     columns = {column["id"]: column["label"] for column in snapshot.columns if _simple_column(column)}
     for column, label in list(columns.items()):
         if len(label) > 100:
             del columns[column]
-    synonyms = {key: {word.strip().casefold() for word in (field.label, *field.aliases)} for key, field in RELATIONS.items()}
+    synonyms = {key: {_heading(word) for word in (field.label, *field.aliases)} for key, field in RELATIONS.items()}
     links = {}
     for key, words in synonyms.items():
-        candidates = [column for column, label in columns.items() if label.casefold() in words]
+        candidates = [column for column, label in columns.items() if _heading(label) in words]
         if len(candidates) == 1:
             links[key] = candidates[0]
-    keys = [column for column, label in columns.items() if label.casefold() in KEY_LABELS]
+    keys = [column for column, label in columns.items() if _heading(label) in KEY_LABELS]
     keys = keys if len(keys) == 1 else []
     relation_key = KEY_RELATION.get(module)
     if not keys and relation_key in links:
@@ -131,6 +139,9 @@ def suggest(snapshot, module, use_ai):
 def _document_links(text):
     refs, issues = {}, []
     for role, field in RELATIONS.items():
+        if role == "vehicle":
+            # 仅处理明确映射的完整车牌列，文档内可能同时有多辆车。
+            continue
         labels = "|".join(re.escape(label) for label in (field.label, *field.aliases))
         values = set(re.findall(r"(?im)^\s*(?:[-*]\s+)?(?:\*\*)?(?:" + labels +
                                 r")(?:\*\*)?\s*[:：]\s*(?:\x60)?([A-Za-z0-9_.-]{2,64})(?:\x60)?\s*$", text))
@@ -198,10 +209,23 @@ def _lookup(db, role, codes):
     return {str(getattr(row, field.key)): row for row in db.scalars(stmt).unique()}
 
 
-def prepare(db, snapshot, mapping):
+def prepare(db, snapshot, mapping, *, principal=None):
+    from app.services import vehicle_service
+
     rows = _draft(snapshot, mapping)
+    for row in rows:
+        if "vehicle" in row["references"]:
+            code = vehicle_service.normalize_plate(str(row["references"]["vehicle"]))
+            if not vehicle_service.PLATE.fullmatch(code):
+                row["issues"].append("请用完整车牌号核对车辆，不能仅凭尾号关联")
+                row["references"].pop("vehicle")
+            else:
+                row["references"]["vehicle"] = code
     lookups = {role: _lookup(db, role, {row["references"][role] for row in rows if role in row["references"]})
                for role in RELATIONS}
+    if lookups["vehicle"]:
+        lookups["vehicle"] = {key: car for key, car in lookups["vehicle"].items()
+                              if principal and vehicle_service.can_view(db, principal, car)}
     # Existing contract and opportunity masters can establish a second precise relation.
     contracts = lookups["contract"]
     contracts.update(_lookup(db, "contract", {item.contract_no for item in lookups["opportunity"].values() if item.contract_no}
@@ -247,6 +271,11 @@ def visible_link(db, p, role, link):
     field = RELATIONS[role]
     item = db.get(field.model, link["id"])
     if not item or getattr(item, "is_deleted", False) or str(getattr(item, field.key)) != link["code"]:
+        return None
+    if role == "vehicle":
+        from app.services import vehicle_service
+        if vehicle_service.can_view(db, p, item):
+            return {**link, "label": field.label, "path": f"/hr?tab=vehicles&vehicle={item.id}"}
         return None
     if role == "operations_project":
         if p.has_menu("operations") and operations_service.has_project_content(db, p, item):

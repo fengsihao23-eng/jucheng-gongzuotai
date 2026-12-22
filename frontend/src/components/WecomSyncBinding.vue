@@ -80,6 +80,8 @@
         </div>
       </section>
 
+      <el-alert v-if="review && source" type="warning" :closable="false"
+        title="核对本次异常" description="检查表头、唯一键和关联字段。资料内容有误时，请先在企微原件中修正。保存映射后需重新核对预览。" />
       <section v-if="info || source" class="step">
         <div class="step-title">{{ info?.mode === 'document' ? '确认正文来源' : '选择子表与表头' }}</div>
         <label v-if="!source" class="field-label">
@@ -113,7 +115,21 @@
         <template v-if="info.mode === 'table'">
           <p v-if="draftApplied" class="subtle">已填入小聚验证的草案，核对后可编辑再绑定。</p>
           <el-checkbox v-if="info.kind === 'smartsheet'" v-model="builtIn">以企业微信记录 ID 作为唯一标识</el-checkbox>
-          <el-table :data="info.columns" max-height="350" size="small" class="mapping-table">
+          <div v-if="narrow" class="mapping-cards">
+            <div v-for="row in info.columns" :key="row.id">
+              <b>{{ row.label }}</b> <small>{{ row.id }}</small>
+              <p>样例 · {{ firstValue(row.id) }}</p>
+              <el-checkbox :model-value="form.columns.includes(row.id)" :disabled="!row.mappable"
+                :aria-label="'同步 ' + row.label" @change="toggleColumn(row.id, $event)">同步</el-checkbox>
+              <el-checkbox :model-value="form.keys.includes(row.id)" :disabled="builtIn || !form.columns.includes(row.id)"
+                :aria-label="'唯一键 ' + row.label" @change="toggleKey(row.id, $event)">唯一键</el-checkbox>
+              <el-select :model-value="relationOf(row.id)" clearable placeholder="不关联业务字段"
+                :disabled="!form.columns.includes(row.id)" :aria-label="'关联 ' + row.label" @change="setRelation(row.id, $event)">
+                <el-option v-for="[key,label] in Object.entries(availableRelations)" :key="key" :value="key" :label="label" />
+              </el-select>
+            </div>
+          </div>
+          <el-table v-else :data="info.columns" max-height="350" size="small" class="mapping-table">
             <el-table-column label="源表字段" min-width="145">
               <template #default="{ row }"><b>{{ row.label }}</b><small class="column-id">{{ row.id }}</small></template>
             </el-table-column>
@@ -137,7 +153,7 @@
                 <el-select :model-value="relationOf(row.id)" size="small" clearable placeholder="无"
                            :disabled="!form.columns.includes(row.id)" :aria-label="'关联 ' + row.label"
                            @change="setRelation(row.id, $event)" @clear="setRelation(row.id, '')">
-                  <el-option v-for="[key, label] in Object.entries(module.relations)" :key="key" :label="label" :value="key" />
+                  <el-option v-for="[key, label] in Object.entries(availableRelations)" :key="key" :label="label" :value="key" />
                 </el-select>
               </template>
             </el-table-column>
@@ -148,12 +164,14 @@
           <pre v-if="info.text" class="text-sample">{{ info.text }}</pre>
           <p class="subtle">可以填写与这份文档对应的工作台编号。全文在读取后进入发布预览。</p>
         </template>
+        <p v-if="availableRelations.vehicle" class="vehicle-note">关联车辆请使用完整车牌号，不能只填尾号。每行对应不同车辆时，请选择包含完整车牌的源表字段。</p>
+        <p v-if="blockedVehicle" class="vehicle-note">当前账号不能调整这份资料的车辆关联，未更改已有配置。</p>
         <details class="fixed-links">
           <summary>设置整份资料的固定关联</summary>
           <div class="fixed-grid">
-            <label v-for="[key, label] in Object.entries(module.relations)" :key="key" class="field-label">
+            <label v-for="[key, label] in Object.entries(availableRelations)" :key="key" class="field-label">
               {{ label }}
-              <el-input v-model="form.fixed[key]" maxlength="64" :disabled="!!form.links[key]" />
+              <el-input v-model="form.fixed[key]" maxlength="64" :aria-label="'固定关联 ' + label" :placeholder="key === 'vehicle' ? '仅整份资料属于同一车辆时填写' : ''" :disabled="!!form.links[key]" />
             </label>
           </div>
         </details>
@@ -177,8 +195,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Link, MagicStick } from '@element-plus/icons-vue'
 import api from '@/api/client'
+import { useAuth } from '@/store/auth'
+import { useMediaQuery } from '@/composables/useMediaQuery'
 
-const props = defineProps({ module: { type: Object, required: true }, source: Object })
+const props = defineProps({ module: { type: Object, required: true }, source: Object, review: Boolean })
+const auth = useAuth()
+const narrow = useMediaQuery('(max-width: 760px)')
+const availableRelations = computed(() => Object.fromEntries(Object.entries(props.module.relations || {})
+  .filter(([key]) => key !== 'vehicle' || auth.hasSection('hr','vehicles'))))
 const emit = defineEmits(['close', 'saved'])
 const endpoint = '/wecom-sync/modules/' + props.module.key
 const types = { sheet: '在线表格', smartsheet: '智能表格', smartpage: '智能文档', doc: '在线文档', file: '微盘文件' }
@@ -206,7 +230,9 @@ const isRunning = computed(() => ['queued', 'running'].includes(task.value?.stat
 const searchTime = computed(() => results.value?.searched_at
   ? new Date(results.value.searched_at).toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
   : '已完成')
-const canSave = computed(() => checked.value && !pending.value && !isExisting.value && (info.value.mode === 'document' ||
+const blockedVehicle = computed(() => !availableRelations.value.vehicle && !!(preset?.links?.vehicle || preset?.fixed?.vehicle))
+const canSave = computed(() => props.module.can_manage && (!props.source || props.source.can_manage) &&
+  !blockedVehicle.value && checked.value && !pending.value && !isExisting.value && (info.value.mode === 'document' ||
   (form.columns.length > 0 && form.keys.length > 0 && form.keys.length <= 6)))
 const resource = () => ({
   url: form.url.trim(), file_id: form.file_id, sheet_id: form.sheet_id, header_row: form.header_row || 1,
@@ -280,7 +306,7 @@ function inspect() {
 }
 
 const fixedFields = () => Object.fromEntries(Object.entries(form.fixed).map(([key, val]) => [key, val.trim()])
-  .filter(([key, val]) => val && !form.links[key]))
+  .filter(([key, val]) => val && availableRelations.value[key] && !form.links[key]))
 
 function track() {
   clearTimeout(timer)
@@ -344,7 +370,7 @@ function toggleKey(id, active) {
   form.keys = active ? [...form.keys, id] : form.keys.filter(key => key !== id)
 }
 function relationOf(id) {
-  return Object.entries(form.links).find(([, value]) => value === id)?.[0] || ''
+  return Object.entries(form.links).filter(([key]) => availableRelations.value[key]).find(([, value]) => value === id)?.[0] || ''
 }
 function setRelation(id, role) {
   const old = relationOf(id)
@@ -353,10 +379,13 @@ function setRelation(id, role) {
 }
 
 function save() {
+  if (!canSave.value) return
   return work('save', async () => {
     const mapping = {
       structure: info.value.structure, columns: info.value.columns.filter(col => form.columns.includes(col.id)).map(col => col.id),
-      keys: form.keys, links: form.links, fixed: fixedFields(),
+      keys: form.keys,
+      links: Object.fromEntries(Object.entries(form.links).filter(([key])=>availableRelations.value[key])),
+      fixed: fixedFields(),
     }
     const saved = props.source
       ? await api.patch(endpoint + '/sources/' + props.source.id + '/mapping',
@@ -365,13 +394,23 @@ function save() {
     emit('saved', saved)
   })
 }
-onMounted(() => { mounted = true; loadAnalysis() })
+onMounted(() => {
+  mounted = true
+  loadAnalysis()
+  if (props.review && props.source && hasTarget.value) inspect()
+})
 onBeforeUnmount(() => { mounted = false; clearTimeout(timer) })
 </script>
 
 <style scoped>
-.binding { display: grid; gap: 14px; }
-.step { padding: 15px; border-radius: 10px; border: 1px solid var(--jc-line); display: grid; gap: 10px; }
+.mapping-cards { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0; }
+.mapping-cards > div { border:1px solid var(--jc-line); padding:11px; border-radius:8px; overflow-wrap:anywhere; }
+.mapping-cards small,.mapping-cards p { color:#657085; font-size:12px; }
+.mapping-cards p { margin:4px 0; }
+.mapping-cards .el-checkbox { margin-right:15px; }
+.vehicle-note { padding:10px 12px; margin:0; border-radius:8px; background:#edf3fc; color:#284b83; font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+.binding { display: grid; grid-template-columns:minmax(0,1fr); gap: 14px; }
+.step { min-width:0; grid-template-columns:minmax(0,1fr); padding: 15px; border-radius: 10px; border: 1px solid var(--jc-line); display: grid; gap: 10px; }
 .step-title { font-size: 15px; font-weight: 650; color: var(--jc-ink); }
 .search-controls { display: grid; grid-template-columns: 106px minmax(0, 1fr) auto; gap: 8px; }
 .search-results { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; }

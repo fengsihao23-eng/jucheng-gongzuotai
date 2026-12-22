@@ -54,7 +54,8 @@
       <template v-if="x.businessEnabled">分开写公开主题和内部问题，例如「联网主题：教育数字化政策」换行「结合我的运营项目写方案」。</template>
       不会自动附带企业记录或文件正文，请勿在检索词中填写敏感信息。
     </p>
-    <p v-else-if="x.businessEnabled && !executing" class="search-note" role="status">本次按你的业务权限办理，写入前会请你确认。</p>
+    <p v-else-if="x.businessEnabled && !executing" class="search-note" role="status">{{ wantsImport ? '发送后，符合条件的台账记录将直接写入，存疑项请你补充。' : '本次按你的业务权限办理，写入前会请你确认。' }}</p>
+    <p v-else-if="hasLedger && wantsImport && !executing" class="search-note" role="status">需要写入台账时，请先开启「公司业务」。</p>
     <div class="bar">
       <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（也可以拖进来或粘贴）" aria-label="添加文件" @click="$emit('attach')">
         <i v-if="uploading" class="spin" />
@@ -197,9 +198,16 @@ const audioFile = ref()
 
 const x = inject('xiaoju')
 const auth = useAuth()
+const wantsImport = computed(() => props.attachments.length && !/不要|不必|不能|暂不|禁止|仅核对|先确认/.test(model.value) && /(?:智能|自动)(?:整理并)?(?:导入|入库|登记|写入|录入)/.test(model.value))
+const hasLedger = computed(() => auth.hasMenu('imports') && (
+  (auth.hasMenu('contracts') && (auth.can('contracts:write') || auth.can('contracts:archive'))) ||
+  (auth.hasMenu('opportunities') && auth.can('opp:write')) ||
+  (auth.hasMenu('projects') && (auth.can('milestone:write') || auth.can('project:key')))))
 const filePrompts = computed(() => x.rosterOnly ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : [
   ...(auth.hasMenu('imports') && x.catalog.business_operations?.includes('imports.upload')
     ? [{ label: '核对业务台账', business: true, text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
+  ...(hasLedger.value && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename) && !f.personnel)
+    ? [{ label: '智能导入', business: true, text: '请智能导入附件到业务台账，需核对时让我补充。' }] : []),
   ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : []),
   { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
   props.attachments.length > 1

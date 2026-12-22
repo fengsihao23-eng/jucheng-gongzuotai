@@ -537,7 +537,11 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             current_files = [business_state.file_view(business_state.attachment(aid, user_id)[0])
                              for aid in attachment_ids or []]
             try:
-                response = departments.prepare(tools, principal, message, current_files)
+                if not current_files:
+                    from app.services import vehicle_chat
+                    response = vehicle_chat.organize_request(tools, principal, message)
+                if response is None:
+                    response = departments.prepare(tools, principal, message, current_files)
             except BizError as exc:
                 response = ("waiting_input", exc.message)
         if response is None and mode == "business" and not reference and not initial.get("continued_from") and initial.get("action") == "prompt":

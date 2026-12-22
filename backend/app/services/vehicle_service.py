@@ -27,13 +27,13 @@ class Form(BaseModel):
 class VehicleIn(Form):
     plate: str = Field(min_length=5, max_length=24)
     model: str = Field("", max_length=100)
-    keeper_id: int = Field(gt=0)
+    keeper_id: int | None = Field(gt=0)
     active: bool = True
     insurance_due: date | None = None
     inspection_due: date | None = None
     service_due: date | None = None
     next_service_km: int | None = Field(None, gt=0, le=9999999)
-    odometer: int = Field(0, ge=0, le=9999999)
+    odometer: int | None = Field(None, ge=0, le=9999999)
     remind_days: int = Field(30, ge=0, le=365)
     remind_km: int = Field(500, ge=0, le=100000)
     note: str = Field("", max_length=500)
@@ -98,10 +98,11 @@ def keeper_options(db, p):
 
 
 def describe(db, v):
-    user = db.get(SysUser, v.keeper_id)
+    user = db.get(SysUser, v.keeper_id) if v.keeper_id else None
     active = user and user.status == 1 and not user.is_deleted
     return {**{k: getattr(v, k) for k in VehicleIn.model_fields if k != "expected_revision"},
-            "id": v.id, "revision": v.revision, "keeper_name": user.name if active else "原责任人已停用",
+            "id": v.id, "revision": v.revision, "keeper_name": user.name if active else ("原责任人已停用" if user else "待确认"),
+            "auto_created": bool((v.intake_data or {}).get("automatic")),
             "dept_name": user.department.name if active and user.department else "",
             "can_receive_alerts": bool(active and build_principal(user).has_section("hr", "vehicles"))}
 
@@ -123,13 +124,24 @@ def _flush(db, message):
         raise conflict(message) from None
 
 
+def lock_fleet(db):
+    # Prevent a concurrent registration from changing an unambiguous suffix mid-confirmation.
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy import text
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('hr_vehicle_intake'))"))
+
+
 def save_vehicle(db, p, body, ident=None):
     require(p, write=True)
     data = body.model_dump(exclude={"expected_revision"}, exclude_unset=bool(ident))
     data["plate"] = normalize_plate(body.plate)
     if not PLATE.fullmatch(data["plate"]):
         raise bad_request("请输入完整的普通或新能源车牌号")
-    if not db.scalar(hr_service.visible_user_ids(p).where(SysUser.id == body.keeper_id, SysUser.status == 1)):
+    lock_fleet(db)
+    if body.keeper_id is None and ident is None:
+        raise bad_request("请选择车辆责任人")
+    if body.keeper_id is not None and not db.scalar(hr_service.visible_user_ids(p).where(
+            SysUser.id == body.keeper_id, SysUser.status == 1)):
         raise forbidden("请在当前授权范围内选择在职责任人")
     if ident is None:
         v = Vehicle()
@@ -137,11 +149,21 @@ def save_vehicle(db, p, body, ident=None):
     else:
         v = vehicle(db, p, ident, lock=True)
         check_revision(v, body.expected_revision)
-        if v.plate != data["plate"] and db.scalar(select(Event.id).where(Event.vehicle_id == ident).limit(1)):
+        if v.keeper_id is not None and body.keeper_id is None:
+            raise bad_request("请选择在职责任人")
+        if v.plate != data["plate"] and (v.intake_data or db.scalar(select(Event.id).where(
+                Event.vehicle_id == ident).limit(1))):
             raise conflict("已有行车记录，不能更换车牌，请停用旧档案并新建车辆")
-        if data.get("odometer", v.odometer) < (db.scalar(select(func.max(Event.odometer)).where(
+        reading = data.get("odometer", v.odometer)
+        if reading is None and v.odometer is not None:
+            raise bad_request("不能清空已登记的里程")
+        if reading is not None and reading < (db.scalar(select(func.max(Event.odometer)).where(
                 Event.vehicle_id == ident)) or 0):
             raise bad_request("当前里程不能低于已登记的仪表读数")
+        if v.intake_data:
+            edited = set(v.intake_data.get("edited_fields", []))
+            edited.update(k for k, value in data.items() if getattr(v, k) != value)
+            v.intake_data = {**v.intake_data, "edited_fields": sorted(edited)}
         v.revision += 1
     for key, value in data.items():
         setattr(v, key, value)
@@ -186,6 +208,7 @@ def save_event(db, p, body, vehicle_id=None, event_id=None):
     from app.services import vehicle_report as report
     require(p, write=True)
     _validate_event(body)
+    lock_fleet(db)
     if event_id:
         vehicle_id = event(db, p, event_id).vehicle_id
     v = vehicle(db, p, vehicle_id, lock=True)
@@ -225,8 +248,8 @@ def save_event(db, p, body, vehicle_id=None, event_id=None):
             other = db.scalar(select(func.max(Event.odometer)).where(Event.vehicle_id == v.id, Event.id != event_id))
             v.odometer = max(reading, other or 0)
         else:
-            v.odometer = max(v.odometer, reading)
-    if body.next_service_km and body.next_service_km <= v.odometer:
+            v.odometer = max(v.odometer or 0, reading)
+    if body.next_service_km and v.odometer is not None and body.next_service_km <= v.odometer:
         raise bad_request("下次保养里程应大于当前里程")
     if not event_id:
         if body.service_due:

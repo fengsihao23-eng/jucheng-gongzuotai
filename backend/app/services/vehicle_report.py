@@ -29,14 +29,23 @@ def period(start, end):
     return start, end
 
 
-def _plates(db):
-    all_plates = dict(db.execute(select(Vehicle.plate, Vehicle.id)).all())
+def _plates(db, *, approved=None, fleet=None):
+    from app.services import vehicle_approvals as src
+    if fleet is None:
+        fleet = dict(db.execute(select(Vehicle.plate, Vehicle.id)).all())
+    if approved is None:
+        approved = (item for row in db.scalars(select(Approval).where(
+            src.candidate_filter(), Approval.status == 2)) if (item := src.parse(row, with_evidence=True)))
+    known = set(fleet)
+    for item in approved:
+        known.update(p for p in item["_plates"] if src.full_plate(p))
+    # 未建档的完整车牌同样可能造成尾号碰撞，不能只在眼前可见的车辆中查重。
     tails = defaultdict(set)
-    # 只有当前全车队（含停用车）唯一的 4/5 位尾号才自动匹配。
-    for plate, ident in all_plates.items():
+    for plate in known:
         for n in (4, 5):
-            tails[plate[-n:]].add(ident)
-    return {**all_plates, **{tail: next(iter(ids)) for tail, ids in tails.items() if len(ids) == 1}}
+            tails[plate[-n:]].add(plate)
+    return {**fleet, **{tail: fleet[plate] for tail, candidates in tails.items() if len(candidates) == 1
+                        for plate in candidates if plate in fleet}}
 
 
 def _scoped_people(db, p):
@@ -51,12 +60,18 @@ def _link(row, plates, override, event, vehicles, people):
     # 有实录的来源已明确归属，后增同尾号车辆不改变历史实录。
     if event:
         target = event.vehicle_id
-    auto = plates.get(row.get("plate"))
+    shared = bool(override and override.keep_unassigned and not event)
+    auto = None if shared else plates.get(row.get("plate"))
+    if not target and auto and auto in vehicles:
+        from app.services.vehicle_intake import brand_conflict
+        if brand_conflict(vehicles[auto].model, row):
+            auto = None
+            row["vehicle_conflict"] = True
     ident = target or auto
     if ident and ident not in vehicles:
         return None
     row.update(vehicle_id=ident, vehicle_plate=vehicles[ident].plate if ident else "",
-               match="manual" if target else "auto" if ident else "unmatched",
+               match="shared" if shared else "manual" if target else "auto" if ident else "unmatched",
                event_id=event.id if event else None, applicant_name=people.get(original, ""))
     row["revision"] = sha256(json.dumps(encode([row, override.revision if override else None]),
                                          ensure_ascii=False,sort_keys=True).encode()).hexdigest()
@@ -85,6 +100,7 @@ def _approval(db, p, sp_no, *, lock=False):
 
 def link_approval(db, p, sp_no, body):
     svc.require(p, write=True, company=True)
+    svc.lock_fleet(db)
     if body.vehicle_id:
         svc.vehicle(db, p, body.vehicle_id, lock=True)
     old, link = _approval(db,p,sp_no,lock=True)
@@ -97,6 +113,7 @@ def link_approval(db, p, sp_no, body):
         db.add(link)
     else:
         link.revision += 1
+    link.keep_unassigned = False
     link.handled_by, link.vehicle_id = p.id, body.vehicle_id
     db.flush()
     return _approval(db,p,sp_no)[0]
@@ -142,7 +159,7 @@ def _cost(stats, amount, category, *, approved):
 
 
 def _approval_totals(stats, a):
-    if not a["vehicle_id"]:
+    if not a["vehicle_id"] and a["match"] != "shared":
         stats["unmatched"] += 1
     if a["kind"] == "use":
         stats["use_count"] += 1
@@ -242,6 +259,6 @@ def dashboard(db, p, start=None, end=None, vehicle_id=None):
             "can_match":p.data_scope == "all" and p.can("hr:write"),
             "keepers":svc.keeper_options(db,p), "vehicles":fleet,"events":details, "approvals":approvals,
             "alerts":alerts, "totals":totals, "monthly":[{"month":m, **s} for m,s in months.items()],
-            "by_vehicle":[{"vehicle_id":i,"plate":vehicles[i].plate if i else "待关联",**s} for i,s in cars.items()],
+            "by_vehicle":[{"vehicle_id":i,"plate":vehicles[i].plate if i else "未指定车辆",**s} for i,s in cars.items()],
             "sync":{"last_at":last_at, "enabled":settings.approval_reconcile_enabled,
                     "unmatched": totals["unmatched"], "source_count":len(approvals)}}

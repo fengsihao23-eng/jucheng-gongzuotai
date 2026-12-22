@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Query, Request, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from app.api.kb import _list
 from app.core.audit import log_op
@@ -135,14 +135,23 @@ def _done(db: Session, p: Principal, b, action: str, request: Request, after: di
 @router.post("")
 async def upload(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...),
                  purpose: str = Form(""), background: bool = Form(False), intelligent: bool = Form(False),
-                 ledger_only: bool = Form(False), p: Principal = User,
+                 ledger_only: bool = Form(False), auto_import: Literal["true", "false"] = Form("false"),
+                 p: Principal = User,
                  db: Session = Depends(get_db)):
     """上传一个文件或一个 zip 压缩包（逐个文件建批次）。返回第一份的视图，并附 batches / skipped。"""
+    if auto_import == "true":
+        if not intelligent:
+            raise bad_request("请明确选择智能导入")
+        if not p.has_menu("imports") or ledger_only or "X-Xiaoju-Business" in request.headers:
+            raise forbidden("仅支持由本人在资料导入页发起智能导入")
     # Starlette spools large uploads to disk. ZIPs stay spooled and are decompressed one file at a time.
     data = file.file if svc.ext_of(file.filename or '') == '.zip' else await file.read(svc.MAX_BYTES + 1)
     r = svc.create_many(db, p, data, file.filename or "upload", purpose or None, deferred=background,
                         intelligent=intelligent or ledger_only, channel="xiaoju" if ledger_only else "web")
     for b in r["batches"]:
+        if auto_import == "true" and not kb_privacy.protected_batch(b):
+            from app.services import wecom_auto_import
+            wecom_auto_import.request_local(p, b)
         info = {"kind": b.kind, "route": b.route, "status": b.status, "archive": r["archive"]}
         if not kb_privacy.protected_batch(b):
             info["filename"] = b.filename
@@ -170,10 +179,36 @@ class DecisionIn(BaseModel):
     approve: bool
 
 
+class CellChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    row: int = Field(ge=2, le=20000)
+    field: str = Field(min_length=1, max_length=50)
+    value: str | int | float | None
+
+
+class RevisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    version: str = Field(pattern=r"^[a-f0-9]{32}$")
+    mapping: dict[str, str | None] | None = Field(None, max_length=200)
+    changes: list[CellChange] = Field(default_factory=list, max_length=1000)
+
+
+def _revise(db, p, batch_id, body, request):
+    from app.services import smart_import_review
+    if "X-Xiaoju-Business" in request.headers:
+        raise forbidden("请在本人导入核对卡内修改")
+    changes = [cell.model_dump() for cell in body.changes]
+    if any(len(str(cell["value"])) > 1000 for cell in changes):
+        raise bad_request("补充内容过长，请核对原件")
+    batch = smart_import_review.revise(db, p, batch_id, body.version, body.mapping, changes)
+    db.commit()
+    return ok(svc.view(db, batch, p))
+
+
 def _personal_batch(db, p, batch_id):
     from app.services import wecom_auto_import
     batch = svc._get(db, p, batch_id)
-    if batch.uploader_id != p.id or not wecom_auto_import.enabled(batch):
+    if batch.uploader_id != p.id or batch.channel != "wecom" or not wecom_auto_import.enabled(batch):
         raise not_found("导入记录")
     return batch
 
@@ -194,6 +229,20 @@ def wecom_batches(limit: int = Query(20, ge=1, le=20), p: Principal = User, db: 
 @router.get("/wecom/batches/{batch_id}")
 def wecom_batch(batch_id: int, p: Principal = User, db: Session = Depends(get_db)):
     return ok(svc.view(db, _personal_batch(db, p, batch_id), p))
+
+
+@router.post("/wecom/batches/{batch_id}/revise")
+def wecom_revise(batch_id: int, body: RevisionIn, request: Request, p: Principal = User,
+                 db: Session = Depends(get_db)):
+    _personal_batch(db, p, batch_id)
+    return _revise(db, p, batch_id, body, request)
+
+
+@router.post("/{batch_id}/revise")
+def revise(batch_id: int, body: RevisionIn, request: Request, p: Principal = User, db: Session = Depends(get_db)):
+    if not p.has_menu("imports"):
+        raise forbidden()
+    return _revise(db, p, batch_id, body, request)
 
 
 @router.post("/wecom/batches/{batch_id}/decision")

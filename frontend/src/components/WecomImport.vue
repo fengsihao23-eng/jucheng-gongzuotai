@@ -116,7 +116,7 @@
             <el-table-column v-for="(col, i) in item.columns" :key="i" :label="col || '列' + (i + 1)" min-width="120"><template #default="{ row }">{{ row[i] }}</template></el-table-column>
           </el-table>
           <p v-for="warning in item.warnings" :key="warning" class="warning">{{ warning }}</p>
-          <el-button v-if="destination === 'imports'" type="primary" plain :disabled="locked" @click="save([item])">确认保存到资料导入</el-button>
+          <el-button v-if="destination === 'imports'" type="primary" plain :disabled="locked" @click="save([item])">{{ smartUpload ? '智能导入该快照' : '确认保存到资料导入' }}</el-button>
         </template>
         <el-button v-if="item.state === 'failed'" size="small" :disabled="locked" @click="read([item])">重新读取</el-button>
         <p v-if="item.state === 'imported'" class="tip">{{ item.notice || '已保存快照，可在「我的导入」核对处理结果。' }}</p>
@@ -148,6 +148,7 @@ import { useWecomAuthorization, verifiedLink } from '@/composables/useWecomAutho
 const props = defineProps({
   purpose: { type: String, default: '' },
   intelligent: { type: Boolean, default: true },
+  autoImport: Boolean,
   destination: { type: String, default: 'imports' },
   context: String,
   disabled: Boolean,
@@ -156,13 +157,14 @@ const props = defineProps({
 const emit = defineEmits(['connected', 'blocked', 'imported', 'attached', 'roster', 'visible', 'records'])
 const router = useRouter(), auth = useAuth()
 const smart = computed(() => props.destination === 'sync')
-const destinationLabel = computed(() => ({ sync: '仅展示本人有权读取的资料', assistant: '添加到小聚对话', roster: '核对员工档案', imports: '保存到资料导入' })[props.destination])
-const confirmLabel = computed(() => ({ sync:'智能导入', assistant: '添加到对话', roster: '预览档案变更', imports: '保存所选资料' })[props.destination])
+const smartUpload = computed(() => props.destination === 'imports' && props.autoImport && auth.hasMenu('imports'))
+const destinationLabel = computed(() => ({ sync: '仅展示本人有权读取的资料', assistant: '添加到小聚对话', roster: '核对员工档案', imports: smartUpload.value ? '智能导入业务资料' : '保存到资料导入' })[props.destination])
+const confirmLabel = computed(() => ({ sync:'智能导入', assistant: '添加到对话', roster: '预览档案变更', imports: smartUpload.value ? '智能导入所选资料' : '保存所选资料' })[props.destination])
 const hint = computed(() => ({
   sync: '选择最近浏览的微盘文件，或搜索在线文档和表格。你也可以只读取预览。',
   assistant: '勾选已读取的快照加入本轮附件，可先预览和修改提问，再发送给小聚。',
   roster: '请选择登记表或表格子表。合并核对后需再次确认，才能写入员工档案。',
-  imports: props.intelligent ? '先预览，再确认保存本次读取的快照。原文后续改动不会自动覆盖台账。'
+  imports: smartUpload.value ? '只导入本人选定的快照。核实无误的记录将直接写入，存疑项请你补充。' : props.intelligent ? '先预览，再确认保存本次读取的快照。原文后续改动不会自动覆盖台账。'
     : '智能整理暂不可用。确认保存本次快照后，可在「我的导入」手动核对资料。',
 })[props.destination])
 const states = { queued: '等待读取', reading: '读取中', choose_table: '请选择数据子表', ready: '读取完成，待确认', failed: '未完成', imported: '已保存快照' }
@@ -380,8 +382,8 @@ async function save(items) {
       for (const item of items) {
         if (!valid(signal)) return
         const body = { source_id: item.id, purpose: props.purpose, intelligent: props.intelligent }
-        if (smart.value) {
-          if (!automatic.value.delete(item.id)) continue
+        if (smart.value || smartUpload.value) {
+          if (smart.value && !automatic.value.delete(item.id)) continue
           body.intelligent = body.auto_import = true
         }
         const result = await api.post(endpoint + '/confirm', body, { silent: true, signal })
@@ -393,6 +395,9 @@ async function save(items) {
       }
       if (smart.value) {
         if (!automatic.value.size && !error.value) visible.value = false
+      } else if (smartUpload.value) {
+        ElMessage.success('已提交 ' + items.length + ' 份资料，请查看处理结果。')
+        visible.value = false
       } else ElMessage.success('已保存 ' + items.length + ' 份快照，请在「我的导入」核对处理结果。')
       return
     }

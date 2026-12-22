@@ -604,9 +604,8 @@ def plan_view(db,p,b):
             step['fields']=[{'key':f['key'],'label':f['label']} for f in fields if f['key'] in visible]
             step['preview']=job.rows[:20]
             if personal:
-                step['preview'] = [{**r, "_issues": ["与已有记录重复"] if r.get("_status") == "duplicate"
-                                   else r.get("_issues", []), "_warnings": ["字段需要核对"] if r.get("_warnings") else []}
-                                   for r in step['preview']]
+                from app.services.smart_import_review import expose
+                expose(db, job, step, plan)
             step['preview_truncated']=len(job.rows)>20
             step['payment_plans']=[{'row':r['_row'],'stages':r['_payment_plans']} for r in job.rows if r.get('_payment_plans')]
             if step['target']=='contract':
@@ -866,6 +865,8 @@ def actions(b,p):
         if b.status == "pending":
             if plan.get("auto_import", {}).get("can_confirm"):
                 out.append("confirm_agent")
+            if plan.get("auto_import", {}).get("can_revise"):
+                out.append("revise_agent")
             out.append("analyze_agent")
         if b.status in {"processing", "pending", "done"}:
             out.append("withdraw")

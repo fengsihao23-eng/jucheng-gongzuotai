@@ -1,4 +1,4 @@
-"""本人从企微明确发起的智能导入。模型只能给出列映射，写入资格由服务器逐行独立核验。"""
+"""本人明确发起的企微、资料导入或小聚附件智能导入。模型只能给出列映射，写入资格由服务器逐行独立核验。"""
 import hashlib
 import io
 import json
@@ -22,7 +22,7 @@ from app.services.kb_extract import DOC_EXTS, TABLE_EXTS, ext_of, extract_docume
 
 
 def enabled(batch):
-    return batch.channel == "wecom" and (batch.suggestion or {}).get("auto_import") is True
+    return batch.channel in {"wecom", "web", "xiaoju"} and (batch.suggestion or {}).get("auto_import") is True
 
 
 def allowed(p, target):
@@ -51,6 +51,62 @@ def request(db, p, batch, source_id):
                         "_auto_request": {**grant, "once": True, "owner": p.id}}
 
 
+def request_local(p, batch, *, attachment_id=None, target=None, task_id=None):
+    """仅在新上传、明确选择智能入库时调用。保留上传者、原件和授权的快照。"""
+    if (not p.has_menu("imports") or batch.uploader_id != p.id or batch.channel not in ("web", "xiaoju")
+            or batch.route != "agent" or batch.status != "processing" or batch.handler_id or batch.clean_job_id
+            or batch.kb_doc_id or not batch.suggestion.get("agent_mode") or batch.suggestion.get("agent_plan")
+            or batch.suggestion.get("auto_import") or kb_privacy.protected_batch(batch)):
+        raise forbidden("请本人选择新上传的资料发起智能导入")
+    grant = {"scope": source._scope(p), "payload_hash": batch.sha256, "file_id": batch.file_id, "origin": batch.channel,
+             "authority": _authority(p), "owner": p.id, "once": True, "target": target}
+    if batch.channel == "xiaoju":
+        from app.services import xiaoju_business_state as state
+        if not attachment_id or not task_id or batch.kind != "table" or (target and not allowed(p, target)):
+            raise forbidden("小聚仅可处理本轮明确选择的台账附件")
+        meta, _ = state.attachment(attachment_id, p.id)
+        if meta.get("personnel") or meta["sha256"] != batch.sha256:
+            raise forbidden("附件内容或用途不符，请重新选择")
+        grant.update(attachment_id=attachment_id, task_id=task_id, personal_source=meta.get("wecom_source"))
+    batch.suggestion = {**batch.suggestion, "auto_import": True, "_auto_request": grant}
+
+
+def _local_source(batch, p, grant):
+    current = source._principal(p.id)
+    if (not current.has_menu("imports") or not p.has_menu("imports") or grant.get("origin") != batch.channel
+            or grant.get("file_id") != batch.file_id or grant.get("payload_hash") != batch.sha256
+            or grant.get("scope") != source._scope(current) or grant.get("scope") != source._scope(p)
+            or grant.get("authority") != _authority(current)):
+        raise forbidden("账号授权或原件已变化，请重新选择资料")
+    if batch.channel == "xiaoju":
+        from app.services import xiaoju_access, xiaoju_business_state as state
+        xiaoju_access.require_access(current)
+        meta, _ = state.attachment(grant["attachment_id"], p.id)
+        if meta.get("personnel") or meta["sha256"] != batch.sha256 or meta.get("wecom_source") != grant.get("personal_source"):
+            raise forbidden("会话附件已失效，请重新选择")
+        if reference := grant.get("personal_source"):
+            original = source._load(p.id, reference["id"])
+            source._check(original)
+            if (original["binding_id"] != reference.get("binding_id") or original.get("payload_hash") != batch.sha256
+                    or original["state"] not in {"ready", "imported"}):
+                raise forbidden("企微附件已失效，请重新选择")
+            return original
+    return {"kind": "file", "local": True, "payload_hash": batch.sha256}
+
+
+def _check_chat_task(batch):
+    if batch.channel != "xiaoju":
+        return
+    from app.services import xiaoju_service
+    grant = batch.suggestion["_auto_request"]
+    task = xiaoju_service._load(xiaoju_service.task_root(), grant["task_id"])
+    if (task.get("user_id") != batch.uploader_id or task.get("cancel_requested")
+            or task.get("state") != "running" or task.get("source_mode") != "business"
+            or task.get("action") != "prompt" or task.get("continued_from")
+            or grant["attachment_id"] not in (task.get("attachment_ids") or [])):
+        raise forbidden("当前对话已停止或附件不属于本次请求，未自动写入")
+
+
 def _authority(p):
     return [p.user.department_id, p.can_view_all_business, p.can_view_all_projects]
 
@@ -58,7 +114,9 @@ def _authority(p):
 def _verify(batch, p, *, staged=False):
     grant = (batch.suggestion or {}).get("_auto_request") or {}
     if not enabled(batch) or not (grant.get("owner") == batch.uploader_id == p.id):
-        raise forbidden("只能处理本人已选择的企微材料")
+        raise forbidden("只能处理本人已选择的材料")
+    if batch.channel in ("web", "xiaoju"):
+        return _local_source(batch, p, grant)
     record = source._load(p.id, grant["id"])
     current = source._check(record)
     linked = record.get("batch_id") == batch.id and record.get("state") == "imported"
@@ -203,8 +261,9 @@ def _propose(header, templates):
     return plan
 
 
-def _mapping(db, p, header):
-    templates = {key: val for key, val in clean.templates(db).items() if key in _REQUIRED and allowed(p, key)}
+def _mapping(db, p, header, requested=None):
+    templates = {key: val for key, val in clean.templates(db).items()
+                 if key in _REQUIRED and (not requested or key == requested) and allowed(p, key)}
     if not templates:
         raise forbidden("当前账号没有相应台账的写入权限，请核对授权")
     scores = [(key, *_columns(key, header, tpl)) for key, tpl in templates.items()]
@@ -254,6 +313,9 @@ def _amount(value, header_unit):
     return amount
 
 
+EXPLICIT_DATE = re.compile(r"\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[T ]00:00:00)?")
+
+
 def _check_rows(db, p, target, rows, mapping, cleaned, stats):
     from app.services import intake_agent as agent
     if not allowed(p, target):
@@ -279,6 +341,8 @@ def _check_rows(db, p, target, rows, mapping, cleaned, stats):
             raise conflict("关联已有项目可能修改原台账，请在原模块核对")
         for m in mapping:
             key = m["field"]
+            if not key and clean._is_blank(raw[m["col"]]):
+                continue
             if key not in fields:
                 raise conflict("仍有未核实的字段，请核对表头")
             cell = raw[m["col"]]
@@ -294,7 +358,7 @@ def _check_rows(db, p, target, rows, mapping, cleaned, stats):
                 if amount is None or amount != Decimal(item[key]):
                     issue = "金额或单位不明确，请统一标明元或万元"
             elif kind == "date":
-                explicit = re.fullmatch(r"\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[T ]00:00:00)?", text)
+                explicit = EXPLICIT_DATE.fullmatch(text)
                 valid, errors = clean.parse_date(cell)
                 if (not isinstance(cell, (date, datetime)) and not explicit) or errors or not valid or str(valid) != item[key]:
                     issue = "日期不明确，请写完整年月日"
@@ -375,10 +439,12 @@ def _failed(batch_id, user_id, exc):
 
 
 def _check_source(batch, record):
+    if record.get("local"):
+        return
     ext = batch.suggestion.get("external_source") or {}
     if (record.get("complex_columns") or ext.get("complex_columns") or record.get("warnings") or ext.get("warnings")):
         raise conflict("来源含复杂列或读取提示，请在原件中核对并转为普通值")
-    if not record.get("snapshot_hash") or record.get("snapshot_hash") != ext.get("snapshot_hash"):
+    if not record.get("snapshot_hash") or (batch.channel == "wecom" and record.get("snapshot_hash") != ext.get("snapshot_hash")):
         raise conflict("缺少可核验的企微原件版本")
 
 
@@ -415,7 +481,7 @@ def analyze(batch_id, user_id):
                 _prepare_document(db, p, batch_id, record, plan)
                 return
             rows = _workbook(db, batch, record)
-            target, mapping, errors, automatic, reason = _mapping(db, p, rows[0][1])
+            target, mapping, errors, automatic, reason = _mapping(db, p, rows[0][1], grant.get("target"))
         with SessionLocal() as db:
             p = agent._actor(db, user_id)
             batch = agent._batch(db, batch_id, p, True)
@@ -433,10 +499,12 @@ def analyze(batch_id, user_id):
             plan["steps"] = [{"kind": "ledger", "target": target, "title": clean.TARGET_NAMES[target],
                               "page": agent.PAGES[target], "job_id": job.id, "state": "draft",
                               "source": record.get("table_name") or batch.filename, "stats": stats, "reason": reason}]
-            plan["columns"] = [{k: item[k] for k in ("header", "label", "unit", "method")} for item in mapping]
+            from app.services.smart_import_review import columns
+            plan["columns"] = columns(mapping)
             plan["digest"] = _job_digest(job)
             try:
                 _check_source(batch, record)
+                plan["auto_import"] = {"can_revise": bool(out and not stats["skipped_rows"] and not stats["duplicate"])}
                 if errors:
                     raise conflict("，".join(errors[:4]) + "，请核对来源表头")
                 _check_rows(db, p, target, rows, mapping, out, stats)
@@ -489,8 +557,9 @@ def execute_plan(batch_id, user_id, version):
             if plan["auto_import"].get("destination") != "knowledge":
                 _check_source(batch, record)
             db.rollback()
-        with source._locked(user_id, record["id"]):
-            source.recheck_source(record, check_file=True)
+        if not record.get("local"):
+            with source._locked(user_id, record["id"]):
+                source.recheck_source(record, check_file=True)
         with SessionLocal() as db:
             batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
             plan = dict(batch.suggestion["agent_plan"])
@@ -507,7 +576,13 @@ def execute_plan(batch_id, user_id, version):
                     or _job_digest(job) != plan["digest"] or agent._signature(p) != plan["actor_signature"]):
                 raise conflict("账号权限或清单已发生变化，请重新核对")
             rows = _workbook(db, batch, record)
-            mapping, errors, _ = _columns(job.target, rows[0][1], clean.templates(db)[job.target])
+            if revision := job.mapping.get("review"):
+                if plan["auto_import"]["state"] != "review":
+                    raise forbidden("人工修改后必须由本人再次确认")
+                from app.services.smart_import_review import apply_review
+                rows, mapping, errors = apply_review(db, job, rows, revision)
+            else:
+                mapping, errors, _ = _columns(job.target, rows[0][1], clean.templates(db)[job.target])
             if errors or mapping != job.mapping["columns"]:
                 raise conflict("字段定义已变化，请重新核对")
             clean.lock_import(db, job.target)
@@ -516,11 +591,15 @@ def execute_plan(batch_id, user_id, version):
             automatic = plan["auto_import"]["state"] == "checking"
             if values != job.rows or (automatic and _manual_reason(batch, p, job.target, values)):
                 raise conflict("校验结果已变化，整批未写入")
+            if automatic:
+                _check_chat_task(batch)
             clean.import_job(db, job, user_id, verified_batch_id=batch.id)
             count = job.stats.get("imported")
             if count != len(rows) - 1 or not all(r.get("_imported") and r.get("_ref") for r in job.rows):
                 raise conflict("未能核对全部写入回执，整批已撤回")
             _verify(batch, agent._actor(db, user_id))
+            if automatic:
+                _check_chat_task(batch)
             message = f"已{'自动' if automatic else '按本人确认'}写入{step['title']} {count} 条，已逐行核对回执。"
             plan.update(state="completed", completed_at=utcnow().isoformat(), summary=message, reason="", warnings=[],
                         steps=[{**step, "state": "executed", "imported": count}],

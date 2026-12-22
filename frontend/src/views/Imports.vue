@@ -1,24 +1,43 @@
 <!-- 统一资料导入（全员）：把手里的表格和文档拖进来 → 系统判断进业务台账、知识库还是交给整理人；可随时撤回 -->
 <template>
   <div class="jc-page">
-    <PageHeader eyebrow="全员 · 资料导入" title="资料导入"
-      desc="小聚可核对重复数据、整理文件和压缩包。请先核对清单中的去向与影响，确认后再导入。" />
+    <PageHeader eyebrow="全员 · 资料导入" title="资料导入" desc="选择处理方式，再添加本地或企业微信资料。" />
 
-    <WecomImport :purpose="purpose" :intelligent="limits.agent_available !== false" @imported="externalImported" />
+    <section class="import-mode" aria-label="处理方式">
+      <el-radio-group v-model="automatic" aria-label="处理方式" :disabled="uploading || pendingFiles.length > 0 || wecomOpen">
+        <el-radio-button :value="false">先核对</el-radio-button>
+        <el-radio-button :value="true">智能导入</el-radio-button>
+      </el-radio-group>
+      <span>{{ automatic ? '本人授权范围内核实无误的记录直接写入，存疑项请你补充。' : '小聚先整理清单，确认后再写入。' }}</span>
+    </section>
+    <WecomImport :purpose="purpose" :intelligent="limits.agent_available !== false" :auto-import="automatic"
+      :disabled="uploading || !!pendingFiles.length" @visible="wecomOpen = $event" @imported="externalImported" />
 
-    <el-alert type="info" :closable="false" class="mt-16" title="小聚整理完成后会弹出清单，你确认后才会写入业务数据。扫描件和图片使用公司配置的模型识别。" />
-
-    <div class="drop jc-card" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop" @click="input.click()">
-      <input ref="input" type="file" multiple hidden @change="onPick" />
-      <LocalFolderPicker mode="imports" :disabled="busy || !current() || queue.some(q => !q.error && !q.ids)" @picked="upload" />
+    <div class="drop jc-card" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop" @click="!uploading && input.click()">
+      <input ref="input" type="file" multiple hidden :disabled="uploading" @change="onPick" />
+      <LocalFolderPicker mode="imports" :disabled="busy || !current() || uploading" @picked="receive" />
       <div class="t">{{ narrow ? '点击选择文件（可多选）' : '拖拽文件到这里，或点击选择（可多选）' }}</div>
       <div class="jc-muted jc-small">表格、Word、PDF、PPT、文本、图片：单文件 ≤ 50MB；ZIP 压缩包 ≤ {{ Math.floor(limits.zip_bytes / 1024 / 1024) }}MB，最多 {{ limits.zip_files }} 个文件，解压后 ≤ 2GB</div>
-      <div class="jc-muted jc-small mt-4">扫描版 PDF 和图片由大模型逐页识别，不使用传统 OCR：识别结果会标注「扫描识别」，金额、编号、日期、签章页请对照原件核对后再入库。旧版 doc/xls/ppt 请先另存为新格式。</div>
+      <div class="jc-muted jc-small mt-4">{{ automatic ? '选择后核对文件列表，点击智能导入才开始处理。' : '扫描件和图片交由公司配置的模型识别，入库前请核对原件。' }}</div>
     </div>
     <div class="purpose" @click.stop>
-      <el-input v-model="purpose" placeholder="可选：一句话说明这些资料是什么，例如「我负责的客户合同」「去年的投标文件」" clearable />
+      <el-input v-model="purpose" :disabled="uploading || wecomOpen" placeholder="可选：一句话说明这些资料是什么，例如「我负责的客户合同」「去年的投标文件」" clearable />
     </div>
-    <div v-if="queue.length" class="queue jc-small">
+    <section v-if="pendingFiles.length" class="staged" data-audit-private>
+      <strong>待智能导入 · {{ pendingFiles.length }} 份</strong>
+      <div class="file-scroll">
+        <div v-for="(file,i) in pendingFiles" :key="i" class="candidate">
+          <span>{{ file.name }}</span><small>{{ Math.ceil(file.size/1024) }} KB</small>
+          <el-button link @click="pendingFiles.splice(i,1)" :aria-label="'移除 ' + file.name">移除</el-button>
+        </div>
+      </div>
+      <footer>
+        <span>只提交以上文件。需要审核或补充的内容会单独列出。</span>
+        <div><el-button @click="pendingFiles = []; automatic = false">取消</el-button>
+          <el-button type="primary" :disabled="uploading" @click="submitSmart">智能导入 {{ pendingFiles.length }} 份</el-button></div>
+      </footer>
+    </section>
+    <div v-if="queue.length" class="queue jc-small" data-audit-private>
       <div v-for="q in queue" :key="q.key" class="qi">
         <span class="jc-ellipsis">{{ q.name }}</span>
         <span :class="q.error ? 'jc-down' : 'jc-muted'">{{ q.error || q.state }}</span>
@@ -53,7 +72,7 @@
           <div class="jc-small mt-4">{{ explain(row) }}<span v-if="!row.sensitive && row.suggestion.source === 'llm'" class="ai">AI</span><span v-if="!row.sensitive && row.suggestion.extract?.method === 'vision'" class="ai scan" title="扫描件/图片由大模型逐页识别，需对照原件核对">扫描识别</span><span v-if="!row.sensitive && row.suggestion.auto_rerouted" class="ai scan" title="这张表不属于台账，已自动转为知识库资料">自动改道</span></div>
           <div class="card-ops">
             <el-button v-if="!row.sensitive" size="small" @click="openDetails(row)">识别详情</el-button>
-            <el-button v-if="has(row, 'confirm_agent')" size="small" type="primary" @click="openDecision(row)">查看清单并决定</el-button>
+            <el-button v-if="needsAction(row, profileId)" size="small" type="primary" @click="openDecision(row)">{{ smartPlan(row) ? actionLabel(row) : '查看清单并决定' }}</el-button>
             <el-button v-if="has(row, 'analyze_agent') && !row.agent_plan?.version" size="small" @click="analyzeRow(row)">让小聚整理</el-button>
             <el-button v-if="has(row, 'open_clean')" size="small" type="primary" @click="openClean(row)">核对并导入</el-button>
             <el-button v-if="has(row, 'confirm_kb')" size="small" type="primary" @click="openConfirm(row)">确认入库</el-button>
@@ -89,7 +108,7 @@
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button v-if="!row.sensitive" link @click="openDetails(row)">详情</el-button>
-            <el-button v-if="has(row, 'confirm_agent')" link type="primary" @click="openDecision(row)">查看清单并决定</el-button>
+            <el-button v-if="needsAction(row, profileId)" link type="primary" @click="openDecision(row)">{{ smartPlan(row) ? actionLabel(row) : '查看清单并决定' }}</el-button>
             <el-button v-if="has(row, 'analyze_agent') && !row.agent_plan?.version" link @click="analyzeRow(row)">让小聚整理</el-button>
             <el-button v-if="has(row, 'open_clean')" link type="primary" @click="openClean(row)">核对并导入</el-button>
             <el-button v-if="has(row, 'confirm_kb')" link type="primary" @click="openConfirm(row)">确认入库</el-button>
@@ -114,7 +133,8 @@
       </div>
     </Panel>
 
-    <ImportDecision v-model="decisionOpen" :batch-id="decisionId" @decided="load" />
+    <ImportDecision v-model="decisionOpen" :batch-id="decisionId" :personal="personalDecision"
+      @revised="refreshDecision" @decided="load" />
 
     <el-dialog v-model="detailDlg" :title="detail?.filename || '识别详情'" width="min(760px, 94vw)">
       <p v-if="detail?.sensitive">{{ explain(detail) }}</p>
@@ -189,6 +209,7 @@ import LocalFolderPicker from '@/components/LocalFolderPicker.vue'
 import { documentScope, validScope } from './kb/library'
 import WecomImport from '@/components/WecomImport.vue'
 import ImportDecision from '@/components/ImportDecision.vue'
+import { actionLabel, importResult, needsAction, personalSource, smartPlan } from '@/composables/importPlan'
 
 const TONE = { private: 'info', withdrawn: '', processing: 'info', confirmation: 'warn', needs_help: 'warn', review: 'warn', rejected: 'down', failed: 'down', removed: 'warn', partial: 'warn', ready: 'up' }
 const tone = (row) => TONE[row.stage] || ''
@@ -207,13 +228,16 @@ const page = ref(1)
 const rows = ref({ items: [], total: 0, page_size: 20 })
 const counts = ref({})
 const limits = ref({ zip_bytes: 512 * 1024 * 1024, zip_files: 500 })
-const decisionOpen = ref(false), decisionId = ref(null)
+const decisionOpen = ref(false), decisionId = ref(null), personalDecision = ref(false)
+const automatic = ref(false), pendingFiles = ref([]), uploading = ref(false), wecomOpen = ref(false)
+const personalImports = new Set()
 const autoSeen = new Set(), completedSeen = new Set()
 const profileId = auth.profile?.id, revision = auth.profile?.permission_revision
 const lifecycle = new AbortController()
 const current = () => !lifecycle.signal.aborted && auth.profile?.id === profileId && auth.profile?.permission_revision === revision
 function openDecision(row) {
   if (row.sensitive || !current()) return
+  personalDecision.value = personalSource(row)
   decisionId.value = row.id
   decisionOpen.value = true
   autoSeen.add(`${row.id}:${row.agent_plan?.version}`)
@@ -231,7 +255,7 @@ const selectable = (row) => has(row, 'confirm_kb') && !!row.suggestion.category
 const detailDlg = ref(false)
 const detail = ref(null)
 function visibleReceipt(row) {
-  return !row.sensitive || row.uploader_id === profileId
+  return (!row.sensitive && !smartPlan(row)) || row.uploader_id === profileId
 }
 function openDetails(row) {
   if (!visibleReceipt(row) || !current()) return
@@ -265,7 +289,26 @@ function visibilityText(row) {
 const has = (row, a) => (!row.sensitive || a === 'withdraw') && row.actions?.includes(a)
 const narrow = ref(window.innerWidth < 760)
 const onResize = () => { narrow.value = window.innerWidth < 760 }
-async function externalImported() { tab.value = 'mine'; page.value = 1; await load() }
+async function externalImported(item) {
+  if (item?.id && item.uploader_id === profileId) personalImports.add(item.id)
+  tab.value = 'mine'
+  page.value = 1
+  await load()
+}
+function refreshDecision(item) {
+  autoSeen.add(String(item.id) + ':' + item.agent_plan?.version)
+  load()
+}
+function needsPopup(item) {
+  return needsAction(item, profileId) && (!personalSource(item) || personalImports.has(item.id)) &&
+    !autoSeen.has(String(item.id) + ':' + item.agent_plan.version)
+}
+watch(wecomOpen, visible => {
+  if (!visible && personalImports.size && current()) {
+    automatic.value = false
+    load()
+  }
+})
 function summarize(batches) {
   const n = (f) => batches.filter(f).length
   return [[n((b) => b.status === 'processing'), '份识别中'], [n((b) => b.route === 'kb'), '份待核对知识分类'], [n((b) => b.route === 'clean'), '份待核对台账'], [n((b) => b.status === 'pool'), '份待整理']]
@@ -274,6 +317,7 @@ function summarize(batches) {
 
 function explain(row) {
   if (row.sensitive) return row.next_step || row.note || row.status_name
+  if (smartPlan(row) && importResult(row)) return importResult(row)
   if (row.agent_plan?.summary && row.stage === 'confirmation') return row.agent_plan.summary.length > 90 ? row.agent_plan.summary.slice(0, 90) + '…' : row.agent_plan.summary
   if (row.next_step && ['processing', 'review', 'rejected', 'archived', 'partial', 'failed', 'removed', 'ready'].includes(row.stage)) return row.next_step
   if (row.note) return row.note
@@ -332,19 +376,19 @@ async function load() {
         announceBusinessChange()
       }
     }
-    if (tab.value === 'mine' && !route.query.batch && !decisionOpen.value && r.counts.mine_pending) {
+    if (tab.value === 'mine' && !route.query.batch && !decisionOpen.value && !wecomOpen.value && (r.counts.mine_pending || r.items.some(needsPopup))) {
       let candidates = r.items
-      if (!candidates.some(b => !b.sensitive && !b.suggestion?.auto_import && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))) {
+      if (!candidates.some(needsPopup)) {
         candidates = (await api.get('/imports', { scope: 'mine', status: 'pending', page_size: 100 }, { signal: lifecycle.signal })).items
-        if (!valid() || decisionOpen.value || route.query.batch) return
+        if (!valid() || decisionOpen.value || wecomOpen.value || route.query.batch) return
       }
-      const ready = candidates.find(b => !b.sensitive && !b.suggestion?.auto_import && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))
+      const ready = candidates.find(needsPopup)
       if (ready) openDecision(ready)
     }
     for (const item of queue.value) {
       const batches = r.items.filter((b) => item.ids?.includes(b.id))
       if (batches.length === item.ids?.length && batches.length) {
-        item.state = batches.map(b => b.sensitive ? explain(b) : b.status_name).join('、')
+        item.state = batches.map(b => b.sensitive ? explain(b) : importResult(b) || b.status_name).join('、')
         if (batches.every(b => b.sensitive && b.stage === 'withdrawn')) item.name = '已撤回的资料'
       }
     }
@@ -360,19 +404,36 @@ async function load() {
 function changeTab() { page.value = 1; selected.value = []; router.replace({ query: tab.value === 'mine' ? {} : { tab: tab.value } }); load() }
 
 // ---------------- 上传（逐个上传，逐个反馈） ----------------
-const onPick = (e) => { upload([...e.target.files]); e.target.value = '' }
-const onDrop = (e) => { over.value = false; upload([...e.dataTransfer.files]) }
-async function upload(files) {
-  if (!files.length || !current()) return
+const onPick = e => { receive([...e.target.files]); e.target.value = '' }
+const onDrop = e => { over.value = false; receive([...e.dataTransfer.files]) }
+function receive(files) {
+  if (!files.length || !current() || uploading.value) return
+  if (automatic.value) pendingFiles.value = [...new Set([...pendingFiles.value, ...files])]
+  else upload(files)
+}
+function submitSmart() {
+  if (!current() || uploading.value || !automatic.value || !pendingFiles.value.length) return
+  const files = pendingFiles.value
+  pendingFiles.value = []
+  automatic.value = false
+  upload(files, true)
+}
+async function upload(files, smart = false) {
+  if (!files.length || !current() || uploading.value) return
+  uploading.value = true
+  try { await transfer(files, smart) } finally { uploading.value = false }
+}
+async function transfer(files, smart) {
+  const fields = { purpose: purpose.value, background: true, intelligent: true, ...(smart ? { auto_import: 'true' } : {}) }
   const items = files.map((f, i) => ({ key: `${Date.now()}-${i}`, name: f.name, file: f, state: '等待上传', error: '' }))
   queue.value = items
   for (const it of queue.value) {
     if (!current()) return
     const max = /\.zip$/i.test(it.file.name) ? limits.value.zip_bytes : 50 * 1024 * 1024
-    if (it.file.size > max) { it.error = `文件超过 ${Math.floor(max / 1024 / 1024)}MB，请拆分后上传`; continue }
+    if (it.file.size > max) { it.file = null; it.error = `文件超过 ${Math.floor(max / 1024 / 1024)}MB，请拆分后上传`; continue }
     it.state = '正在上传…'
     try {
-      const b = await api.upload('/imports', it.file, { purpose: purpose.value, background: true, intelligent: true }, { silent: true, timeout: 1800000 })
+      const b = await api.upload('/imports', it.file, fields, { silent: true, timeout: 1800000, signal: lifecycle.signal })
       if (!current()) return
       const batches = b.batches || [b]
       it.ids = batches.map(batch => batch.id)
@@ -388,7 +449,7 @@ async function upload(files) {
       if (!current() || err.staleSession) return
       it.error = err.message
       if (err.data?.duplicate) await ElMessageBox.alert(err.message, '发现重复资料', { confirmButtonText: '知道了', type: 'warning' })
-    }
+    } finally { it.file = null }
   }
   tab.value = 'mine'
   page.value = 1
@@ -397,6 +458,11 @@ async function upload(files) {
   const failed = items.filter((x) => x.error).length
   const privateCount = items.reduce((n, it) => n + (it.privateCount || 0), 0)
   if (privateCount) return ElMessage.warning(`${privateCount} 份个人档案已停止智能整理、知识入库和转交${failed ? '，另有 ' + failed + ' 份上传失败' : ''}。`)
+  if (smart) {
+    if (!failed && decisionOpen.value) return
+    ElMessage[failed ? 'warning' : 'success']('智能导入已接收 ' + (items.length - failed) + ' 份' + (failed ? '，' + failed + ' 份未提交' : '') + '，请查看处理结果。')
+    return
+  }
   ElMessage[failed ? 'warning' : 'success'](failed ? `${items.length - failed} 份已上传，${failed} 份失败` : `${items.length} 个上传文件已保存，识别完成后请核对；尚未写入台账`)
 }
 
@@ -505,10 +571,21 @@ async function onMore(row, cmd) {
 }
 
 onMounted(() => { load(); api.get('/imports/limits').then(r => { limits.value = r }); window.addEventListener('resize', onResize) })
-onBeforeUnmount(() => { lifecycle.abort(); clearTimeout(pollTimer); window.removeEventListener('resize', onResize) })
+onBeforeUnmount(() => { pendingFiles.value = []; lifecycle.abort(); clearTimeout(pollTimer); window.removeEventListener('resize', onResize) })
 </script>
 
 <style scoped>
+.import-mode, .candidate, .staged footer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.import-mode, .staged footer { font-size: 13px; color: var(--jc-ink-2); }
+.staged { margin-top: 12px; border: 1px solid var(--jc-brand-100); border-radius: 12px; background: white; padding: 16px; }
+.file-scroll { max-height: 240px; overflow: auto; margin: 9px 0; }
+.candidate { padding: 6px 0; border-bottom: 1px solid var(--jc-line-2); font-size: 13px; }
+.candidate span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.candidate small { color: var(--jc-ink-3); }
+.staged footer { justify-content: space-between; }
+.staged footer div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.staged footer .el-button + .el-button { margin-left: 0; }
+
 .progress-bar > div { flex: none; }
 .drop { border: 1px dashed var(--jc-line); padding: 32px 20px; text-align: center; cursor: pointer; background: var(--jc-surface-2); transition: border-color 0.15s; }
 .drop:hover, .drop.over { border-color: var(--jc-brand); }

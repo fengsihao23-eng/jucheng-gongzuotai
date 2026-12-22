@@ -18,7 +18,7 @@
     <div v-else class="records">
       <article v-for="r in display" :key="r.sp_no || r.id">
         <div class="primary">
-          <b>{{ approvals ? r.vehicle_plate || '车辆待关联' : r.plate }}</b>
+          <b>{{ approvals ? r.vehicle_plate || (r.match === 'shared' ? '不指定单车' : '车辆待关联') : r.plate }}</b>
           <small>{{ r.occurred_on }}</small>
           <span v-if="approvals">原车牌 {{ r.plate || '未填写' }}</span>
         </div>
@@ -50,6 +50,7 @@
         </div>
         <div v-if="approvals" class="row-actions">
           <small>{{ r.event_id ? '已关联实录 #' + r.event_id : matches[r.match] }}</small>
+          <el-button v-if="canMatch && grouped?.has(r.sp_no)" link type="primary" @click="emit('review',r.sp_no)">按组核对</el-button>
           <el-button v-if="canMatch && !r.event_id" link type="primary" @click="emit('action', {mode:'match', approval:r})">{{ unmatched(r) ? '关联车辆' : '更改关联' }}</el-button>
           <el-button v-if="write && approved(r) && r.kind !== 'use' && !r.event_id && active.has(r.vehicle_id)"
             plain type="primary" size="small" @click="addRecord(r)">{{ fuelApproval(r) ? '补充实加记录' : '补充费用记录' }}</el-button>
@@ -68,18 +69,22 @@ import { computed, ref, watch } from 'vue'
 import { money } from '@/utils/format'
 import { approvalKinds, approved, count, fuelApproval, kinds, km, unmatched } from './fleet'
 
-const props = defineProps({ approvals:Boolean, write:Boolean, canMatch:Boolean, data:Object, initial:String })
-const emit = defineEmits(['action'])
+const props = defineProps({ approvals:Boolean, write:Boolean, canMatch:Boolean, grouped:Set, data:Object, initial:String })
+const emit = defineEmits(['action','review'])
 const query = ref(''), page = ref(1), filter = ref(props.initial || 'all'), status = ref('')
 const rows = computed(() => props.approvals ? props.data.approvals : props.data.events)
 const active = computed(() => new Set(props.data.vehicles.filter(v => v.active).map(v => v.id)))
-const matches = { manual:'人工关联', auto:'自动匹配', unmatched:'待关联' }
+const matches = { manual:'人工关联', auto:'自动匹配', unmatched:'待关联', shared:'保留为共用' }
 const unmatchedCount = computed(() => rows.value.filter(unmatched).length)
 const unknownUses = computed(() => rows.value.filter(a => a.kind === 'use' && unmatched(a)).length)
 const statuses = computed(() => [...new Set(rows.value.map(r => r.status_name).filter(Boolean))])
 const options = computed(() => {
   const types = [{ key:'all', title:'全部',count:rows.value.length }]
-  if (props.approvals) types.push({ key:'unmatched',title:'待关联',count:unmatchedCount.value })
+  if (props.approvals) {
+    types.push({ key:'unmatched',title:'待关联',count:unmatchedCount.value })
+    const shared = rows.value.filter(r => r.match === 'shared').length
+    if (shared) types.push({ key:'shared', title:'共用', count:shared })
+  }
   for (const [key,title] of Object.entries(props.approvals ? approvalKinds : kinds)) types.push({key,title,count:rows.value.filter(r => r.kind === key).length})
   return types
 })
@@ -87,7 +92,9 @@ const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   return rows.value.filter(r => {
     if (status.value && r.status_name !== status.value) return false
-    if (filter.value === 'unmatched' ? !unmatched(r) : filter.value !== 'all' && filter.value !== r.kind) return false
+    if (filter.value === 'unmatched' && !unmatched(r)) return false
+    if (filter.value === 'shared' && r.match !== 'shared') return false
+    if (!['all', 'shared', 'unmatched'].includes(filter.value) && filter.value !== r.kind) return false
     return !q || [r.plate, r.vehicle_plate, r.sp_no, r.source_sp_no, r.note, r.station, r.category, r.applicant_name, r.operator].some(v => String(v || '').toLowerCase().includes(q))
   })
 })

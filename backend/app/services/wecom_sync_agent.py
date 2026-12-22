@@ -242,7 +242,7 @@ class Planner:
                 if len(approved["keys"]) < 2 or not any(labels[col] == "序号" for col in approved["keys"]):
                     raise bad_request("未找到稳定编号。请换用业务编号，或由管理员核对唯一键")
         with SessionLocal() as db:
-            report = _counts(mapping.prepare(db, snap, approved))
+            report = _counts(mapping.prepare(db, snap, approved, principal=self.principal()))
         self.last_check = report
         if report["eligible"]:
             inspection = sync.inspection(snap, self.state["module"], header)

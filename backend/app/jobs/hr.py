@@ -52,3 +52,11 @@ def hr_vehicle_alert(db, params):
         db.commit()
     return {"rows": result["queued"], "message": f"车辆提醒命中 {result['hits']} 项，"
             f"新增 {result['queued']} 条，涉及 {result['recipients']} 位责任人"}
+
+
+@job("hr_vehicle_intake", "小聚整理车辆档案", {"minute": "8,38"}, "每小时第 8、38 分钟")
+def hr_vehicle_intake(db, params):
+    from app.services import vehicle_intake
+    result = vehicle_intake.organize(db)
+    db.commit()
+    return {"rows": result["created"], "message": f"核对已通过审批 {result['approved']} 笔，新增车辆 {result['created']} 辆"}

@@ -4,7 +4,7 @@ export const kinds = { fuel: '加油', mileage: '里程', service: '保养', rep
 export const approvalKinds = { use: '用车申请', fuel: '加油审批', expense: '费用审批' }
 export const fuelApproval = a => a.kind === 'fuel' || (a.kind === 'expense' && /加油|燃油|油费/.test(a.category))
 export const approved = item => Number(item.status) === 2
-export const unmatched = item => !item.vehicle_id || item.match === 'unmatched'
+export const unmatched = item => item.match !== 'shared' && (!item.vehicle_id || item.match === 'unmatched')
 export const missing = value => value == null || value === ''
 export const count = value => missing(value) ? '—' : Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
 export const km = value => missing(value) ? '未填写' : count(value) + ' 公里'

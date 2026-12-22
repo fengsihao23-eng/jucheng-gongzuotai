@@ -1,6 +1,7 @@
 """优先识别有明确业务去向的资料，所有写入沿用当前人员的业务权限。"""
 import hashlib
 import re
+import unicodedata
 from pathlib import Path
 
 from app.core.db import SessionLocal
@@ -139,6 +140,71 @@ def _intake(runner, p, request, message):
             "body": {"approve": True, "version": plan["version"]}})
 
 
+_AUTO_WRITE = re.compile(r"(?:智能|自动)(?:整理并)?(?:导入|入库|写入|录入|登记)")
+_AUTO_COMMAND = re.compile(
+    r"(?:小聚[,，]?)?(?:请|麻烦)?(?:帮我|替我)?(?:直接)?(?:请)?(?:把|将)?"
+    r"(?:(?:已上传的|这几份|本次|这些|这份|当前|上传的|我上传的)?(?:附件|文件|表格|Excel|CSV|资料|合同|商机|项目|回款|收款|业务|台账|清单|数据|明细|表))*"
+    r"(?:直接)?(?:智能|自动)(?:整理并)?(?:导入|入库|写入|录入|登记)"
+    r"(?:(?:本次|这些|这份|当前|已上传的|上传的|附件|文件|表格|Excel|CSV|资料|中|的|到|至|业务|合同|项目|商机|回款|收款|台账|清单|数据|表|系统))*"
+    r"(?:[,，](?:需核对时让我补充|缺少的让我补充|不确定的让我确认|有问题再让我确认))?[。.!！]?", re.I)
+
+
+def auto_intent(message):
+    text = re.sub(r"[ \t]", "", unicodedata.normalize("NFKC", message))
+    return bool(len(text) <= 140 and _AUTO_COMMAND.fullmatch(text) and re.search(r"台账|附件|文件|表格|资料|合同|项目|商机|回款|收款", text))
+
+
+def _auto_ledger(tools, p, message, files):
+    from app.core.audit import log_op
+    from app.services import import_service, intake_agent, wecom_auto_import, xiaoju_business
+    from app.services.kb_extract import TABLE_EXTS, ext_of
+
+    if (not tools.allow_writes or tools.intent != message or tools.user_id != p.id or not tools.task_id
+            or not p.has_menu("imports") or tools.independent or tools.combined):
+        raise forbidden("请在公司业务模式中明确发起台账导入，并检查资料导入权限")
+    xiaoju_business.current_operation("imports.batch", p.id)
+    targets = {key for key, label in _KINDS.items() if label in message}
+    if "收款" in message:
+        targets.add("payment")
+    if len(targets) > 1:
+        return "waiting_input", "指定了多个业务去向，请按台账分别选择附件。"
+    target = next(iter(targets), None)
+    if not any(wecom_auto_import.allowed(p, k) for k in (targets or _KINDS)):
+        raise forbidden("没有相应台账写入权限，未导入或转交资料")
+    if any(ext_of(f["filename"]) not in TABLE_EXTS for f in files):
+        return "waiting_input", "请只选择 Excel 或 CSV 台账。文档请单独交给小聚分析。"
+    replies, done = [], 0
+    for index, f in enumerate(files, 1):
+        try:
+            meta, path = state.attachment(f["id"], p.id)
+            if meta.get("personnel") or f["id"] not in tools.attachment_ids:
+                raise forbidden("附件不属于本次台账导入")
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != meta["sha256"]:
+                raise bad_request("附件内容已变化，请重新选择")
+            with SessionLocal() as db:
+                batch = import_service.create_many(db, p, data, meta["filename"], message,
+                                                  channel="xiaoju", intelligent=True)["batches"][0]
+                if kb_privacy.protected_batch(batch):
+                    raise forbidden("员工资料请在人事中心核对，未写入业务台账")
+                wecom_auto_import.request_local(p, batch, attachment_id=f["id"], target=target, task_id=tools.task_id)
+                wecom_auto_import._check_chat_task(batch)
+                ident = batch.id
+                log_op(db, p.id, "import.chat_request", "import_batch", ident, after={"target": target})
+                db.commit()
+            intake_agent.analyze(ident, p.id)
+            receipt = tools.business.execute("imports.batch", {"path": {"batch_id": ident}})
+            record = receipt["data"]
+            if record["status"] == "done":
+                done += 1
+            replies.append(f"第 {index} 份：{record.get('note') or record['status_name']}")
+            tools.links.append({"label": "核对导入结果" if record["status"] == "done" else "补充并核对",
+                                "path": f"/imports?batch={ident}"})
+        except BizError as error:
+            replies.append(f"第 {index} 份：{error.message}")
+    return ("succeeded" if done == len(files) else "waiting_input"), "\n".join(replies)
+
+
 def prepare(tools, p, message, files):
     from app.services import xiaoju_business as business
     if not files:
@@ -150,6 +216,12 @@ def prepare(tools, p, message, files):
             return None
         tools.business.execute("service.register", {"body": {"text": details}})
         return "awaiting_confirmation", "请核对工单内容"
+    if auto_intent(message):
+        return _auto_ledger(tools, p, message, files)
+    if _AUTO_WRITE.search(message):
+        if _READ_ONLY.search(message):
+            return None
+        return "waiting_input", "未自动写入。若要处理所选表格，请明确说明“智能导入附件到业务台账”。"
     tasks = [(f, destination(message, f["filename"])) for f in files]
     if not any(dest for f, dest in tasks):
         return None

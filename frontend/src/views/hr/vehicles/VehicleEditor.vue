@@ -12,6 +12,7 @@
             <el-select v-model="vehicle.keeper_id" filterable aria-label="责任人" placeholder="搜索姓名或部门">
               <el-option v-for="k in data.keepers" :key="k.id" :value="k.id" :label="[k.name,k.dept_name].filter(Boolean).join(' · ')" />
             </el-select>
+            <p v-if="original.id && !vehicle.keeper_id" class="warn">责任人待确认，尚无法发送个人到期提醒。</p>
             <p v-if="keeper?.can_receive_alerts === false" class="warn">该责任人没有车辆管理权限。提醒仅在本模块显示，选择有权限的责任人才能接收站内和企业微信通知。</p>
           </div>
           <label>当前里程（公里）<input v-model="vehicle.odometer" aria-label="当前里程" type="number" min="0" step="1" inputmode="numeric" /></label>
@@ -40,7 +41,7 @@
         </div>
         <label class="field">关联车辆
           <el-select v-model="matchedId" aria-label="关联车辆" filterable placeholder="选择完整车牌，可输入尾号">
-            <el-option v-if="approval.match === 'manual'" label="恢复自动匹配" :value="0" />
+            <el-option v-if="['manual','shared'].includes(approval.match)" label="恢复自动匹配" :value="0" />
             <el-option v-for="v in candidates" :key="v.id" :label="displayVehicle(v)" :value="v.id" />
           </el-select>
         </label>
@@ -74,7 +75,7 @@
             <p v-if="event.source_sp_no" class="summary">{{ source ? approvalLabel(source) : event.source_sp_no }}<br />{{ fixedAmount ? '费用已由审批计入，仅补充实际记录，不重复计费。' : '原单未列费用，按本次实录金额计费。' }}</p>
           </div>
           <label>发生日期<input type="date" v-model="event.occurred_on" aria-label="发生日期" /></label>
-          <label>里程表读数（公里）<input v-model="event.odometer" type="number" min="0" step="1" inputmode="numeric" aria-label="里程表读数" :placeholder="selected ? '当前 ' + count(selected.odometer) : '选填'" /></label>
+          <label>里程表读数（公里）<input v-model="event.odometer" type="number" min="0" step="1" inputmode="numeric" aria-label="里程表读数" :placeholder="selected?.odometer != null ? '当前 ' + count(selected.odometer) : '请按实际读数填写'" /></label>
           <label v-if="event.kind !== 'mileage'">金额（元）<input v-model="event.amount" type="number" min="0" step="0.01" inputmode="decimal" aria-label="金额" :disabled="fixedAmount" placeholder="0.00" /></label>
           <template v-if="event.kind === 'fuel'">
             <label>实加油量（升）<input v-model="event.liters" type="number" min="0" step="0.001" inputmode="decimal" aria-label="实加油量" placeholder="填写实际升数" /></label>
@@ -126,7 +127,7 @@ const confirmLabel = { vehicle:'保存档案', event:'保存记录', toggle: ori
 const busy = ref(false), error = ref(''), conflict = ref(false)
 const vehicle = ref({
   plate: original.plate || '', model: original.model || '', keeper_id: original.keeper_id || null, active: original.active ?? true,
-  odometer: original.odometer ?? 0, next_service_km: original.next_service_km ?? '', insurance_due: original.insurance_due || '',
+  odometer: original.odometer ?? '', next_service_km: original.next_service_km ?? '', insurance_due: original.insurance_due || '',
   inspection_due: original.inspection_due || '', service_due: original.service_due || '', note: original.note || '',
   remind_days: original.remind_days ?? 30, remind_km: original.remind_km ?? 500,
 })
@@ -193,8 +194,8 @@ function integer(value, label, optional = false) {
 }
 function vehicleBody() {
   const v = vehicle.value
-  if (!v.plate.trim() || !v.keeper_id) throw Error('请填写完整车牌并选择责任人')
-  const body = { ...v, plate: v.plate.toUpperCase(), odometer: integer(v.odometer, '当前里程'),
+  if (!v.plate.trim() || !v.keeper_id && (!original.id || original.keeper_id != null)) throw Error('请填写完整车牌并选择责任人')
+  const body = { ...v, plate: v.plate.toUpperCase(), odometer: integer(v.odometer, '当前里程', original.odometer == null),
     remind_days: integer(v.remind_days, '提前天数'), remind_km: integer(v.remind_km, '提前公里数'),
     next_service_km: integer(v.next_service_km, '下次保养里程', true),
     insurance_due: v.insurance_due || null, inspection_due: v.inspection_due || null, service_due: v.service_due || null }

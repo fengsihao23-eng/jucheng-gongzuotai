@@ -5,7 +5,7 @@ from decimal import Decimal
 from sqlalchemy import CheckConstraint, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, Money, TimestampMixin
+from app.core.db import Base, JSON, Money, TimestampMixin
 
 
 class HrVehicle(TimestampMixin, Base):
@@ -13,13 +13,14 @@ class HrVehicle(TimestampMixin, Base):
     __table_args__ = (CheckConstraint("odometer >= 0 AND remind_km >= 0 AND remind_days >= 0"),)
     plate: Mapped[str] = mapped_column(String(16), unique=True)
     model: Mapped[str] = mapped_column(String(100), default="")
-    keeper_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"), index=True)
+    keeper_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id"), index=True)
+    intake_data: Mapped[dict | None] = mapped_column(JSON)
     active: Mapped[bool] = mapped_column(default=True)
     insurance_due: Mapped[date | None]
     inspection_due: Mapped[date | None]
     service_due: Mapped[date | None]
     next_service_km: Mapped[int | None]
-    odometer: Mapped[int] = mapped_column(Integer, default=0)
+    odometer: Mapped[int | None] = mapped_column(Integer().evaluates_none(), default=0)
     remind_days: Mapped[int] = mapped_column(Integer, default=30)
     remind_km: Mapped[int] = mapped_column(Integer, default=500)
     note: Mapped[str] = mapped_column(String(500), default="")
@@ -51,5 +52,6 @@ class HrVehicleApprovalLink(TimestampMixin, Base):
     __tablename__ = "hr_vehicle_approval_link"
     sp_no: Mapped[str] = mapped_column(String(64), unique=True)
     vehicle_id: Mapped[int | None] = mapped_column(ForeignKey("hr_vehicle.id"), index=True)
+    keep_unassigned: Mapped[bool] = mapped_column(default=False, server_default="false")
     handled_by: Mapped[int] = mapped_column(ForeignKey("sys_user.id"))
     revision: Mapped[int] = mapped_column(Integer, default=1)

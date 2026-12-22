@@ -90,7 +90,7 @@
                            :icon="Link" plain>打开企微原文件</el-button>
                 <el-button v-else-if="active.can_download_original" :icon="Download" :loading="work === 'original'"
                            @click="downloadOriginal">下载企微原件</el-button>
-                <el-button v-if="active.can_manage" :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
+                <el-button v-if="manageable" :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
               </div>
             </div>
 
@@ -99,6 +99,8 @@
             </el-alert>
             <el-progress v-if="running" :percentage="100" :show-text="false" :indeterminate="true" :duration="2" />
 
+            <WecomSyncReview v-if="manageable" :source="active" :run="run" :vehicle-allowed="vehicleAllowed"
+              :busy="running || !!work" @review="reviewRows" @edit="editMapping" @reload="start()" />
             <el-tabs v-model="tab" class="sync-tabs">
               <el-tab-pane label="已同步资料" name="records">
                 <div class="data-actions" v-if="active.mode === 'table'">
@@ -152,8 +154,8 @@
                                :page-size="records.page_size" :total="records.total" :current-page="records.page" @current-change="loadRecords" />
               </el-tab-pane>
 
-              <el-tab-pane v-if="active.can_manage" label="运行与核对" name="runs">
-                <div v-if="runs.length" class="runs-controls">
+              <el-tab-pane v-if="manageable" label="运行与核对" name="runs">
+                <div v-if="runs.length" ref="reviewStart" class="runs-controls">
                   <el-select :model-value="run?.id" placeholder="选择运行记录" aria-label="运行记录"
                              @change="id => loadRun(id)">
                     <el-option v-for="entry in runs" :key="entry.id" :value="entry.id"
@@ -174,6 +176,15 @@
                     <span class="jc-muted">待核对行保留在本次记录中</span>
                   </div>
                   <pre v-if="active.mode === 'document' && run.items?.[0]?.values.$body" class="document">{{ run.items[0].values.$body }}</pre>
+                  <div v-else-if="narrow && run.items?.length" class="record-cards" data-audit-private>
+                    <article v-for="row in run.items" :key="row.position">
+                      <header><b>源行 {{ row.position }}</b><span class="badge" :class="row.status === 'review' ? 'warn' : 'good'">{{ rowStatus[row.status] }}</span></header>
+                      <p v-if="row.issues?.length" class="issue-detail">{{ row.issues.join('；') }}</p>
+                      <dl>
+                        <div v-for="field in run.report.fields || []" :key="field.id"><dt>{{ field.label }}</dt><dd>{{ display(row.values[field.id]) }}</dd></div>
+                      </dl>
+                    </article>
+                  </div>
                   <el-table v-else-if="run.items?.length" :data="run.items" size="small" class="data-table">
                     <el-table-column prop="position" label="源行" width="90" />
                     <el-table-column label="匹配结果" width="96">
@@ -194,7 +205,7 @@
                 <div v-else class="small-empty">暂无运行记录</div>
               </el-tab-pane>
 
-              <el-tab-pane v-if="active.can_manage" label="同步设置" name="settings">
+              <el-tab-pane v-if="manageable" label="同步设置" name="settings">
                 <div class="settings-form">
                   <label><strong>定时同步</strong><el-switch v-model="settings.automatic" /></label>
                   <label><strong>读取间隔</strong><span>每 2 小时</span></label>
@@ -215,7 +226,7 @@
         </template>
       </main>
     </div>
-    <WecomSyncBinding v-if="binding && info" :module="info" :source="binding.source" @close="binding = null" @saved="onBound" />
+    <WecomSyncBinding v-if="binding && info?.can_manage && (!binding.source || manageable)" :module="info" :source="binding.source" :review="binding.review" @close="binding = null" @saved="onBound" />
     <el-dialog v-model="relatedOpen" width="min(720px, 96vw)" :title="relatedLink?.label + ' ' + relatedLink?.code" destroy-on-close>
       <div class="related" v-loading="relatedBusy">
         <router-link v-if="relatedLink?.path" :to="relatedLink.path" @click="relatedOpen = false">查看工作台业务记录</router-link>
@@ -233,14 +244,16 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Document, DocumentAdd, Download, Grid, Link, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import { useAuth } from '@/store/auth'
+import WecomSyncReview from '@/components/WecomSyncReview.vue'
 import WecomSyncBinding from '@/components/WecomSyncBinding.vue'
 
-const route = useRoute(), router = useRouter()
+const route = useRoute(), router = useRouter(), auth = useAuth()
 const modules = ref([]), info = ref(null), filter = ref(''), selected = ref(null), loading = ref(false), loadError = ref('')
 const binding = ref(null), work = ref(''), problem = ref(null), tab = ref('records')
 const empty = () => ({ items: [], page: 1, total: 0, page_size: 20 })
@@ -255,8 +268,10 @@ const moduleKey = computed(() => String(route.params.module || ''))
 const base = computed(() => '/wecom-sync/modules/' + moduleKey.value)
 const active = computed(() => info.value?.sources.find(source => source.id === selected.value) || null)
 const sourcePath = computed(() => base.value + '/sources/' + active.value?.id)
+const vehicleAllowed = computed(() => auth.hasSection('hr', 'vehicles'))
+const manageable = computed(() => info.value?.can_manage === true && active.value?.can_manage === true)
 const running = computed(() => ['queued', 'running'].includes(active.value?.current_run?.status))
-const canPublish = computed(() => run.value?.id === active.value?.current_run?.id && run.value?.status === 'ready' &&
+const canPublish = computed(() => manageable.value && run.value?.id === active.value?.current_run?.id && run.value?.status === 'ready' &&
   run.value.report.eligible > 0 && run.value.revision === active.value.revision && !running.value)
 const errorText = computed(() => problem.value?.message || active.value?.current_run?.report?.message)
 const authUrl = computed(() => problem.value?.data?.authorization_url || active.value?.current_run?.report?.authorization_url)
@@ -318,22 +333,32 @@ async function loadRecords(page = 1) {
   recordsBusy.value = true
   try {
     const response = await api.get(sourcePath.value + '/records', { page, retained: retained.value }, { silent: true })
-    if (request === recordRequest) records.value = response
+    if (request === recordRequest) {
+      if (!vehicleAllowed.value) {
+        for (const row of response.items || []) row.links = (row.links || []).filter(link => link.role !== 'vehicle')
+      }
+      records.value = response
+    }
   } catch (e) { if (request === recordRequest) problem.value = e }
   finally { if (request === recordRequest) recordsBusy.value = false }
 }
 
 async function loadRun(id, page = 1) {
-  if (!id || !active.value) return
+  if (!id || !manageable.value) return
   const request = ++runRequest
   try {
     const response = await api.get(sourcePath.value + '/runs/' + id, { page, review: reviewOnly.value }, { silent: true })
-    if (request === runRequest) run.value = response
+    if (request === runRequest && manageable.value) {
+      if (!vehicleAllowed.value) {
+        for (const row of response.items || []) if (row.links?.vehicle) delete row.links.vehicle
+      }
+      run.value = response
+    }
   } catch (e) { if (request === runRequest) problem.value = e }
 }
 
 async function loadRuns(before) {
-  if (!active.value?.can_manage) return
+  if (!manageable.value) return
   const selectedGeneration = generation
   try {
     const response = await api.get(sourcePath.value + '/runs', { before }, { silent: true })
@@ -376,7 +401,23 @@ async function operate(action, request) {
   finally { work.value = '' }
 }
 
+const reviewStart = ref(null)
+async function reviewRows() {
+  if (!manageable.value || !active.value.current_run?.id || running.value) return
+  tab.value = 'runs'
+  reviewOnly.value = true
+  const expected = generation
+  await loadRun(active.value.current_run.id)
+  await nextTick()
+  if (narrow.value && expected === generation) reviewStart.value?.scrollIntoView({block:'start'})
+}
+
+function editMapping() {
+  if (manageable.value && !running.value) binding.value = { source:active.value, review:true }
+}
+
 function start(previewId) {
+  if (!manageable.value || running.value || (previewId && !canPublish.value)) return
   return operate(previewId ? 'publish' : 'run', async () => {
     const expected = generation
     const entry = await api.post(sourcePath.value + '/runs', { preview_id: previewId ?? null }, { silent: true })
@@ -432,6 +473,7 @@ function downloadOriginal() {
 }
 
 function showRelated(record, link) {
+  if (link.role === 'vehicle' && !vehicleAllowed.value) return
   relatedLink.value = { ...link, record: record.id, pathBase: sourcePath.value }
   related.value = empty()
   relatedOpen.value = true
@@ -448,7 +490,11 @@ async function loadRelated(page) {
   finally { if (request === relatedRequest) relatedBusy.value = false }
 }
 
-watch(moduleKey, () => {
+watch([moduleKey, () => auth.profile?.permission_revision], () => {
+  relatedRequest++
+  relatedOpen.value = false
+  relatedLink.value = null
+  related.value = empty()
   clearTimeout(timer)
   generation++
   routeRequest++
@@ -540,6 +586,8 @@ onBeforeUnmount(() => {
 .data-table { width: 100%; border-top: 1px solid var(--jc-line-2); }
 .record-cards { display: grid; gap: 9px; }
 .record-cards article { padding: 10px; border: 1px solid var(--jc-line-2); border-radius: 8px; }
+.runs-controls { scroll-margin-top:72px; }
+.issue-detail { color:#865016; font-size:13px; overflow-wrap:anywhere; line-height:1.6; }
 .record-cards header { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .record-cards dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 9px 0; }
 .record-cards dt { color: var(--jc-ink-3); font-size: 12px; }

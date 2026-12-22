@@ -17,13 +17,13 @@
       <article v-for="item in rows" :key="item.id">
         <div><b>{{ item.filename }}</b><p>{{ detail(item) }}</p></div>
         <StatusPill :text="label(item)" :tone="tone(item)" />
-        <el-button v-if="needsReview(item)" type="primary" plain size="small" @click="review(item)">核对清单</el-button>
+        <el-button v-if="needsReview(item)" type="primary" plain size="small" @click="review(item)">{{ actionLabel(item) }}</el-button>
         <el-button v-if="!needsReview(item) && item.agent_plan?.steps?.length && !item.sensitive && !processing(item)" size="small" @click="inspect(item)">查看清单</el-button>
         <el-button v-if="canRetry(item)" :loading="retrying === item.id" :disabled="!!retrying" size="small" @click="retry(item)">重新整理</el-button>
         <el-button v-if="item.sensitive && auth.can('hr:write') && auth.hasSection('hr','employees')" link type="primary" @click="router.push('/hr?tab=employees')">前往员工档案</el-button>
       </article>
     </div>
-    <ImportDecision v-model="open" :batch-id="id" :readonly="readonly" personal @decided="track" />
+    <ImportDecision v-model="open" :batch-id="id" :readonly="readonly" personal @revised="updatedPlan" @decided="track" />
   </section>
 </template>
 
@@ -35,6 +35,7 @@ import { useAuth } from '@/store/auth'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 import api, { sessionChanged } from '@/api/client'
 import ImportDecision from './ImportDecision.vue'
+import { actionLabel, needsAction } from '@/composables/importPlan'
 
 const auth = useAuth(), router = useRouter()
 const tray = ref(null), manual = ref(false), retrying = ref(null)
@@ -45,7 +46,7 @@ let owner, epoch, timer, active, request = 0
 const auto = item => item.agent_plan?.auto_import
 const processing = item => !item.sensitive && (item.status === 'processing' || ['executing','processing'].includes(item.agent_plan?.state))
 const done = item => !item.sensitive && !processing(item) && (item.agent_plan?.state === 'completed' || auto(item)?.state === 'completed')
-const needsReview = item => !item.sensitive && !processing(item) && !done(item) && auto(item)?.can_confirm !== false && item.actions?.includes('confirm_agent') && ['draft','attention'].includes(item.agent_plan?.state)
+const needsReview = item => !processing(item) && !done(item) && needsAction(item, auth.profile?.id)
 const canRetry = item => !item.sensitive && !processing(item) && !done(item) && !needsReview(item) &&
   item.actions?.some(name => ['analyze_agent','retry_agent'].includes(name))
 const running = computed(() => rows.value.filter(processing))
@@ -129,6 +130,10 @@ function update(list) {
   if (open.value && !(readonly.value ? rows.value : toReview.value).some(item => item.id === id.value)) open.value = false
   nextTick(next)
   schedule()
+}
+function updatedPlan(item) {
+  reviewed.add(key(item))
+  track(item)
 }
 function track(item) {
   if (!valid() || !item?.id || item.uploader_id !== owner) return

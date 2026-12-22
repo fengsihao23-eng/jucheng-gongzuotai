@@ -293,7 +293,7 @@ def _publish(db, p, source, run, plan, prior, missing):
 def _complete(db, p, source, run, snapshot):
     if mapping.structure(snapshot, source.mapping["header_row"]) != source.mapping["structure"]:
         raise conflict("源表结构已变化，保留已有数据。请在列映射中核对新表头")
-    plan = mapping.prepare(db, snapshot, source.mapping)
+    plan = mapping.prepare(db, snapshot, source.mapping, principal=p)
     if not plan:
         raise bad_request("源资料没有可核对的记录，保留上次数据")
     encoded = json.dumps(plan, ensure_ascii=False).encode()

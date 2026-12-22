@@ -501,7 +501,7 @@ def _get(db: Session, p, batch_id: int, *, manage: bool = False, include_receipt
         raise not_found("导入记录")
     if manage and not withdrawing:
         if (b.suggestion or {}).get("auto_import"):
-            raise forbidden("个人企微材料只能在本人的智能导入核对单处理")
+            raise forbidden("请在本人的智能导入核对单处理该材料")
         if b.channel == "wecom":
             from app.services.wecom_import_service import check_saved_source
             check_saved_source(db, b)
@@ -553,7 +553,7 @@ def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
         if b.uploader_id != p.id:
             raise not_found("导入记录")
         reason = "已撤回，仅保留操作回执" if b.status == "withdrawn" else "原件授权已变化，请重新选择本人企微资料"
-        return {"id": b.id, "filename": "企微资料", "status": b.status, "stage": b.status,
+        return {"id": b.id, "filename": "个人资料", "status": b.status, "stage": b.status,
                 "route": "agent", "channel": b.channel, "uploader_id": p.id, "status_name": reason,
                 "next_step": reason, "note": reason, "suggestion": {"auto_import": True},
                 "agent_plan": {"auto_import": {"state": "review", "can_confirm": False, "reason": reason,

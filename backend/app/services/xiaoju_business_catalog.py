@@ -50,6 +50,8 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "vehicles.intake", "vehicles.run_intake", "vehicles.confirm_intake",
+    "imports.revise", "imports.wecom_revise",
     "vehicles.export_vehicle",  # 原始车队明细仅通过实时鉴权的页面导出。
     "imports.wecom_attach", "imports.wecom_discover", "imports.wecom_batches", "imports.wecom_batch",
     "imports.wecom_decision", "imports.wecom_retry",
@@ -266,6 +268,7 @@ ROUTE_LABELS = {
     "record_followups.linked_record": "查看通知关联的跟进记录",
     "record_followups.history": "查看业务记录的留言、办理要求和进展",
     "record_followups.recipients": "查询可查看此记录的跟进接收人",
+    "vehicles.intake_summary": "查看历史审批自动建档、已关联和待人事核对数量",
     "vehicles.dashboard": "按起止日期和车辆汇总用车审批、费用、加油及保养年检保险提醒",
     "vehicles.create_vehicle": "建立公司车辆档案", "vehicles.update_vehicle": "更新或停启车辆档案及保养计划",
     "vehicles.vehicle_detail": "核对车辆责任人、里程和版本", "vehicles.event_detail": "核对车辆费用及加油明细",
@@ -466,7 +469,7 @@ def operations():
                     body = attachment_request_schema(model)["requestBody"]["content"]["application/json"]["schema"]
                     schema.update(body=body, body_required=True, content_type="application/json")
                     break
-            if op_id == "imports.wecom_confirm":
+            if op_id in {"imports.wecom_confirm", "imports.upload"}:
                 schema["body"]["properties"].pop("auto_import", None)
                 schema["body"]["additionalProperties"] = False
             if op_id == "wecom_console.call":
