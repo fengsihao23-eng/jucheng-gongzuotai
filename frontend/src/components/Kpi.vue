@@ -50,4 +50,10 @@ const progressColor = computed(() => (props.progress >= 1 ? 'var(--jc-up)' : pro
 .bar { margin-top: 12px; height: 4px; background: var(--jc-line-2); border-radius: 2px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 2px; transition: width 0.6s ease; }
 .foot { margin-top: 10px; display: flex; gap: 8px; font-size: 12px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .kpi { padding: 12px; overflow-wrap: anywhere; }
+  .val { margin-top: 6px; flex-wrap: wrap; }
+  .v { font-size: clamp(19px, 5.6vw, 24px); }
+  .foot { gap: 4px; margin-top: 6px; }
+}
 </style>
