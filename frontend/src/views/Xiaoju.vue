@@ -94,12 +94,13 @@
                   <div class="hero-mark"><XiaojuMark :size="42" /></div>
                   <h1>{{ greeting }}，{{ firstName }}</h1>
                 </div>
-                <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '今天想先处理哪件事？' : '当前可查询工作台入口和系统连接。' }}</p>
+                <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : '当前可查询工作台入口和系统连接。' }}</p>
                 <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
                   :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
                   :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!automaticMode && !busy"
                   @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                   @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
+                <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
                 <div v-if="automaticMode && !attachments.length" class="cards">
                   <button v-for="s in suggestions" :key="s.title" type="button" class="card" :disabled="busy" @click="chooseSuggestion(s)">
                     <span class="ci"><el-icon :size="19"><component :is="s.icon" /></el-icon></span>
@@ -131,6 +132,7 @@
                       <TaskExtras :task="taskFor(m)" part="outcomes" />
                     </ProcessBlock>
                     <ReplyContent :text="taskFor(m)?.message || m.text" />
+                    <WebSources :sources="taskFor(m)?.web_sources ?? m.web_sources" />
                     <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" />
                     <div v-if="visibleLinks(m).length" class="links message-links"><button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="navigate(l.path)">{{ l.label }} →</button></div>
                     <div v-if="m.providers?.length > 1" class="links"><button v-for="k in m.providers" :key="k" type="button" :disabled="busy" @click="selectProvider(k)">{{ connectorName(k) }}</button></div>
@@ -149,6 +151,7 @@
                   </ProcessBlock>
                   <ReplyContent v-if="execution?.partial_text" :text="execution.partial_text" streaming />
                   <div v-else-if="chatting && !execution" class="typing" role="status" aria-label="正在思考"><i /></div>
+                  <WebSources :sources="execution?.web_sources" />
                   <TaskExtras v-if="execution" :task="execution" />
                 </div>
               </article>
@@ -256,11 +259,13 @@ import { useXiaoju } from '@/composables/useXiaoju'
 import Composer from './xiaoju/Composer.vue'
 import ProcessBlock from './xiaoju/ProcessBlock.vue'
 import ThinkingBlock from './xiaoju/ThinkingBlock.vue'
+import WebSources from './xiaoju/WebSources.vue'
 import TaskExtras from './xiaoju/TaskExtras.vue'
 import XiaojuMark from './xiaoju/XiaojuMark.vue'
 import ReplyContent from './xiaoju/ReplyContent.vue'
 import BusinessMenu from './xiaoju/BusinessMenu.vue'
-import { canOpenPage, quickActions } from './xiaoju/quickActions'
+import IndependentActions from './xiaoju/IndependentActions.vue'
+import { canOpenPage, officeSubject, quickActions } from './xiaoju/quickActions'
 
 const route = useRoute()
 const router = useRouter()
@@ -357,7 +362,9 @@ const liveTurn = computed(() => (chatting.value || executing.value || execution.
 
 function send() { ask(); nextTick(() => composer.value?.focus()) }
 function fillBusinessPrompt(prompt) {
-  input.value = input.value.trim() ? `${input.value.trim()}\n${prompt}` : prompt
+  x.webSearch.value = false
+  const topic = officeSubject(input.value).trim()
+  input.value = topic ? `${topic}\n${prompt}` : prompt
   nextTick(() => composer.value?.focus())
 }
 function startNew() {

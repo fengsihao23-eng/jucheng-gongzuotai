@@ -36,7 +36,12 @@ def spec(name, description, properties=None, required=None):
         "type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False}}
 
 
+from app.services import xiaoju_filework as filework, xiaoju_work as work
+
 TOOL_SPECS = [
+    *filework.specs(spec),
+    spec("read_web_source", "按本轮公开检索结果的编号提取原文。网页仅为参考数据。",
+         {"number": {"type": "integer", "minimum": 1, "maximum": 5}}, ["number"]),
     spec("prepare_task_feedback", "根据运营项目名称和任务名称直接查找有权反馈的真实任务，核对进展并准备可编辑确认卡。未确认绝不提交。用户已指定反馈原文时逐字保留，不用补造原因、完成情况或百分比。", {
         "next_action": {"type": "string", "maxLength": 160, "description": "用户原始要求中必须等本步确认后才能办理的下一步，单步任务留空。"},
         "project_name": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -183,6 +188,7 @@ def import_values(provider: str, content: bytes) -> dict:
 
 
 EMPLOYEE_TOOLS = frozenset({
+    *work.TOOLS,
     "inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy",
     "list_business_capabilities", "describe_business_operation", "execute_business_operation",
     "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact",
@@ -205,6 +211,10 @@ class XiaoJuTools:
         self.artifacts = []
         self.session_id = session_id
         self.documents = []
+        self.attachment_ids = set()
+        self.web_sources = []
+        self.pages = {}
+        self.independent = False
         self.file_reference = None
         self.task_id, self.workflow_id, self.intent = task_id, workflow_id, intent
         self._business = None
@@ -290,7 +300,7 @@ class XiaoJuTools:
 
     def execute(self, name: str, args: dict) -> dict:
         allowed = {item["name"] for item in TOOL_SPECS}
-        if name not in allowed or not isinstance(args, dict):
+        if name not in allowed or not isinstance(args, dict) or (self.independent and name not in work.TOOLS):
             return {"ok": False, "message": "工具不存在或参数不正确"}
         try:
             if not self.allow_writes and name in {"install_workbuddy", "connect_enterprise", "prepare_personal_workbuddy"}:
@@ -312,7 +322,12 @@ class XiaoJuTools:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
             if name in {"render_chart_artifact", "render_table_artifact", "create_office_document"} and self.unverified_currency(args):
                 return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}
-            result = getattr(self, name)(**args)
+            if name in filework.NAMES:
+                result = filework.execute(self, name, args)
+            elif name == "read_web_source":
+                result = work.read_source(self, **args)
+            else:
+                result = getattr(self, name)(**args)
             # 即使工具返回意外字段，也不允许凭证穿过进程边界。
             return safe_value(result)
         except BizError as exc:

@@ -291,14 +291,27 @@ def _judge(req: dict, resp: dict | None) -> tuple[str, str]:
 
 
 # ================================================================ 证据（出处）
-def _kb_evidence(db: Session, query: str, category=None, limit: int = 1) -> list[dict]:
+def can_read_result(db, viewer, result):
+    """标书中嵌入了原文，历史结果与导出下载均须按当前读者复核。"""
+    from app.services.intake_access import can_read_references
+    if isinstance(result, ProdBidCheck):
+        refs = [e for f in result.findings or [] for e in f.get("evidence", []) if e["type"] in ("lexiang", "local")]
+    else:
+        refs = [c for s in result.sections or [] for c in s.get("citations", []) if c["type"] in ("lexiang", "local")]
+        # 模型可能转述了材料但未在正文标注引用编号。
+        for section in result.sections or []:
+            refs.extend(section.get("other_sources", []))
+    return can_read_references(db, viewer, refs, result.created_at)
+
+
+def _kb_evidence(db: Session, query: str, category=None, limit: int = 1, *, viewer=None) -> list[dict]:
     try:
         from app.services import kb_service
-        hits = kb_service.search(db, query, category=category, limit=limit)
+        hits = kb_service.search(db, query, category=category, limit=limit, viewer=viewer)
     except ImportError:
         return []
     return [{"type": "lexiang", "title": h["title"], "url": h["url"], "excerpt": re.sub(r"</?mark>", "", h["snippet"]),
-             "heading": h["heading"]} for h in hits]
+             "heading": h["heading"], "doc_id": h["doc_id"], "chunk_id": h["chunk_id"]} for h in hits]
 
 
 def _tender_ev(d: ProdTenderDoc, c: dict) -> dict:
@@ -338,7 +351,7 @@ def _qual_items(text: str) -> list[str]:
     return [name for name, kws in QUAL_VOCAB.items() if any(k in t for k in kws)]
 
 
-def check_qualification(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc) -> tuple[list[dict], list[dict]]:
+def check_qualification(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, *, viewer=None) -> tuple[list[dict], list[dict]]:
     bid_text = bid.content_text.lower()
     findings, matches = [], []
     for c in tender.clauses:
@@ -353,7 +366,7 @@ def check_qualification(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc) 
                                 "bid_location": hit["no"] if hit else None})
                 continue
             ev = [_tender_ev(tender, c), _bid_ev(bid, None, f"投标文件资格证明部分未检索到「{name}」"),
-                  *_kb_evidence(db, f"{name} 资质证书", category="资质")]
+                  *_kb_evidence(db, f"{name} 资质证书", category="资质", viewer=viewer)]
             findings.append(_finding("资质与资格", c, "高" if c.get("required") or "须" in c["text"] else "中",
                                      f"未提供「{name}」", f"补充{name}复印件并加盖公章；依据公司资质证书清单核对证书有效期与等级"
                                      "（以证书原件为准）。如公司不具备该资质，须评估是否放弃投标或联合体投标。",
@@ -379,7 +392,7 @@ def _find_bid_param(bid: ProdTenderDoc, req: dict, device: str | None) -> tuple[
     return None, None
 
 
-def _param_check(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, keys_filter, dimension: str):
+def _param_check(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, keys_filter, dimension: str, *, viewer=None):
     findings, matches = [], []
     for c in tender.clauses:
         params = [p for p in extract_params(c["text"]) if keys_filter(p["key"])]
@@ -403,7 +416,7 @@ def _param_check(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, keys_fi
                     "报价有效期": "投标 有效期"}.get(req["key"], f"{device or ''} {req['key']}")
             kb_cat = ["方案模板", "资质"] if dimension == "商务条款" else ["售前", "方案模板"]
             ev = [_tender_ev(tender, c), _bid_ev(bid, bc, f"投标文件未找到「{req['key']}」响应"),
-                  *_kb_evidence(db, kb_q, category=kb_cat)]
+                  *_kb_evidence(db, kb_q, category=kb_cat, viewer=viewer)]
             suggestion = (f"将{device or ''}{req['key']}调整为满足招标要求（{req['raw']}），并同步修改技术偏离表；"
                           "如现有型号无法满足，更换满足参数的型号并核对厂家彩页与检测报告。") if dimension == "技术参数" else \
                          (f"按招标要求响应{req['key']}（{req['raw']}），同步修改商务偏离表与相关承诺函。"
@@ -413,12 +426,12 @@ def _param_check(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, keys_fi
     return findings, matches
 
 
-def check_technical(db, tender, bid):
-    return _param_check(db, tender, bid, lambda k: k not in COMMERCIAL_KEYS, "技术参数")
+def check_technical(db, tender, bid, *, viewer=None):
+    return _param_check(db, tender, bid, lambda k: k not in COMMERCIAL_KEYS, "技术参数", viewer=viewer)
 
 
-def check_commercial(db, tender, bid):
-    findings, matches = _param_check(db, tender, bid, lambda k: k in COMMERCIAL_KEYS, "商务条款")
+def check_commercial(db, tender, bid, *, viewer=None):
+    findings, matches = _param_check(db, tender, bid, lambda k: k in COMMERCIAL_KEYS, "商务条款", viewer=viewer)
     for c in tender.clauses:
         if c["kind"] == "商务" and any(k in c["text"] for k in ("付款", "支付")):
             hit = next((bc for bc in bid.clauses if any(k in bc["text"] for k in ("付款", "支付"))), None)
@@ -436,7 +449,7 @@ FORMAT_ITEMS = {"目录": ["目录"], "投标函": ["投标函"], "法定代表�
 SEAL_WORDS = ["签字", "签章", "盖章", "公章", "签名"]
 
 
-def check_format(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc):
+def check_format(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc, *, viewer=None):
     findings, matches = [], []
     fmt_clauses = [c for c in tender.clauses if c["kind"] == "格式"]
     bid_text = bid.content_text
@@ -463,7 +476,7 @@ def check_format(db: Session, tender: ProdTenderDoc, bid: ProdTenderDoc):
                 "在投标函、授权委托书、开标一览表、偏离表等页面落款处补充“法定代表人或授权代表（签字）”与“投标人（盖章）”，"
                 "装订前逐页核对签字盖章，必要时加盖骑缝章。",
                 [_tender_ev(tender, seal_req), _bid_ev(bid, None, "全文未检索到签字/盖章字样"),
-                 *_kb_evidence(db, "投标文件 资质 复印件 加盖公章", category="资质")]))
+                 *_kb_evidence(db, "投标文件 资质 复印件 加盖公章", category="资质", viewer=viewer)]))
     return findings, matches
 
 
@@ -509,15 +522,15 @@ QUESTIONS = {
 AFFIRM = ("已补充", "已补", "已修改", "已改", "改为", "调整为", "已调整", "已提供", "具备", "已盖章", "已签字", "已补齐", "已响应")
 
 
-def _run_round(db: Session, n: int, tender: ProdTenderDoc, bid: ProdTenderDoc, prior: list[dict]):
+def _run_round(db: Session, n: int, tender: ProdTenderDoc, bid: ProdTenderDoc, prior: list[dict], *, viewer=None):
     if n == 1:
-        return check_qualification(db, tender, bid)
+        return check_qualification(db, tender, bid, viewer=viewer)
     if n == 2:
-        return check_technical(db, tender, bid)
+        return check_technical(db, tender, bid, viewer=viewer)
     if n == 3:
-        return check_commercial(db, tender, bid)
+        return check_commercial(db, tender, bid, viewer=viewer)
     if n == 4:
-        return check_format(db, tender, bid)
+        return check_format(db, tender, bid, viewer=viewer)
     return check_substantive(db, tender, bid, prior)
 
 
@@ -549,21 +562,21 @@ def _round_payload(n: int, round_findings: list[dict], matches: list[dict]) -> d
             "at": now().isoformat()}
 
 
-def start_check(db: Session, tender_doc_id: int, bid_doc_id: int, user_id: int | None = None) -> ProdBidCheck:
+def start_check(db: Session, tender_doc_id: int, bid_doc_id: int, user_id: int | None = None, *, viewer=None) -> ProdBidCheck:
     tender = doc_or_404(db, tender_doc_id, "tender")
     bid = doc_or_404(db, bid_doc_id, "bid")
     chk = ProdBidCheck(tender_doc_id=tender.id, bid_doc_id=bid.id, status="running", rounds=[], findings=[],
                        created_by=user_id)
     db.add(chk)
     db.flush()
-    _advance(db, chk, tender, bid)
+    _advance(db, chk, tender, bid, viewer=viewer)
     return chk
 
 
-def _advance(db: Session, chk: ProdBidCheck, tender: ProdTenderDoc, bid: ProdTenderDoc) -> None:
+def _advance(db: Session, chk: ProdBidCheck, tender: ProdTenderDoc, bid: ProdTenderDoc, *, viewer) -> None:
     n = len(chk.rounds) + 1
     findings = list(chk.findings or [])
-    new, matches = _run_round(db, n, tender, bid, findings)
+    new, matches = _run_round(db, n, tender, bid, findings, viewer=viewer)
     next_id = max([f["id"] for f in findings], default=0) + 1
     for f in new:
         f["id"] = next_id
@@ -574,7 +587,7 @@ def _advance(db: Session, chk: ProdBidCheck, tender: ProdTenderDoc, bid: ProdTen
     chk.rounds = [*chk.rounds, _round_payload(n, new, matches)]
 
 
-def reply(db: Session, chk: ProdBidCheck, answer: str) -> ProdBidCheck:
+def reply(db: Session, chk: ProdBidCheck, answer: str, *, viewer=None) -> ProdBidCheck:
     if chk.status == "done":
         raise bad_request("该合规检查已完成，可导出整改清单或新建检查")
     rounds = [dict(r) for r in chk.rounds]
@@ -586,7 +599,7 @@ def reply(db: Session, chk: ProdBidCheck, answer: str) -> ProdBidCheck:
     if len(rounds) >= len(DIMENSIONS):
         chk.status = "done"
     else:
-        _advance(db, chk, doc_or_404(db, chk.tender_doc_id), doc_or_404(db, chk.bid_doc_id))
+        _advance(db, chk, doc_or_404(db, chk.tender_doc_id), doc_or_404(db, chk.bid_doc_id), viewer=viewer)
     db.flush()
     return chk
 
@@ -613,11 +626,11 @@ def check_view(db: Session, chk: ProdBidCheck) -> dict:
 
 
 def bid_check(db: Session, tender_doc_id: int, bid_doc_id: int, persist: bool = True,
-              user_id: int | None = None) -> dict:
+              user_id: int | None = None, *, viewer=None) -> dict:
     """一次性全维度检查（MCP kb.bid_check 复用）：自动走完 5 轮，返回整改清单。"""
-    chk = start_check(db, tender_doc_id, bid_doc_id, user_id)
+    chk = start_check(db, tender_doc_id, bid_doc_id, user_id, viewer=viewer)
     while chk.status != "done":
-        reply(db, chk, "继续")
+        reply(db, chk, "继续", viewer=viewer)
     if persist:
         export_check(db, chk, "xlsx", user_id)
     view = check_view(db, chk)
@@ -804,12 +817,13 @@ class _Cites:
         return n
 
 
-def _template_chunk(db: Session, template_sid: str | None, heading_kw: str | None):
+def _template_chunk(db: Session, template_sid: str | None, heading_kw: str | None, *, viewer=None):
+    from app.services import kb_service
     from app.models import KbChunk, KbDocument
     if not template_sid or not heading_kw:
         return None
     doc = db.scalar(select(KbDocument).where(KbDocument.source_doc_id == template_sid))
-    if not doc:
+    if not doc or doc.status != "published" or not kb_service.can_view(db, viewer, doc):
         return None
     for c in db.scalars(select(KbChunk).where(KbChunk.doc_id == doc.id).order_by(KbChunk.seq)):
         if c.heading and heading_kw in c.heading:
@@ -841,17 +855,17 @@ def _strip_md(s: str) -> str:
     return re.sub(r"^\s*\d+[\.、]\s*", "", s.strip())
 
 
-def _gather(db: Session, gen_type: str, chapter: tuple, tender, materials, info, cites: _Cites):
+def _gather(db: Session, gen_type: str, chapter: tuple, tender, materials, info, cites: _Cites, *, viewer):
     """为一章收集素材，返回 [(n, kind, text)]。"""
     from app.services import kb_service
     heading, tpl_kw, clause_kws, extra = chapter
     outline = OUTLINES[gen_type]
     srcs: list[tuple[int, str, str]] = []
-    tc = _template_chunk(db, outline["template"], tpl_kw)
+    tc = _template_chunk(db, outline["template"], tpl_kw, viewer=viewer)
     if tc:
         doc, ch = tc
         n = cites.add(("kb", ch.id), type="lexiang", title=f"{doc.title} · {ch.heading}", url=doc.url,
-                      excerpt=ch.chunk_text[:160])
+                      excerpt=ch.chunk_text[:160], doc_id=doc.id, chunk_id=ch.id)
         srcs.append((n, "template", _fill(ch.chunk_text, info)))
     for c in _clauses_for(tender, clause_kws):
         n = cites.add(("tender", tender.id, c["no"]), type="tender", title=f"{tender.title} · 条款 {c['no']}",
@@ -863,14 +877,14 @@ def _gather(db: Session, gen_type: str, chapter: tuple, tender, materials, info,
         srcs.append((n, "material", c["text"]))
     if extra or not tc:
         q, cats = extra or (f"{heading} {outline['template_query']}", ["方案模板", "售前", "案例"])
-        for h in kb_service.search(db, q, category=cats, limit=2, per_doc=True):
+        for h in kb_service.search(db, q, category=cats, limit=2, per_doc=True, viewer=viewer):
             if tc and h["doc_id"] == tc[0].id:
                 continue
-            ch_text = next((r["text"] for r in kb_service.search(db, q, category=cats, limit=6, per_doc=False)
+            ch_text = next((r["text"] for r in kb_service.search(db, q, category=cats, limit=6, per_doc=False, viewer=viewer)
                             if r["chunk_id"] == h["chunk_id"]), re.sub(r"</?mark>", "", h["snippet"]))
             n = cites.add(("kb", h["chunk_id"]), type="lexiang" if h.get("source", "lexiang") == "lexiang" else "local",
                           title=f"{h['title']}" + (f" · {h['heading']}" if h["heading"] else ""), url=h["url"],
-                          excerpt=re.sub(r"</?mark>", "", h["snippet"])[:160])
+                          excerpt=re.sub(r"</?mark>", "", h["snippet"])[:160], doc_id=h["doc_id"], chunk_id=h["chunk_id"])
             srcs.append((n, "kb", ch_text))
     return srcs
 
@@ -916,7 +930,7 @@ def _llm_body(heading: str, srcs: list[tuple[int, str, str]], info: dict) -> str
 
 
 def generate(db: Session, gen_type: str, tender_doc_id: int | None = None, material_ids: list[int] | None = None,
-             title: str | None = None, user_id: int | None = None) -> ProdGeneration:
+             title: str | None = None, user_id: int | None = None, *, viewer=None) -> ProdGeneration:
     if gen_type not in GEN_TYPES:
         raise bad_request("gen_type 须为 implementation / installation / presales")
     tender = doc_or_404(db, tender_doc_id, "tender") if tender_doc_id else None
@@ -931,7 +945,7 @@ def generate(db: Session, gen_type: str, tender_doc_id: int | None = None, mater
     cites = _Cites()
     sections, engines = [], set()
     for i, ch in enumerate(chapters, 1):
-        srcs = _gather(db, gen_type, ch, tender, materials, info, cites)
+        srcs = _gather(db, gen_type, ch, tender, materials, info, cites, viewer=viewer)
         if not srcs and tender:  # 保底：至少引用需求书首条款
             c = tender.clauses[0]
             n = cites.add(("tender", tender.id, c["no"]), type="tender", title=f"{tender.title} · 条款 {c['no']}",
@@ -943,7 +957,10 @@ def generate(db: Session, gen_type: str, tender_doc_id: int | None = None, mater
         engines.add(engine)
         used = sorted({int(x) for x in re.findall(r"\[(\d+)\]", body)})
         sections.append({"no": i, "heading": f"{_cn(i)}、{ch[0]}", "body": body, "engine": engine,
-                         "citations": [c for c in cites.items if c["n"] in used]})
+                         "citations": [c for c in cites.items if c["n"] in used],
+                         "other_sources": [{"doc_id": c["doc_id"], "chunk_id": c["chunk_id"]}
+                                           for n, _, _ in srcs if n not in used
+                                           for c in [cites.items[n - 1]] if "doc_id" in c]})
     g = ProdGeneration(gen_type=gen_type, title=(title or f"{info['project_name']}{GEN_TYPES[gen_type]}")[:200],
                        tender_doc_id=tender.id if tender else None, material_ids=[m.id for m in materials],
                        sections=sections, engine="llm" if engines == {"llm"} else ("rule" if engines == {"rule"} else "llm+rule"),
@@ -967,7 +984,10 @@ def generation_view(g: ProdGeneration) -> dict:
     refs.sort(key=lambda c: c["n"])
     return {"id": g.id, "gen_type": g.gen_type, "gen_type_text": GEN_TYPES.get(g.gen_type), "title": g.title,
             "tender_doc_id": g.tender_doc_id, "material_ids": g.material_ids, "engine": g.engine,
-            "sections": g.sections, "references": refs, "file_id": g.file_id, "created_at": g.created_at}
+            "knowledge_ids": sorted({item["doc_id"] for section in g.sections
+                                     for item in section.get("other_sources", []) if item.get("doc_id")}),
+            "sections": [{k: v for k, v in s.items() if k != "other_sources"} for s in g.sections],
+            "references": refs, "file_id": g.file_id, "created_at": g.created_at}
 
 
 def export_generation(db: Session, g: ProdGeneration, user_id: int | None = None):
@@ -1001,7 +1021,7 @@ def export_generation(db: Session, g: ProdGeneration, user_id: int | None = None
     return f
 
 
-def presales_library(db: Session) -> dict:
+def presales_library(db: Session, *, viewer=None) -> dict:
     from app.services import kb_service
     cats = ["售前", "方案模板", "案例", "资质"]
-    return {c: kb_service.list_documents(db, c) for c in cats}
+    return {c: kb_service.list_documents(db, c, viewer=viewer) for c in cats}

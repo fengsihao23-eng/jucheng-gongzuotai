@@ -4,22 +4,43 @@ import { ElMessage } from 'element-plus'
 
 const TOKEN_KEY = 'jc_token'
 export const getToken = () => localStorage.getItem(TOKEN_KEY)
-export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY))
+const setToken = t => t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY)
+
+// 登录、退出切换边界，普通滑动续期不影响同一会话中的并发请求。
+export const sessionKey = 'jc_session_revision'
+export const sessionRevision = () => localStorage.getItem(sessionKey)
+let currentRevision = sessionRevision()
+export const sessionChanged = () => sessionRevision() !== currentRevision
+export function replaceSession(token) {
+  currentRevision = Date.now() + '-' + Math.random().toString(36).slice(2)
+  localStorage.setItem(sessionKey, currentRevision)
+  setToken(token)
+}
+export function renewSession(previous, renewed) {
+  if (renewed && previous && !sessionChanged() && previous === getToken()) setToken(renewed)
+}
+const staleError = () => Object.assign(new Error('当前账号已切换'), { staleSession: true })
+const stale = cfg => cfg && (cfg.sessionRevision !== currentRevision || sessionChanged())
 
 const http = axios.create({ baseURL: '/api/v1', timeout: 60000 })
 
 http.interceptors.request.use((cfg) => {
+  if (sessionChanged()) throw staleError()
+  cfg.sessionRevision = currentRevision
   const t = getToken()
+  if (/^\/(?:imports|kb|files|auth\/me)(?:[/?]|$)/.test(cfg.url)) cfg.headers['Cache-Control'] = 'no-store'
   if (t) cfg.headers.Authorization = `Bearer ${t}`
   return cfg
 })
 
 http.interceptors.response.use(
   (resp) => {
-    const refreshed = resp.headers['x-refresh-token']
-    if (refreshed) setToken(refreshed)
-    if (resp.config.responseType === 'blob') return resp
+    if (stale(resp.config)) throw staleError()
     const body = resp.data
+    if (body?.code !== 40101 && body?.code !== 40102) {
+      renewSession(resp.config.headers.Authorization?.slice(7), resp.headers['x-refresh-token'])
+    }
+    if (resp.config.responseType === 'blob') return resp
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 0) return body.data
       return Promise.reject(bizError(body, resp.config))
@@ -27,6 +48,8 @@ http.interceptors.response.use(
     return body
   },
   async (err) => {
+    if (err.staleSession || stale(err.config)) throw staleError()
+    if (axios.isCancel(err)) throw err
     let body = err.response?.data
     if (body instanceof Blob && body.type.includes('json')) {
       try { body = JSON.parse(await body.text()) } catch { /* 保留网络错误提示 */ }
@@ -45,7 +68,8 @@ function bizError(body, cfg) {
   e.traceId = body.trace_id
   const isLoginCall = typeof cfg?.url === 'string' && (cfg.url.includes('/auth/login') || cfg.url.includes('/auth/wecom/oauth'))
   if ((body.code === 40101 || body.code === 40102) && !isLoginCall) {
-    setToken(null)
+    if (stale(cfg) || (cfg?.headers?.Authorization && cfg.headers.Authorization !== 'Bearer ' + getToken())) return staleError()
+    replaceSession(null)
     if (!location.pathname.startsWith('/login')) {
       location.href = '/login?redirect=' + encodeURIComponent(location.pathname + location.search)
     }
@@ -78,6 +102,7 @@ export const api = {
         throw new Error(body.message)
       }
     }
+    if (stale(resp.config)) throw staleError()
     const cd = resp.headers['content-disposition'] || ''
     const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/)
     const name = filename || (m ? decodeURIComponent(m[1]) : 'download')

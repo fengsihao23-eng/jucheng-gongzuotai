@@ -510,19 +510,22 @@ def intel_brief(db: Session, start: date, end: date, competitors: list[str] | No
     out.update(file=f, report=r)
     if to_kb:
         out["kb"] = _to_kb(db, f"竞品情报简报 {period}", lead + "\n" + "\n".join(
-            f"{s['group']}：{s['impact']}{s['suggestion']}" for s in sections), f)
+            f"{s['group']}：{s['impact']}{s['suggestion']}" for s in sections), author_id)
     return out
 
 
-def _to_kb(db: Session, title: str, text: str, f) -> dict | None:
-    """可选沉淀到知识库：kb_service.add_local_document 存在则调用，否则跳过。"""
+def _to_kb(db: Session, title: str, text: str, author_id) -> dict | None:
+    from app.core.deps import build_principal
+    from app.models import SysUser
+    from app.services import kb_service
     try:
-        from app.services import kb_service
-        fn = getattr(kb_service, "add_local_document", None)
-        if not fn:
-            return {"ok": False, "message": "知识库未提供沉淀接口，已跳过"}
-        res = fn(db, title=title, content=text, category="案例", file_id=f.id if f else None)
-        return {"ok": True, "result": res if isinstance(res, (dict, str, int)) else None}
+        author = db.get(SysUser, author_id) if author_id else None
+        if not author:
+            return {"ok": False, "message": "请选择所属部门后保存"}
+        with db.begin_nested():
+            doc = kb_service.add_local_document(db, title=title, content=text, category="案例",
+                                                viewer=build_principal(author))
+        return {"ok": True, "result": doc.id}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": f"沉淀知识库跳过：{exc}"[:200]}
 

@@ -93,11 +93,15 @@ def test_knowledge_defaults_to_department_and_new_link_has_real_id(client, login
 
 
 def test_old_signed_link_and_versions_follow_current_visibility(client, login):
-    owner, reader = login("dengxin"), login("wujun")
-    doc = data(_upload(client, owner, _docx("跨部门共享资料" + uuid.uuid4().hex), "共享制度.docx",
-                       category="制度", visibility="dept", visible_depts="SC"))
+    owner, reader = login("dengxin"), login("caofang")
+    denied = _upload(client, owner, _docx("跨部门共享资料" + uuid.uuid4().hex), "共享制度.docx",
+                     category="制度", visibility="dept", visible_depts="SC")
+    assert denied.status_code == 403
+    doc = data(_upload(client, owner, _docx("本部门共享资料" + uuid.uuid4().hex), "共享制度.docx",
+                       category="制度", visibility="dept", visible_depts="RS"))
     original = doc["file"]["url"]
     assert client.get(original, headers=reader).status_code == 200
+    assert client.get(original, headers=login("wujun")).status_code == 404
     version = data(client.post(f"/api/v1/kb/docs/{doc['id']}/version", headers=owner,
                               files={"file": ("共享制度.docx", _docx("共享资料修订版" + uuid.uuid4().hex))}))
     assert len(version["versions"]) == 2
@@ -114,8 +118,9 @@ def test_invisible_duplicate_does_not_disclose_private_title_or_id(client, login
     assert first["id"] != second["id"] and second["title"] == "我的副本"
 
 
-def test_handler_submission_keeps_original_owner_and_reports_review_stage(client, login):
-    owner, handler = login("zengli"), login("songjia")
+def test_handler_submission_keeps_original_owner_and_reports_review_stage(client, login, account):
+    _, owner = account("KF")
+    _, handler = account("KF", handler=True, scope="dept")
     batch = data(_import(client, owner, _docx("设备日常巡检要求及记录方法" + uuid.uuid4().hex), "巡检规范.docx"))
     # 整理人不能浏览经理尚未转交的原始资料；明确转交后才可代办。
     assert client.get(f"/api/v1/imports/{batch['id']}", headers=handler).status_code == 404
@@ -124,7 +129,10 @@ def test_handler_submission_keeps_original_owner_and_reports_review_stage(client
     data(client.post(f"/api/v1/imports/{batch['id']}/to-kb", headers=handler))
     submitted = data(client.post(f"/api/v1/imports/{batch['id']}/confirm-kb", headers=handler, json={"category": "客服"}))
     assert submitted["stage"] == "review" and not submitted["ready"]
-    doc_id = submitted["kb_doc"]["id"]
+    assert submitted["kb_doc"] is None and submitted["file"] is None
+    assert client.get(batch["file"]["url"], headers=handler).status_code == 404
+    assert client.get(f"/api/v1/imports/{batch['id']}/text", headers=handler).status_code == 404
+    doc_id = data(client.get(f"/api/v1/imports/{batch['id']}", headers=owner))["kb_doc"]["id"]
     doc = data(client.get(f"/api/v1/kb/docs/{doc_id}", headers=owner))
     assert doc["uploader_id"] == batch["uploader_id"]
     assert doc["visible_depts"] == batch["default_visibility"]["visible_depts"]
@@ -138,8 +146,10 @@ def test_rejected_knowledge_shows_current_reason_not_stale_submitted_note(client
     owner = login("zengli")
     batch = data(_import(client, owner, _docx("客户设备操作指南" + uuid.uuid4().hex), "设备操作指南.docx"))
     result = data(client.post(f"/api/v1/imports/{batch['id']}/confirm-kb", headers=owner, json={"category": "客服"}))
-    data(client.post(f"/api/v1/kb/docs/{result['kb_doc']['id']}/review", headers=login("huangqi"),
-                     json={"approve": False, "note": "请补充设备型号"}))
+    review = f"/api/v1/kb/docs/{result['kb_doc']['id']}/review"
+    rejection = {"approve": False, "note": "请补充设备型号"}
+    assert client.post(review, headers=login("huangqi"), json=rejection).status_code == 404
+    data(client.post(review, headers=login("admin"), json=rejection))
     result = data(client.get(f"/api/v1/imports/{batch['id']}", headers=owner))
     assert result["stage"] == "rejected" and "设备型号" in result["next_step"] and not result["ready"]
 
@@ -269,6 +279,9 @@ def test_deleted_pending_document_is_not_reported_as_ready(client, login):
     data(client.request("DELETE", f"/api/v1/kb/docs/{result['kb_doc']['id']}", headers=owner, json=deletion_body()))
     result = data(client.get(f"/api/v1/imports/{batch['id']}", headers=owner))
     assert not result["ready"] and result["stage"] == "removed"
+    assert result["file"] is None and not result["suggestion"] and not result["kb_doc"]
+    assert client.get(f"/api/v1/imports/{batch['id']}/text", headers=owner).status_code == 404
+    assert client.get(batch["file"]["url"], headers=owner).status_code == 404
 
 
 def test_single_column_csv_and_oversize_extraction_are_explicit():

@@ -27,10 +27,14 @@ def make_user(db, name, *, role=None, menus=None):
     return user, {"Authorization": f"Bearer {create_jwt(user.id)[0]}"}
 
 
-def test_starter_gets_only_two_business_modules(db, client):
+def test_starter_gets_kb_alongside_imports_and_mcp(db, client):
     _, headers = make_user(db, "验收基础账号", role=STARTER_ROLE)
     profile = data(client.get("/api/v1/auth/me", headers=headers))
-    assert profile["workbench_enabled"] and profile["menus"] == ["imports", "mcp"] and profile["buttons"] == []
+    assert profile["workbench_enabled"] and profile["menus"] == ["kb", "imports", "mcp"] and profile["buttons"] == []
+    assert profile["starter_access"] and not profile["xiaoju_enabled"]
+    meta = data(client.get("/api/v1/kb/meta", headers=headers))
+    assert meta["departments"] == [] and not meta["can_manage"]
+    assert client.post("/api/v1/kb/categories", headers=headers, json={"name": "新分类"}).status_code == 403
     assert client.get("/api/v1/imports/limits", headers=headers).is_success
     for path in ("/portal/cards", "/market/board", "/operations", "/business-workbook/collections", "/admin/roles"):
         assert client.get(f"/api/v1{path}", headers=headers).status_code == 403

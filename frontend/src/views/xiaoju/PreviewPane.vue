@@ -89,6 +89,7 @@
         <pre v-else-if="raw || result.kind === 'text'" class="plain">{{ result.text }}</pre>
         <article v-else class="paper">
           <ReplyContent v-if="result.text" :text="result.text" />
+          <WebSources v-if="isReply" :sources="file.task.web_sources" />
           <ArtifactDeck v-if="isReply && file.task.artifacts?.length" :artifacts="file.task.artifacts" compact preview />
           <template v-for="(b,i) in blocks" :key="i">
             <h3 v-if="b.kind === 'heading'">{{ b.text }}</h3>
@@ -127,6 +128,7 @@ import { ElMessage } from 'element-plus'
 import OfficePages from './OfficePages.vue'
 import api from '@/api/client'
 import FileCards from './FileCards.vue'
+import WebSources from './WebSources.vue'
 import ReplyContent from './ReplyContent.vue'
 import ArtifactDeck from './ArtifactDeck.vue'
 import { fileSize, fileType } from '@/composables/useXiaojuFiles'

@@ -15,6 +15,7 @@ from app.services import operations_service as ops
 
 FEEDBACK = {"operations.operation_feedback", "mcp.ops.task_feedback"}
 LABELS = {
+    "content_text": "知识正文", "category": "一级分类", "subcategory": "二级分类",
     "preparation_on": "准备日期", "requirements": "任务要求",
     "content": "内容", "title": "标题", "description": "说明", "next_step": "下一步", "next_plan": "下一步计划",
     "next_due_date": "计划完成日期", "next_due_on": "下次跟进日期", "due_date": "截止日期", "due_on": "完成日期",

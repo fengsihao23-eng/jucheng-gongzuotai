@@ -64,8 +64,9 @@
         <div v-else-if="!messages.length && !chatting && !execution" class="dr-welcome">
           <div class="dr-welcome-icon"><XiaojuMark :size="42" /></div>
           <h3>你好，{{ firstName }}</h3>
-          <p v-if="automaticMode">你正在查看「{{ pageTitle }}」。选择事项后可先修改问题，也可以添加文件，边看原件边核对数据。</p>
+          <p v-if="automaticMode">你可以处理「{{ pageTitle }}」里的业务，也可以查资料、写方案或分析自己的文件。</p>
           <p v-else>当前可查询工作台入口和系统连接。</p>
+          <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
           <div v-if="automaticMode" class="dr-start">
             <button type="button" class="dr-btn" :disabled="composerBusy" @click="businessMenu = true">能办什么</button>
             <button type="button" class="dr-btn" :disabled="busy" @click="businessInput?.click()">选择文件</button>
@@ -85,6 +86,7 @@
               <TaskExtras :task="taskFor(m)" part="outcomes" compact />
             </ProcessBlock>
             <ReplyContent :text="taskFor(m)?.message || m.text" />
+            <WebSources :sources="taskFor(m)?.web_sources ?? m.web_sources" />
             <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" compact />
             <div v-if="visibleLinks(m).length" class="dr-links">
               <button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="jumpPage(l.path)">{{ l.label }} →</button>
@@ -101,6 +103,7 @@
           </ProcessBlock>
           <ReplyContent v-if="execution?.partial_text" :text="execution.partial_text" streaming />
           <div v-else-if="chatting && !execution" class="dr-typing"><i /></div>
+          <WebSources :sources="execution?.web_sources" />
           <TaskExtras v-if="execution" :task="execution" compact />
         </article>
       </div>
@@ -148,11 +151,13 @@ import { useXiaoju } from '@/composables/useXiaoju'
 import Composer from '@/views/xiaoju/Composer.vue'
 import ProcessBlock from '@/views/xiaoju/ProcessBlock.vue'
 import ThinkingBlock from '@/views/xiaoju/ThinkingBlock.vue'
+import WebSources from '@/views/xiaoju/WebSources.vue'
 import TaskExtras from '@/views/xiaoju/TaskExtras.vue'
 import ReplyContent from '@/views/xiaoju/ReplyContent.vue'
 import XiaojuMark from '@/views/xiaoju/XiaojuMark.vue'
 import BusinessMenu from '@/views/xiaoju/BusinessMenu.vue'
-import { canOpenPage, quickActions } from '@/views/xiaoju/quickActions'
+import IndependentActions from '@/views/xiaoju/IndependentActions.vue'
+import { canOpenPage, officeSubject, quickActions } from '@/views/xiaoju/quickActions'
 
 const route = useRoute()
 const router = useRouter()
@@ -189,7 +194,9 @@ const businessMenu = ref(false)
 const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
 const contextChips = computed(() => quickActions(auth, catalog.value, route.fullPath, true))
 function fillBusinessPrompt(prompt) {
-  input.value = input.value.trim() ? `${input.value.trim()}\n${prompt}` : prompt
+  x.webSearch.value = false
+  const topic = officeSubject(input.value).trim()
+  input.value = topic ? `${topic}\n${prompt}` : prompt
   focusInput()
 }
 
@@ -210,7 +217,7 @@ function goFullScreen() {
   const sid = sessionId.value
   const from = route.fullPath
   assistant.draftTransfer = {
-    account: auth.profile?.id, sessionId: sid, text: input.value, attachments: [...attachments.value],
+    account: auth.profile?.id, sessionId: sid, text: input.value, webSearch: x.webSearch.value, attachments: [...attachments.value],
     reference: x.reference.value, model: selectedModel.value, thinking: selectedThinking.value,
   }
   visible.value = false
@@ -298,9 +305,10 @@ onBeforeUnmount(() => dispose())
 }
 .dr-empty { padding: 48px 16px; text-align: center; color: var(--jc-ink-3); }
 .dr-welcome {
-  margin: auto 0; padding: 24px 18px;
+  margin: auto 0; padding: 24px 0;
   text-align: center;
 }
+.dr-welcome .independent-actions { justify-content: center; margin-bottom: 14px; }
 .dr-start { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .dr-welcome-icon { margin-bottom: 14px; }
 .dr-ctx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

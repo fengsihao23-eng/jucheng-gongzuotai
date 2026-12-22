@@ -22,12 +22,12 @@ from app.core.response import BizError, bad_request, conflict, encode, forbidden
 from app.core.security import create_jwt
 from app.core.storage import file_brief, save_bytes
 from app.models import SysFile, SysUser
-from app.services import xiaoju_business_catalog as catalog
+from app.services import kb_receipts, xiaoju_business_catalog as catalog
 from app.services import xiaoju_business_state as state
 from app.services import xiaoju_drafts as drafts, xiaoju_assignment as assignment
 from app.services.xiaoju_tools import redact, safe_value
 
-WRITE_TERMS = ("填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
+WRITE_TERMS = ("写入", "入库", "存入", "存到", "新建", "收录", "补充到", "填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
                "重算", "发送", "通知", "删除", "撤销", "取消", "运行", "执行", "改成", "调整", "安排", "派单", "布置", "发布", "反馈进展",
                "记一下", "开一张", "确认开票", "开具发票", "核销", "红冲", "更正", "入账", "同步", "拉取", "解除", "通过审核", "退回", "催交",
                "设为", "改为", "标为", "完成任务", "完成节点", "保存", "回复")
@@ -341,6 +341,37 @@ def _snapshot(op, request, user_id):
 
 def _concrete_targets(op, request, user_id):
     """Freeze outbound recipients so later joiners are never added after approval."""
+    if op.id in {"kb.create_entry", "kb.edit_entry"}:
+        from app.services import kb_scope, kb_service, kb_editor, kb_privacy
+        p = principal(user_id)
+        body = request["body"]
+        kb_privacy.check(body.get("content_text"), body.get("title"), body.get("summary"), body.get("tags"))
+        with SessionLocal() as db:
+            targets = {}
+            if op.id == "kb.edit_entry":
+                doc = kb_service._get(db, request["path"]["doc_id"])
+                if not kb_editor.can_write(db, p, doc):
+                    raise forbidden("此文档不可编辑")
+                revision = kb_editor.revision(doc)
+                if body.get("expected_revision") != revision:
+                    raise conflict("请重新读取最新知识正文和版本后再编辑")
+                code = kb_scope.department_code(db, doc)
+                if body.get("department_code") and body["department_code"] != code:
+                    raise forbidden("不能在编辑正文时改变所属部门")
+                targets.update(原文档=doc.title, 版本=doc.version)
+                body.setdefault("category", doc.category)
+            else:
+                code = kb_scope.select_department(db, p, body.get("department_code"))
+                if not body.get("category"):
+                    body["category"] = kb_service.suggest_category(body["title"], body["content_text"])["category"]
+            body["department_code"] = code
+            if not body.get("category") or not body["content_text"].strip() or not body["title"].strip():
+                raise bad_request("请补充知识标题、正文和分类")
+            kb_service._check_category(db, body["category"], body.get("subcategory") or None)
+            targets["所属部门"] = next((row["name"] for row in kb_scope.options(db, p) if row["code"] == code), "待归类")
+            if body.get("tags"):
+                targets["标签"] = "、".join(body["tags"])
+            return request, targets
     if op.id in assignment.CREATES:
         return request, assignment.target(op.id, request, user_id)
     if op.id in {"operations.record_project_progress", "operations.record_project_progress_entries"}:
@@ -483,6 +514,8 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
             page = f"/operations/{task['project_id']}?task={task['id']}"
         elif op.id in {"operations.record_project_progress", "operations.record_project_progress_entries"} and isinstance(data.get("project_id"), int):
             page = f"/operations/{data['project_id']}"
+    if op.module == "kb" and isinstance(data, dict) and data.get("source_doc_id") and data.get("id"):
+        page = f"/kb?doc={data['id']}"
     if op.id == "imports.decision" and isinstance(data, dict) and isinstance(data.get("id"), int): page = f"/imports?batch={data['id']}"
     record = {"id": result_id or uuid.uuid4().hex, "user_id": user_id, "task_id": task_id, "workflow_id": workflow_id,
               "operation_id": op.id, "title": op.title, "page": page, "ok": not failed,
@@ -543,6 +576,10 @@ def _check_action_access(record, user_id):
     if record.get("actor_signature") != (signature or actor_signature(user_id)):
         raise forbidden("账号权限已变化，请重新准备业务执行单")
     request = record["request"]
+    if op.module == "kb" and request["path"].get("doc_id"):
+        check_documents(user_id, {int(request["path"]["doc_id"])})
+    if op.module == "imports" and request["path"].get("batch_id"):
+        check_documents(user_id, (), {int(request["path"]["batch_id"])})
     if op.module == "operations":
         ident = request["path"].get("task_id")
         if not ident and op.source == "mcp":
@@ -596,10 +633,31 @@ def _refresh_file_links(value, db):
     return {key: _refresh_file_links(item, db) for key, item in value.items()}
 
 
+def check_documents(user_id, ids, batch_ids=()):
+    if not ids and not batch_ids:
+        return
+    from sqlalchemy import select
+    from sqlalchemy.orm import defer
+    from app.models import KbDocument, ImportBatch
+    from app.services import kb_service, intake_access
+    p = principal(user_id)
+    with SessionLocal() as db:
+        if ids:
+            docs = db.scalars(select(KbDocument).where(KbDocument.id.in_(ids)).options(defer(KbDocument.content_text)))
+            if set(ids) != {d.id for d in docs if kb_service.can_view(db, p, d)}:
+                raise forbidden("知识文档的可见范围已变化，请重新检索")
+        if batch_ids:
+            batches = db.scalars(select(ImportBatch).where(ImportBatch.id.in_(batch_ids)))
+            if set(batch_ids) != {b.id for b in batches if intake_access.can_view_batch(p, b)}:
+                raise forbidden("资料范围已变化，请重新查询")
+
+
 def read_result(result_id, user_id, full=False):
     record = state.read("results", result_id, user_id)
     op = current_operation(record["operation_id"], user_id)
     if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，请重新查询业务数据")
+    check_documents(user_id, kb_receipts.reference_ids(op.id, record["data"]),
+                    kb_receipts.batch_ids(op.id, record["data"]))
     if op.module == "operations" and isinstance(record["data"], dict):
         task = record["data"].get("data") if op.source == "mcp" else record["data"]
         if isinstance(task, dict):
@@ -934,6 +992,8 @@ class BusinessExecutor:
                 state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": reserved_id, "state": "executing"})
             try:
                 data, message = invoke(op, request, self.user_id)
+                if op.id == "kb.organize" and request["body"].get("doc_id"):
+                    data["doc_id"] = request["body"]["doc_id"]
             except BizError:
                 if reserved_id: state.path("receipts", fingerprint).unlink(missing_ok=True)
                 raise

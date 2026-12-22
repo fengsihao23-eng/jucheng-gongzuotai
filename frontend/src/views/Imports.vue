@@ -2,11 +2,12 @@
 <template>
   <div class="jc-page">
     <PageHeader eyebrow="全员 · 资料导入" title="资料导入"
-      desc="把文件或压缩包交给小聚。它会读取内容、筛选有效数据、核对重复并整理导入清单；弹窗说明去向和影响，你只需决定是或否。确认后按清单导入，下面显示实际结果。" />
+      desc="小聚可核对重复数据、整理文件和压缩包。请先核对清单中的去向与影响，确认后再导入。" />
 
+    <ArchiveNotice />
     <WecomImport :purpose="purpose" @imported="externalImported" />
 
-    <el-alert type="info" :closable="false" class="mt-16" title="小聚整理完成后会自动弹出具体清单，未确认前不会写入业务数据。原件默认本部门或仅本人可见；台账沿用原有权限。扫描件和图片使用公司已配置的模型识别。" />
+    <el-alert type="info" :closable="false" class="mt-16" title="小聚整理完成后会弹出清单，你确认后才会写入业务数据。扫描件和图片使用公司配置的模型识别。" />
 
     <div class="drop jc-card" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop" @click="input.click()">
       <input ref="input" type="file" multiple hidden @change="onPick" />
@@ -31,7 +32,7 @@
       <el-tab-pane v-if="isHandler" :label="`待整理池${counts.pool ? '（' + counts.pool + '）' : ''}`" name="pool" />
       <el-tab-pane v-if="isHandler" label="全部处理记录" name="all" />
     </el-tabs>
-    <div class="jc-row between mt-16">
+    <div class="jc-row between mt-16 progress-bar">
       <span class="jc-muted jc-small">{{ counts.processing ? `${counts.processing} 份正在后台识别，可离开页面后回来查看` : '已发布的知识文档才能供小聚检索；台账按实际成功行数参与统计' }}</span>
       <div class="jc-row">
         <el-button v-if="!narrow" :disabled="!selected.length || busy" size="small" @click="confirmSelected">按建议提交 {{ selected.length || '' }} 份</el-button>
@@ -43,14 +44,15 @@
       <div v-if="narrow" class="cards">
         <div v-for="row in rows.items" :key="row.id" v-record-delete="importRemoval(row)" class="card">
           <div class="jc-row between">
-            <a class="fn jc-ellipsis" @click="openFile(row.file?.url)">{{ row.filename }}</a>
+            <a v-if="row.file?.url" class="fn jc-ellipsis" @click="openFile(row.file.url)">{{ row.filename }}</a>
+            <span v-else class="jc-ellipsis">{{ row.filename }}</span>
             <StatusPill :text="row.status_name" :tone="tone(row)" />
           </div>
           <div class="jc-small jc-muted mt-4">{{ row.route_name }}<span v-if="row.target_name"> · {{ row.target_name }}</span> · {{ datetime(row.created_at) }}
             <span v-if="row.channel === 'wecom'"> · 企业微信</span><span v-if="row.archive_name"> · 来自 {{ row.archive_name }}</span></div>
-          <div class="jc-small mt-4">{{ explain(row) }}<span v-if="row.suggestion.source === 'llm'" class="ai">AI</span><span v-if="row.suggestion.extract?.method === 'vision'" class="ai scan" title="扫描件/图片由大模型逐页识别，需对照原件核对">扫描识别</span><span v-if="row.suggestion.auto_rerouted" class="ai scan" title="这张表不属于台账，已自动转为知识库资料">自动改道</span></div>
+          <div class="jc-small mt-4">{{ explain(row) }}<span v-if="!row.sensitive && row.suggestion.source === 'llm'" class="ai">AI</span><span v-if="!row.sensitive && row.suggestion.extract?.method === 'vision'" class="ai scan" title="扫描件/图片由大模型逐页识别，需对照原件核对">扫描识别</span><span v-if="!row.sensitive && row.suggestion.auto_rerouted" class="ai scan" title="这张表不属于台账，已自动转为知识库资料">自动改道</span></div>
           <div class="card-ops">
-            <el-button size="small" @click="openDetails(row)">识别详情</el-button>
+            <el-button v-if="!row.sensitive" size="small" @click="openDetails(row)">识别详情</el-button>
             <el-button v-if="has(row, 'confirm_agent')" size="small" type="primary" @click="openDecision(row)">查看清单并决定</el-button>
             <el-button v-if="has(row, 'analyze_agent') && !row.agent_plan?.version" size="small" @click="analyzeRow(row)">让小聚整理</el-button>
             <el-button v-if="has(row, 'open_clean')" size="small" type="primary" @click="openClean(row)">核对并导入</el-button>
@@ -58,7 +60,7 @@
             <el-button v-if="has(row, 'to_clean')" size="small" @click="openToClean(row)">导入台账</el-button>
             <el-button v-if="has(row, 'to_kb') && row.status === 'pool'" size="small" @click="act(row, 'to-kb')">放入知识库</el-button>
             <el-button v-for="m in more(row)" :key="m.cmd" size="small" @click="onMore(row, m.cmd)">{{ m.label }}</el-button>
-            <el-button v-if="row.kb_doc" size="small" @click="$router.push({ path: '/kb', query: { doc: row.kb_doc.id } })">查看文档</el-button>
+            <el-button v-if="!row.sensitive && row.kb_doc" size="small" @click="$router.push({ path: '/kb', query: { doc: row.kb_doc.id } })">查看文档</el-button>
           </div>
         </div>
       </div>
@@ -66,7 +68,8 @@
         <el-table-column type="selection" width="42" :selectable="selectable" />
         <el-table-column label="文件" min-width="240">
           <template #default="{ row }">
-            <a class="fn" @click="openFile(row.file?.url)">{{ row.filename }}</a>
+            <a v-if="row.file?.url" class="fn" @click="openFile(row.file.url)">{{ row.filename }}</a>
+            <span v-else>{{ row.filename }}</span>
             <div class="jc-small jc-muted jc-ellipsis">
               <span v-if="row.channel === 'wecom'" class="src">企业微信</span><span v-if="row.archive_name" class="src">{{ row.archive_name }}</span>{{ row.purpose }}
             </div>
@@ -80,19 +83,20 @@
           <template #default="{ row }"><StatusPill :text="row.status_name" :tone="tone(row)" /></template>
         </el-table-column>
         <el-table-column label="说明" min-width="280">
-          <template #default="{ row }"><span class="jc-small">{{ explain(row) }}</span><span v-if="row.suggestion.source === 'llm'" class="ai" title="由 AI 识别，以你的确认为准">AI</span><span v-if="row.suggestion.extract?.method === 'vision'" class="ai scan" title="扫描件/图片由大模型逐页识别，需对照原件核对">扫描识别</span><span v-if="row.suggestion.auto_rerouted" class="ai scan" title="这张表不属于台账，已自动转为知识库资料">自动改道</span></template>
+          <template #default="{ row }"><span class="jc-small">{{ explain(row) }}</span><span v-if="!row.sensitive && row.suggestion.source === 'llm'" class="ai" title="由 AI 识别，以你的确认为准">AI</span><span v-if="!row.sensitive && row.suggestion.extract?.method === 'vision'" class="ai scan" title="扫描件/图片由大模型逐页识别，需对照原件核对">扫描识别</span><span v-if="!row.sensitive && row.suggestion.auto_rerouted" class="ai scan" title="这张表不属于台账，已自动转为知识库资料">自动改道</span></template>
         </el-table-column>
         <el-table-column label="上传时间" width="140"><template #default="{ row }">{{ datetime(row.created_at) }}</template></el-table-column>
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button link @click="openDetails(row)">详情</el-button>
+            <el-button v-if="!row.sensitive" link @click="openDetails(row)">详情</el-button>
             <el-button v-if="has(row, 'confirm_agent')" link type="primary" @click="openDecision(row)">查看清单并决定</el-button>
             <el-button v-if="has(row, 'analyze_agent') && !row.agent_plan?.version" link @click="analyzeRow(row)">让小聚整理</el-button>
             <el-button v-if="has(row, 'open_clean')" link type="primary" @click="openClean(row)">核对并导入</el-button>
             <el-button v-if="has(row, 'confirm_kb')" link type="primary" @click="openConfirm(row)">确认入库</el-button>
             <el-button v-if="has(row, 'to_clean')" link type="primary" @click="openToClean(row)">导入台账</el-button>
             <el-button v-if="has(row, 'to_kb') && row.status === 'pool'" link type="primary" @click="act(row, 'to-kb')">放入知识库</el-button>
-            <el-dropdown v-if="more(row).length" trigger="click" @command="(c) => onMore(row, c)">
+            <el-button v-if="row.sensitive && has(row, 'withdraw')" link @click="onMore(row, 'withdraw')">撤回</el-button>
+            <el-dropdown v-else-if="!row.sensitive && more(row).length" trigger="click" @command="(c) => onMore(row, c)">
               <el-button link>更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -100,7 +104,7 @@
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button v-if="row.kb_doc" link @click="$router.push({ path: '/kb', query: { doc: row.kb_doc.id } })">查看文档</el-button>
+            <el-button v-if="!row.sensitive && row.kb_doc" link @click="$router.push({ path: '/kb', query: { doc: row.kb_doc.id } })">查看文档</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -113,7 +117,8 @@
     <ImportDecision v-model="decisionOpen" :batch-id="decisionId" @decided="load" />
 
     <el-dialog v-model="detailDlg" :title="detail?.filename || '识别详情'" width="min(760px, 94vw)">
-      <template v-if="detail">
+      <p v-if="detail?.sensitive">{{ explain(detail) }}</p>
+      <template v-else-if="detail">
         <p>{{ detail.status_name }} · {{ detail.next_step }}</p>
         <p class="jc-small jc-muted">原件仅上传人及授权整理人可访问。文档发布范围：{{ visibilityText(detail) }}</p>
         <p v-if="detail.suggestion.summary">摘要：{{ detail.suggestion.summary }}</p>
@@ -150,7 +155,7 @@
       <div v-if="cur?.suggestion?.preview" class="jc-small jc-muted">读到正文 {{ cur.suggestion.chars }} 字：{{ cur.suggestion.preview.slice(0, 100) }}…</div>
       <el-alert v-if="cur?.suggestion?.extract?.method === 'vision'" type="warning" :closable="false" class="mt-8"
         title="这份资料是扫描件/图片，正文由大模型识别。请对照原件核对金额、编号、日期与签章后再提交；必要时先点「查看识别全文」。" />
-      <KbDocForm v-model="form" class="mt-16" :tree="tree" :meta="kbMeta" :suggestion="cur?.suggestion" :roles="myRoles" />
+      <KbDocForm v-model="form" class="mt-16" :tree="tree" :meta="kbMeta" :suggestion="cur?.suggestion" :roles="myRoles" :allow-private="cur?.default_visibility?.visibility === 'private'" />
       <template #footer>
         <el-button @click="kbDlg = false">取消</el-button>
         <el-button type="primary" :loading="busy" @click="confirmKb">确认入库</el-button>
@@ -180,28 +185,39 @@ import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 import KbDocForm from '@/components/KbDocForm.vue'
+import ArchiveNotice from '@/components/ArchiveNotice.vue'
+import { documentScope, validScope } from './kb/library'
 import WecomImport from '@/components/WecomImport.vue'
 import ImportDecision from '@/components/ImportDecision.vue'
 
-const TONE = { processing: 'info', confirmation: 'warn', needs_help: 'warn', review: 'warn', rejected: 'down', failed: 'down', removed: 'warn', partial: 'warn', ready: 'up' }
+const TONE = { private: 'info', withdrawn: '', processing: 'info', confirmation: 'warn', needs_help: 'warn', review: 'warn', rejected: 'down', failed: 'down', removed: 'warn', partial: 'warn', ready: 'up' }
 const tone = (row) => TONE[row.stage] || ''
 const TARGETS = [{ key: 'contract', name: '合同台账' }, { key: 'opportunity', name: '商机信息表' }, { key: 'payment', name: '回款登记' }, { key: 'project', name: '项目建档' }]
 
 const auth = useAuth()
-const importRemoval = row => (auth.hasDeleteGrant || row.uploader_id === auth.profile?.id || row.actions?.includes('withdraw') || auth.can('imports:handle')) &&
+const importRemoval = row => !row.sensitive && (auth.hasDeleteGrant || row.uploader_id === auth.profile?.id || row.actions?.includes('withdraw') || auth.can('imports:handle')) &&
   recordRemoval('import', row.id, row.filename, load, { title: '删除导入记录' })
 const importMenu = rowDeletion(importRemoval)
 const route = useRoute()
 const router = useRouter()
 const myRoles = computed(() => (auth.profile?.roles || []).map((r) => r.code))
-const tab = ref(['pool', 'todo', 'all'].includes(route.query.tab) ? route.query.tab : 'mine')
+const tab = ref((auth.profile?.is_admin || auth.can('imports:handle')) &&
+  ['pool', 'todo', 'all'].includes(route.query.tab) ? route.query.tab : 'mine')
 const page = ref(1)
 const rows = ref({ items: [], total: 0, page_size: 20 })
 const counts = ref({})
 const limits = ref({ zip_bytes: 512 * 1024 * 1024, zip_files: 500 })
 const decisionOpen = ref(false), decisionId = ref(null)
 const autoSeen = new Set(), completedSeen = new Set()
-function openDecision(row) { decisionId.value = row.id; decisionOpen.value = true; autoSeen.add(`${row.id}:${row.agent_plan?.version}`) }
+const profileId = auth.profile?.id, revision = auth.profile?.permission_revision
+const lifecycle = new AbortController()
+const current = () => !lifecycle.signal.aborted && auth.profile?.id === profileId && auth.profile?.permission_revision === revision
+function openDecision(row) {
+  if (row.sensitive || !current()) return
+  decisionId.value = row.id
+  decisionOpen.value = true
+  autoSeen.add(`${row.id}:${row.agent_plan?.version}`)
+}
 async function analyzeRow(row) { await act(row, 'analyze'); ElMessage.success('小聚已开始整理，完成后会弹出导入清单') }
 const isHandler = ref(false)
 const loading = ref(false)
@@ -214,12 +230,20 @@ const selected = ref([])
 const selectable = (row) => has(row, 'confirm_kb') && !!row.suggestion.category
 const detailDlg = ref(false)
 const detail = ref(null)
-function openDetails(row) { if (row.agent_plan?.version) return openDecision(row); detail.value = row; detailDlg.value = true }
+function visibleReceipt(row) {
+  return !row.sensitive || row.uploader_id === profileId
+}
+function openDetails(row) {
+  if (!visibleReceipt(row) || !current()) return
+  if (!row.sensitive && row.agent_plan?.version) return openDecision(row)
+  detail.value = row
+  detailDlg.value = true
+}
 watch(() => route.query.batch, async value => {
   if (!/^[1-9]\d*$/.test(String(value))) return
   try {
     const row = await api.get(`/imports/${value}`)
-    if (route.query.batch === value) openDetails(row)
+    if (current() && route.query.batch === value) openDetails(row)
   } catch {}
 }, { immediate: true })
 const textDlg = ref(false)
@@ -228,15 +252,17 @@ const textLoading = ref(false)
 async function openText(row) {
   textLoading.value = true
   try {
-    textData.value = await api.get(`/imports/${row.id}/text`)
+    const text = await api.get(`/imports/${row.id}/text`)
+    if (!current() || !detailDlg.value || detail.value?.id !== row.id || detail.value.sensitive) return
+    textData.value = text
     textDlg.value = true
   } finally { textLoading.value = false }
 }
 function visibilityText(row) {
   const scope = row.kb_doc || row.default_visibility || {}
-  return { all: '全员', dept: `指定部门（${(scope.visible_depts || []).join('、')}）`, roles: '指定角色', private: '仅本人' }[scope.visibility] || '尚未确认'
+  return { all: '全员', dept: `指定部门（${(scope.visible_depts || []).join('、')}）`, roles: '指定角色', private: '个人文档' }[scope.visibility] || '尚未确认'
 }
-const has = (row, a) => row.actions.includes(a)
+const has = (row, a) => (!row.sensitive || a === 'withdraw') && row.actions?.includes(a)
 const narrow = ref(window.innerWidth < 760)
 const onResize = () => { narrow.value = window.innerWidth < 760 }
 async function externalImported() { tab.value = 'mine'; page.value = 1; await load() }
@@ -247,6 +273,7 @@ function summarize(batches) {
 }
 
 function explain(row) {
+  if (row.sensitive) return row.next_step || row.note || row.status_name
   if (row.agent_plan?.summary && row.stage === 'confirmation') return row.agent_plan.summary.length > 90 ? row.agent_plan.summary.slice(0, 90) + '…' : row.agent_plan.summary
   if (row.next_step && ['processing', 'review', 'rejected', 'archived', 'partial', 'failed', 'removed', 'ready'].includes(row.stage)) return row.next_step
   if (row.note) return row.note
@@ -274,37 +301,60 @@ function more(row) {
 }
 
 let pollTimer
-let disposed = false
+let sequence = 0, activeScope = ''
 async function load() {
-  if (loading.value || disposed) return
+  if (!current()) return
+  const id = ++sequence
+  const scope = tab.value, number = page.value
+  const valid = () => current() && id === sequence && tab.value === scope && page.value === number
+  const key = scope + '/' + number
+  if (key !== activeScope) {
+    selected.value = []
+    rows.value = { items: [], total: scope === activeScope.split('/')[0] ? rows.value.total : 0, page_size: 20 }
+    activeScope = key
+  }
   clearTimeout(pollTimer)
   loading.value = true
   try {
-    const r = await api.get('/imports', { scope: tab.value, page: page.value })
-    rows.value = r
+    const r = await api.get('/imports', { scope, page: number }, { signal: lifecycle.signal })
+    if (!valid()) return
+    rows.value = { ...r, items: r.items.filter(visibleReceipt) }
+    for (const item of rows.value.items.filter(b => b.sensitive)) {
+      if (item.id === decisionId.value) decisionOpen.value = false
+      if (item.id === cur.value?.id) kbDlg.value = cleanDlg.value = false
+      if (item.id === detail.value?.id) { detail.value = item; textDlg.value = false; textData.value = null }
+    }
     counts.value = r.counts
     isHandler.value = r.is_handler
     for (const b of r.items) {
-      if (b.agent_plan?.state === 'completed' && !completedSeen.has(b.id)) {
+      if (!b.sensitive && b.agent_plan?.state === 'completed' && !completedSeen.has(b.id)) {
         completedSeen.add(b.id)
         announceBusinessChange()
       }
     }
     if (tab.value === 'mine' && !route.query.batch && !decisionOpen.value && r.counts.mine_pending) {
       let candidates = r.items
-      if (!candidates.some(b => b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))) {
-        candidates = (await api.get('/imports', { scope: 'mine', status: 'pending', page_size: 100 })).items
+      if (!candidates.some(b => !b.sensitive && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))) {
+        candidates = (await api.get('/imports', { scope: 'mine', status: 'pending', page_size: 100 }, { signal: lifecycle.signal })).items
+        if (!valid() || decisionOpen.value || route.query.batch) return
       }
-      const ready = candidates.find(b => b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))
+      const ready = candidates.find(b => !b.sensitive && b.agent_plan?.state === 'draft' && !autoSeen.has(`${b.id}:${b.agent_plan.version}`))
       if (ready) openDecision(ready)
     }
     for (const item of queue.value) {
       const batches = r.items.filter((b) => item.ids?.includes(b.id))
-      if (batches.length === item.ids?.length && batches.length) item.state = batches.map((b) => b.status_name).join('、')
+      if (batches.length === item.ids?.length && batches.length) {
+        item.state = batches.map(b => b.sensitive ? explain(b) : b.status_name).join('、')
+        if (batches.every(b => b.sensitive && b.stage === 'withdrawn')) item.name = '已撤回的资料'
+      }
     }
+  } catch {
+    // 请求错误已由客户端提示。切换账号或离开页面会取消在途读取。
   } finally {
-    loading.value = false
-    if (!disposed && counts.value.processing) pollTimer = setTimeout(() => load().catch(() => {}), 3000)
+    if (valid()) {
+      loading.value = false
+      if (counts.value.processing) pollTimer = setTimeout(load, 3000)
+    }
   }
 }
 function changeTab() { page.value = 1; selected.value = []; router.replace({ query: tab.value === 'mine' ? {} : { tab: tab.value } }); load() }
@@ -313,22 +363,29 @@ function changeTab() { page.value = 1; selected.value = []; router.replace({ que
 const onPick = (e) => { upload([...e.target.files]); e.target.value = '' }
 const onDrop = (e) => { over.value = false; upload([...e.dataTransfer.files]) }
 async function upload(files) {
-  if (!files.length) return
+  if (!files.length || !current()) return
   const items = files.map((f, i) => ({ key: `${Date.now()}-${i}`, name: f.name, file: f, state: '等待上传', error: '' }))
   queue.value = items
-  for (const it of items) {
+  for (const it of queue.value) {
+    if (!current()) return
     const max = /\.zip$/i.test(it.file.name) ? limits.value.zip_bytes : 50 * 1024 * 1024
     if (it.file.size > max) { it.error = `文件超过 ${Math.floor(max / 1024 / 1024)}MB，请拆分后上传`; continue }
-    it.state = '上传识别中…'
+    it.state = '正在上传…'
     try {
       const b = await api.upload('/imports', it.file, { purpose: purpose.value, background: true, intelligent: true }, { silent: true, timeout: 1800000 })
-      it.ids = b.batches.map((batch) => batch.id)
-      if (b.archive) {
-        it.state = `解开 ${b.batches.length} 份：` + summarize(b.batches)
+      if (!current()) return
+      const batches = b.batches || [b]
+      it.ids = batches.map(batch => batch.id)
+      it.privateCount = batches.filter(batch => batch.sensitive).length || (b.sensitive ? 1 : 0)
+      if (it.privateCount && !b.archive) {
+        it.state = explain(b.sensitive ? b : batches.find(batch => batch.sensitive))
+      } else if (b.archive) {
+        it.state = [summarize(batches.filter(batch => !batch.sensitive)), it.privateCount && `${it.privateCount} 份个人档案已停止整理`].filter(Boolean).join('，') || `已解开 ${batches.length} 份`
         it.skipped = b.skipped
         if (b.skipped?.some(x => x.duplicate)) await ElMessageBox.alert(b.skipped.filter(x => x.duplicate).map(x => `${x.filename}：${x.reason}`).join('\n'), '发现重复资料，已跳过', { confirmButtonText: '知道了' })
       } else it.state = `${b.route_name} · ${b.status_name}`
     } catch (err) {
+      if (!current() || err.staleSession) return
       it.error = err.message
       if (err.data?.duplicate) await ElMessageBox.alert(err.message, '发现重复资料', { confirmButtonText: '知道了', type: 'warning' })
     }
@@ -336,7 +393,10 @@ async function upload(files) {
   tab.value = 'mine'
   page.value = 1
   await load()
+  if (!current()) return
   const failed = items.filter((x) => x.error).length
+  const privateCount = items.reduce((n, it) => n + (it.privateCount || 0), 0)
+  if (privateCount) return ElMessage.warning(`${privateCount} 份个人档案已停止智能整理、知识入库和转交${failed ? '，另有 ' + failed + ' 份上传失败' : ''}。`)
   ElMessage[failed ? 'warning' : 'success'](failed ? `${items.length - failed} 份已上传，${failed} 份失败` : `${items.length} 个上传文件已保存，识别完成后请核对；尚未写入台账`)
 }
 
@@ -366,14 +426,15 @@ const tree = ref([])
 const kbMeta = ref({})
 const form = ref({})
 async function openConfirm(row) {
-  if (!tree.value.length) [tree.value, kbMeta.value] = await Promise.all([api.get('/kb/tree'), api.get('/kb/meta')])
+  ;[tree.value, kbMeta.value] = await Promise.all([api.get('/kb/tree'), api.get('/kb/meta')])
   cur.value = row
   const s = row.suggestion || {}
   form.value = { title: s.title || row.filename.replace(/\.[^.]+$/, ''), category: s.category || '', subcategory: s.subcategory || '',
-    tags: [...(s.tags || [])], summary: s.summary || row.purpose || '', ...(row.default_visibility || { visibility: 'private', visible_depts: [], visible_roles: [] }) }
+    tags: [...(s.tags || [])], summary: s.summary || row.purpose || '', ...documentScope(kbMeta.value, row.default_visibility) }
   kbDlg.value = true
 }
 async function confirmKb() {
+  if (!validScope(kbMeta.value, form.value)) return ElMessage.warning('请选择所属部门')
   if (!form.value.category) return ElMessage.warning('请选择分类')
   busy.value = true
   try {
@@ -385,27 +446,34 @@ async function confirmKb() {
 }
 
 async function act(row, path, body = {}) {
+  if (!current() || (row.sensitive && path !== 'withdraw')) throw new Error('当前资料无法继续操作')
   const b = await api.post(`/imports/${row.id}/${path}`, body)
+  if (!current()) return
   await load()
   return b
 }
 async function confirmSelected() {
   const items = [...selected.value]
   if (!items.length) return
-  await ElMessageBox.confirm(items.map((row) => `${row.filename} → ${row.suggestion.category} → ${visibilityText(row)}`).join('\n') + '\n按以上范围提交，需审核的资料不会立即发布。扩大共享范围请逐份修改。', '核对批量提交', { confirmButtonText: '确认提交', cancelButtonText: '取消' })
+  const meta = await api.get('/kb/meta')
+  if (!current()) return
+  if (items.some(row => row.sensitive || !validScope(meta, row.default_visibility || {}))) return ElMessage.warning('有资料需要先逐份确认所属部门')
+  await ElMessageBox.confirm(items.map((row) => `${row.filename} → ${row.suggestion.category} → ${visibilityText(row)}`).join('\n') + '\n按以上范围提交，需审核的资料不会立即发布。调整部门请逐份修改。', '核对批量提交', { confirmButtonText: '确认提交', cancelButtonText: '取消' })
   busy.value = true
   let submitted = 0
   const errors = []
   try {
     for (const row of items) {
+      if (!current()) return
       const s = row.suggestion
       try {
-        await api.post(`/imports/${row.id}/confirm-kb`, { title: s.title, category: s.category, subcategory: s.subcategory || '', tags: s.tags || [], summary: s.summary || '', ...row.default_visibility }, { silent: true })
+        await api.post(`/imports/${row.id}/confirm-kb`, { title: s.title, category: s.category, subcategory: s.subcategory || '', tags: s.tags || [], summary: s.summary || '', ...documentScope(meta, row.default_visibility) }, { silent: true })
         submitted++
       } catch (e) { errors.push(`${row.filename}：${e.message}`) }
     }
     selected.value = []
     await load()
+    if (!current()) return
     ElMessage[errors.length ? 'warning' : 'success'](`已提交 ${submitted} 份${errors.length ? `，${errors.length} 份未完成` : '，请查看审核与发布状态'}`)
     if (errors.length) await ElMessageBox.alert(errors.join('\n'), '未完成的资料')
   } finally { busy.value = false }
@@ -437,10 +505,11 @@ async function onMore(row, cmd) {
 }
 
 onMounted(() => { load(); api.get('/imports/limits').then(r => { limits.value = r }); window.addEventListener('resize', onResize) })
-onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer); window.removeEventListener('resize', onResize) })
+onBeforeUnmount(() => { lifecycle.abort(); clearTimeout(pollTimer); window.removeEventListener('resize', onResize) })
 </script>
 
 <style scoped>
+.progress-bar > div { flex: none; }
 .drop { border: 1px dashed var(--jc-line); padding: 32px 20px; text-align: center; cursor: pointer; background: var(--jc-surface-2); transition: border-color 0.15s; }
 .drop:hover, .drop.over { border-color: var(--jc-brand); }
 .drop .t { font-size: 15px; color: var(--jc-ink-2); margin-bottom: 6px; }

@@ -101,12 +101,17 @@ def test_large_document_chunking_under_one_minute(db):
 
 
 def test_add_local_document_searchable(db):
+    from app.core.deps import build_principal
+    from app.models import SysUser
+    from sqlalchemy import select
+    p = build_principal(db.scalar(select(SysUser).where(SysUser.wecom_userid == "huangqi")))
     from app.services import kb_service
     d = kb_service.add_local_document(db, "客服经验：录播主机风扇异响处理", "客服",
-                                      "## 处理经验\n录播主机风扇异响多为灰尘积累，断电后清理风扇即可恢复。")
+                                      "## 处理经验\n录播主机风扇异响多为灰尘积累，断电后清理风扇即可恢复。", viewer=p)
     db.commit()
     try:
-        hits = kb_service.search(db, "录播主机风扇异响")
+        assert not any(hit["doc_id"] == d.id for hit in kb_service.search(db, "录播主机风扇异响"))
+        hits = kb_service.search(db, "录播主机风扇异响", viewer=p)
         assert hits[0]["doc_id"] == d.id and hits[0]["url"]
     finally:
         db.delete(d)

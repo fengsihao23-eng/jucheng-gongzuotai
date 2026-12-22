@@ -38,6 +38,7 @@
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { ArrowDown, Check, Clock, CopyDocument, Download, Reading, RefreshRight, TopRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import { webSources } from './webSources'
 import { artifactTable, reportMarkdown, richText } from '@/utils/richText'
 
 const props = defineProps({ message: Object, last: Boolean })
@@ -63,11 +64,21 @@ function retry() {
   const user = x.messages.find(m => m.role === 'user' && m.task_id === props.message.task_id)
   x.ask(user?.text || x.lastInstruction, true)
 }
+const sources = computed(() => webSources(task.value?.web_sources ?? props.message.web_sources))
+function appendSources(text, markdown = false) {
+  if (!sources.value.length) return text
+  const rows = sources.value.map(s => {
+    const name = s.title + (s.date ? ' · ' + s.date : '')
+    const safeName = markdown ? name.replace(/([\\[\]*_<>])/g, '\\$1') : name
+    return s.number + '. ' + safeName + ' ' + (markdown ? '<' + s.url + '>' : s.url)
+  })
+  return text + '\n\n' + (markdown ? '## ' : '') + '资料来源\n\n' + rows.join('\n')
+}
 const copied = ref(false)
 let timer
 async function copy() {
   try {
-    await navigator.clipboard.writeText(task.value?.message || props.message.text)
+    await navigator.clipboard.writeText(appendSources(task.value?.message || props.message.text))
     copied.value = true
     clearTimeout(timer)
     timer = setTimeout(() => { copied.value = false }, 1600)
@@ -77,7 +88,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 function exportReply(format) {
   if (['docx','xlsx'].includes(format)) return x.downloadReport(task.value, format)
   let body = task.value?.message || props.message.text || ''
-  if (format === 'md') body = reportMarkdown(body, task.value?.artifacts)
+  if (format === 'md') body = appendSources(reportMarkdown(body, task.value?.artifacts), true)
   if (format === 'html') {
     const content = document.createElement('section')
     content.innerHTML = richText(body)
@@ -103,6 +114,21 @@ function exportReply(format) {
         }
       }
       content.append(table)
+    }
+    if (sources.value.length) {
+      const heading = document.createElement('h2')
+      heading.textContent = '资料来源'
+      content.append(heading)
+      for (const source of sources.value) {
+        const p = document.createElement('p')
+        const link = document.createElement('a')
+        link.href = source.url
+        link.rel = 'noopener noreferrer'
+        link.target = '_blank'
+        link.textContent = [source.title, source.date, source.url].filter(Boolean).join(' · ')
+        p.append(source.number + '. ', link)
+        content.append(p)
+      }
     }
     body = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>小聚工作报告</title>' +
       '<style>@page{margin:14mm}thead{display:table-header-group}tr{break-inside:avoid}h1,h2,h3{break-after:avoid}body{font:15px/1.75 system-ui,sans-serif;color:#253144;max-width:920px;margin:40px auto;padding:0 22px;overflow-wrap:anywhere}h1,h2,h3{color:#1b3275}table{border-collapse:collapse;font-size:13px;width:100%;table-layout:fixed}th,td{padding:8px;border:1px solid #dde3ed}th,pre,blockquote{background:#f2f5fa}pre{white-space:pre-wrap}blockquote,pre{padding:14px}small{color:#61728b}</style></head>' +

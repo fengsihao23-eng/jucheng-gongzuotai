@@ -73,7 +73,8 @@
 import { onBeforeUnmount, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import api from '@/api/client'
+import api, { sessionChanged } from '@/api/client'
+import { useAuth } from '@/store/auth'
 
 const props = defineProps({ purpose: { type: String, default: '' } })
 const emit = defineEmits(['imported'])
@@ -83,23 +84,26 @@ const link = ref(''), keywords = ref(''), mode = ref('link'), searchKind = ref('
 const results = ref([]), chosen = ref([]), previews = ref([]), nextCursor = ref(''), tableChoice = reactive({})
 const states = { selection: '待选择', queued: '等待读取', reading: '读取中', choose_table: '请选择数据子表', ready: '读取完成，待确认', failed: '未完成', imported: '已保存快照' }
 let timer, bindTimer, session = ''
+const auth = useAuth(), account = auth.profile?.id
+const scope = new AbortController()
+const request = { silent: true, signal: scope.signal }
 const binding = ref(false), qr = ref(''), bindMessage = ref('')
 function official(url) { try { const u = new URL(url); return u.protocol === 'https:' && !u.username && ['work.weixin.qq.com', 'open.work.weixin.qq.com'].includes(u.hostname) } catch { return false } }
 function fail(e) { error.value = e.message; authUrl.value = e.data?.authorization_url || '' }
 async function open() {
   visible.value = true; error.value = ''; authUrl.value = ''
   try {
-    connection.value = await api.get('/imports/wecom/status', null, { silent: true })
-    if (connection.value.available) previews.value = await api.get('/imports/wecom/sources', null, { silent: true })
+    connection.value = await api.get('/imports/wecom/status', null, request)
+    if (connection.value.available) previews.value = await api.get('/imports/wecom/sources', null, request)
     poll()
   } catch (e) { fail(e) }
 }
 async function bind() {
   binding.value = true; error.value = ''
   try {
-    const state = await api.post('/wecom-personal/bind', null, { silent: true })
+    const state = await api.post('/wecom-personal/bind', null, request)
     session = state.session_id
-    const picture = await api.get(`/wecom-personal/bind/${session}/qr`, null, { responseType: 'blob', silent: true })
+    const picture = await api.get(`/wecom-personal/bind/${session}/qr`, null, { ...request, responseType: 'blob' })
     if (qr.value) URL.revokeObjectURL(qr.value)
     qr.value = URL.createObjectURL(picture.data)
     bindMessage.value = '用本人的企业微信扫描二维码，确认后会自动继续。'
@@ -110,9 +114,9 @@ async function bind() {
 async function checkBind() {
   if (!visible.value || !session) return
   try {
-    const state = await api.get(`/wecom-personal/bind/${session}`, null, { silent: true })
+    const state = await api.get(`/wecom-personal/bind/${session}`, null, request)
     if (state.state === 'ready') {
-      session = ''; connection.value = await api.get('/imports/wecom/status'); ElMessage.success('本人企业微信已绑定'); return
+      session = ''; connection.value = await api.get('/imports/wecom/status', null, request); ElMessage.success('本人企业微信已绑定'); return
     }
     if (state.state !== 'pending') { bindMessage.value = state.message || '二维码已过期，请重新绑定'; return }
     bindTimer = setTimeout(checkBind, 2500)
@@ -122,7 +126,7 @@ async function search(more) {
   busy.value = true; error.value = ''; authUrl.value = ''
   try {
     const r = await api.post('/imports/wecom/search', { kind: searchKind.value, keywords: keywords.value,
-      cursor: more ? nextCursor.value : '', space: space.value }, { silent: true })
+      cursor: more ? nextCursor.value : '', space: space.value }, request)
     results.value = r.items; chosen.value = []; nextCursor.value = r.has_more ? r.next_cursor : ''
     const kinds = (r.skipped_kinds || []).join('、')
     if (!r.items.length) {
@@ -138,9 +142,10 @@ async function search(more) {
 async function readLink() { if (link.value.trim()) await begin({ url: link.value.trim() }) }
 async function read(item, tableId = '') { await begin({ source_id: item.id, table_id: tableId }, item.id) }
 async function begin(body, replaceId = '') {
+  if (!visible.value || scope.signal.aborted) return
   busy.value = true; error.value = ''; authUrl.value = ''
   try {
-    const r = await api.post('/imports/wecom/preview', body, { silent: true })
+    const r = await api.post('/imports/wecom/preview', body, request)
     const index = previews.value.findIndex(x => x.id === replaceId)
     if (index >= 0) previews.value.splice(index, 1, r)
     else previews.value.unshift(r)
@@ -153,7 +158,7 @@ function schedule() { clearTimeout(timer); if (visible.value && previews.value.s
 async function poll() {
   if (!visible.value) return
   for (const item of previews.value.filter(x => ['queued', 'reading'].includes(x.state))) {
-    try { const r = await api.get(`/imports/wecom/sources/${item.id}`, null, { silent: true }); Object.assign(item, r) }
+    try { const r = await api.get(`/imports/wecom/sources/${item.id}`, null, request); Object.assign(item, r) }
     catch (e) { item.state = 'failed'; item.message = e.message }
   }
   schedule()
@@ -161,19 +166,23 @@ async function poll() {
 async function save(item) {
   saving.value = item.id; error.value = ''
   try {
-    const result = await api.post('/imports/wecom/confirm', { source_id: item.id, purpose: props.purpose, intelligent: true }, { silent: true })
+    const result = await api.post('/imports/wecom/confirm', { source_id: item.id, purpose: props.purpose, intelligent: true }, request)
     item.state = 'imported'; item.batch_id = result.id
     emit('imported', result)
+    if (result.sensitive) return ElMessage.warning(result.next_step || result.note)
     ElMessage.success(result.reused ? '该快照已保存，已复用本人已有记录' : '快照已保存，请在我的导入核对分类、审核或台账字段')
   } catch (e) { fail(e) }
   finally { saving.value = '' }
 }
 function close() {
   clearTimeout(timer); clearTimeout(bindTimer)
-  if (session) { api.del(`/wecom-personal/bind/${session}`, null, { silent: true }).catch(() => {}); session = '' }
+  if (session && account === auth.profile?.id && !sessionChanged()) {
+    api.del(`/wecom-personal/bind/${session}`, null, { silent: true }).catch(() => {})
+  }
+  session = ''
   if (qr.value) { URL.revokeObjectURL(qr.value); qr.value = '' }
 }
-onBeforeUnmount(close)
+onBeforeUnmount(() => { visible.value = false; scope.abort(); close() })
 </script>
 
 <style scoped>

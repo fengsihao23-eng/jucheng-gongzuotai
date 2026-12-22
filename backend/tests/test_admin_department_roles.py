@@ -96,7 +96,10 @@ def test_personal_menus_actions_and_scope_are_enforced_for_one_user(client, logi
     assert saved["individual_permissions"] == {**permissions, "menus": ["contracts", "portal"]}
     assert client.put(path + "/permissions", headers=admin, json=body).status_code == 409
     profile = data(client.get("/api/v1/auth/me", headers=target_session))
-    assert set(profile["menus"]) == {"contracts", "portal"} and profile["buttons"] == ["contracts:export"]
+    # 个人配置不被重写，统一的知识库入口仅出现在实际可用菜单中。
+    assert set(profile["menus"]) == {"contracts", "portal", "kb"} and profile["buttons"] == ["contracts:export"]
+    assert profile["menus"] == saved["menu_keys"]
+    assert not data(client.get("/api/v1/kb/meta", headers=target_session))["can_manage"]
     assert profile["data_scope"] == "self"
     assert client.get("/api/v1/flows", headers=target_session).status_code == 403
     assert client.post("/api/v1/contracts", headers=target_session, json={}).status_code == 403

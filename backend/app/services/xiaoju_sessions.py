@@ -84,6 +84,23 @@ def _visible_tasks(user_id, ids):
         return set(db.scalars(select(OpsTask.id).where(OpsTask.id.in_(ids), task_access(p))))
 
 
+def _verify_references(value):
+    from app.services.xiaoju_business import check_documents
+    if not value.get("checked_references"):
+        from app.services.xiaoju_service import _load, task_root
+        for turn in value.get("messages", []):
+            if turn.get("role") != "assistant" or not turn.get("task_id"):
+                continue
+            task = _load(task_root(), turn["task_id"])
+            if task.get("user_id") != value["user_id"]:
+                raise forbidden("对话资料已不可用")
+            index_status(value, task)
+        value["checked_references"] = True
+    if value.get("unverified_receipt"):
+        raise forbidden("对话资料已不可用")
+    check_documents(value["user_id"], value.get("knowledge_ids", []), value.get("batch_ids", []))
+
+
 def load(user_id, session_id, check=True):
     value = _read(user_id, session_id)
     if check:
@@ -101,6 +118,7 @@ def load(user_id, session_id, check=True):
         except BizError:
             value["active_task_id"] = None
     if check:
+        _verify_references(value)
         ids = set(value.get("feedback_task_ids", []))
         if value.get("unverified_receipt") or ids != _visible_tasks(user_id, ids):
             raise forbidden("任务可见范围已变化，请新建对话")
@@ -244,7 +262,7 @@ def validate_options(model=None, thinking=None):
 
 def create(user_id, title="新对话", model=None, thinking=None):
     model, thinking = validate_options(model, thinking)
-    value = {"id": uuid.uuid4().hex, "user_id": user_id, "title": redact(title)[:80], "model": model,
+    value = {"id": uuid.uuid4().hex, "user_id": user_id, "checked_references": True, "title": redact(title)[:80], "model": model,
              "thinking": thinking, "scope": scope(user_id), "messages": [], "active_task_id": None,
              "last_task_id": None, "created_at": time.time(), "updated_at": time.time()}
     save(value)
@@ -287,8 +305,9 @@ def list_for_user(user_id, active=None):
                     except BizError:
                         value["active_task_id"] = None
                 if not value.get("unverified_receipt"):
+                    _verify_references(value)
                     values.append((view(value), set(value.get("feedback_task_ids", []))))
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, BizError):
             continue
     # 先批量核对会话指向的任务，再返回标题、待确认计数或任务编号。
     visible = _visible_tasks(user_id, {ident for _, ids in values for ident in ids})
@@ -338,10 +357,17 @@ def index_status(value, task):
     actions = [a for a in task.get("business_actions", []) if a.get("task_id") == task_id]
     guarded = set(value.get("feedback_task_ids", []))
     from app.services import xiaoju_business_state as state, xiaoju_drafts as drafts
+    from app.services import kb_receipts
+    knowledge = set(value.get("knowledge_ids", []))
+    batches = set(value.get("batch_ids", []))
     for receipt in task.get("business_results", []):
-        if not (receipt.get("operation_id") or "").startswith(("operations.", "mcp.ops.")):
+        operation = receipt.get("operation_id") or ""
+        if not kb_receipts.relevant(operation) and not operation.startswith(("operations.", "mcp.ops.")):
             continue
         data = receipt.get("data")
+        if receipt.get("data_truncated") and not receipt.get("result_id"):
+            value["unverified_receipt"] = True
+            continue
         if receipt.get("data_truncated") and receipt.get("result_id"):
             # 回执卡只返回前几行，权限需要覆盖实际读取到的全部任务。
             try:
@@ -350,6 +376,10 @@ def index_status(value, task):
                 # 缺失回执时无法验证完整范围。保留记录供核对，不能继续使用该上下文。
                 value["unverified_receipt"] = True
                 continue
+        if kb_receipts.relevant(operation):
+            knowledge.update(kb_receipts.reference_ids(operation, data))
+            batches.update(kb_receipts.batch_ids(operation, data))
+            continue
         if receipt["operation_id"].startswith("mcp.") and isinstance(data, dict):
             data = data.get("data")
         guarded.update(row["id"] for row in drafts.receipt_tasks(data) if not row.get("archived_at"))
@@ -357,11 +387,23 @@ def index_status(value, task):
         if option.get("id"):
             guarded.add(option["id"])
     for action in actions:
+        if (action.get("operation_id") or "").startswith("imports."):
+            batch_id = ((action.get("request") or {}).get("path") or {}).get("batch_id")
+            if batch_id:
+                batches.add(int(batch_id))
+        if (action.get("operation_id") or "").startswith("kb."):
+            doc_id = ((action.get("request") or {}).get("path") or {}).get("doc_id")
+            if doc_id:
+                knowledge.add(int(doc_id))
         if (action.get("operation_id") or "").startswith(("operations.", "mcp.ops.")):
             request = action.get("request") or {}
             ident = (request.get("path") or {}).get("task_id") or (request.get("body") or {}).get("task_id")
             if ident:
                 guarded.add(ident)
+    if batches:
+        value["batch_ids"] = sorted(batches)
+    if knowledge:
+        value["knowledge_ids"] = sorted(knowledge)
     if guarded:
         value["feedback_task_ids"] = sorted(guarded)
     own = [a for a in actions if a.get("state") == "pending"]
@@ -377,6 +419,7 @@ def finish(user_id, session_id, task_id, message):
     with locked(user_id, session_id):
         value = _read(user_id, session_id, include_archived=True)
         from app.services.xiaoju_service import _load, task_root
+        task = {}
         try:
             task = _load(task_root(), task_id)
             index_status(value, task)
@@ -388,7 +431,8 @@ def finish(user_id, session_id, task_id, message):
             # 若上一轮的 finally 晚于下一轮入队，回复仍应排在原问题后。
             index = max((i + 1 for i, m in enumerate(value["messages"]) if m.get("task_id") == task_id),
                         default=len(value["messages"]))
-            value["messages"].insert(index, {"role": "assistant", "text": redact(message), "task_id": task_id})
+            value["messages"].insert(index, {"role": "assistant", "text": redact(message), "task_id": task_id,
+                                             **({"web_sources": task["web_sources"]} if task.get("web_sources") else {})})
         if value.get("active_task_id") == task_id:
             value["active_task_id"] = None
         save(value)
@@ -427,6 +471,8 @@ def fork(user_id, session_id):
         # 副本沿用内容和账号范围，不复用原工作流的可执行确认单。
         target["messages"] = [{k: v for k, v in m.items() if k != "task_id"} for m in source["messages"]]
         target["feedback_task_ids"] = list(source.get("feedback_task_ids", []))
+        target["knowledge_ids"] = list(source.get("knowledge_ids", []))
+        target["batch_ids"] = list(source.get("batch_ids", []))
         target["forked"] = True
         from app.services import xiaoju_workspace as workspace
         for item in workspace.list_files(user_id, session_id):

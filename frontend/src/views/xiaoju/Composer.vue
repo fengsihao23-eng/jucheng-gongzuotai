@@ -42,6 +42,9 @@
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
 
+    <p v-if="x.webSearch && x.automaticMode && !executing" class="search-note" role="status">
+      本次联网检索，请勿填写敏感关键词。不会自动附带企业记录或文件正文。
+    </p>
     <div class="bar">
       <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（也可以拖进来或粘贴）" aria-label="添加文件" @click="$emit('attach')">
         <i v-if="uploading" class="spin" />
@@ -66,6 +69,16 @@
         <svg v-else viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
           <rect x="5.5" y="5.5" width="9" height="9" rx="2" />
         </svg>
+      </button>
+
+      <button v-if="x.automaticMode && !executing" type="button" class="tool search-btn" :disabled="disabled"
+        :aria-pressed="x.webSearch" aria-label="联网搜索" :title="x.webSearch ? '关闭本次联网搜索' : '本次联网搜索公开资料'"
+        @click="x.webSearch = !x.webSearch">
+        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5" /><ellipse cx="10" cy="10" rx="3.35" ry="7.5" />
+          <path d="M2.5 10h15" />
+        </svg>
+        <span>联网</span>
       </button>
 
       <!-- 7 款旗舰模型 + 思考深度下拉 -->
@@ -187,7 +200,7 @@ const modelLabel = computed(() => {
 const placeholder = computed(() => props.executing
   ? '可以补充要求，或点击麦克风语音补充…'
   : props.attachments.length ? '想让我怎么处理这些文件？'
-    : props.hero ? '问小聚，或拖入文件进行分析…' : '继续提问，或拖入文件…')
+    : x.webSearch ? '输入要查找的公开资料主题…' : props.hero ? '问小聚，或拖入文件进行分析…' : '继续提问，或拖入文件…')
 
 function formatDuration(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0')
@@ -288,13 +301,23 @@ textarea {
   font: inherit; font-size: 15px; line-height: 1.6;
 }
 textarea::placeholder { color: var(--jc-ink-3); }
-.bar { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.bar { container: tools / inline-size; display: flex; align-items: center; gap: 5px; min-width: 0; }
 .sp { flex: 1; }
 .tool, .chip {
   display: inline-flex; align-items: center; gap: 5px; height: 32px; border: 0;
   background: transparent; color: var(--jc-ink-2); border-radius: 9px; font: inherit; font-size: 12px; cursor: pointer;
 }
 .tool { min-width: 32px; padding: 0 7px; flex-shrink: 0; justify-content: center; }
+.search-btn[aria-pressed="true"] {
+  color: var(--jc-brand); background: #eaf0fb; box-shadow: inset 0 0 0 1px #d0dcf1;
+}
+.search-note { margin: -3px 0 0; font-size: 12px; line-height: 1.5; color: var(--jc-ink-2); }
+@container tools (max-width: 350px) {
+  .thinking { display: none; }
+}
+@container tools (max-width: 290px) {
+  .search-btn span { display: none; }
+}
 .voice-btn.active {
   background: #fdf2f2; color: #d64545; padding: 0 10px;
   box-shadow: inset 0 0 0 1px #f2bcbc;

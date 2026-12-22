@@ -100,9 +100,9 @@ def delete_doc(doc_id: int, body: DeletionIn, p: Principal = Depends(menu), db: 
 
 
 # ---------------- 合规检查（多轮）
-def _check(db: Session, check_id: int) -> ProdBidCheck:
+def _check(db: Session, p: Principal, check_id: int) -> ProdBidCheck:
     c = db.get(ProdBidCheck, check_id)
-    if not c:
+    if not c or not ts.can_read_result(db, p, c):
         raise not_found("合规检查")
     return c
 
@@ -110,7 +110,7 @@ def _check(db: Session, check_id: int) -> ProdBidCheck:
 @router.post("/checks")
 def start_check(body: CheckIn, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     _writer(p)
-    chk = ts.start_check(db, body.tender_doc_id, body.bid_doc_id, p.id)
+    chk = ts.start_check(db, body.tender_doc_id, body.bid_doc_id, p.id, viewer=p)
     db.commit()
     return ok(ts.check_view(db, chk))
 
@@ -118,7 +118,7 @@ def start_check(body: CheckIn, p: Principal = Depends(menu), db: Session = Depen
 @router.post("/checks/{check_id}/reply")
 def reply(check_id: int, body: ReplyIn, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     _writer(p)
-    chk = ts.reply(db, _check(db, check_id), body.answer)
+    chk = ts.reply(db, _check(db, p, check_id), body.answer, viewer=p)
     db.commit()
     return ok(ts.check_view(db, chk))
 
@@ -128,6 +128,8 @@ def checks(p: Principal = Depends(menu), db: Session = Depends(get_db)):
     rows = db.scalars(select(ProdBidCheck).order_by(ProdBidCheck.created_at.desc(), ProdBidCheck.id.desc()).limit(50)).all()
     out = []
     for c in rows:
+        if not ts.can_read_result(db, p, c):
+            continue
         t = db.get(ProdTenderDoc, c.tender_doc_id)
         b = db.get(ProdTenderDoc, c.bid_doc_id) if c.bid_doc_id else None
         out.append({"id": c.id, "status": c.status, "tender_title": t.title if t else None,
@@ -138,13 +140,13 @@ def checks(p: Principal = Depends(menu), db: Session = Depends(get_db)):
 
 @router.get("/checks/{check_id}")
 def check(check_id: int, p: Principal = Depends(menu), db: Session = Depends(get_db)):
-    return ok(ts.check_view(db, _check(db, check_id)))
+    return ok(ts.check_view(db, _check(db, p, check_id)))
 
 
 @router.post("/checks/{check_id}/export")
 def export_check(check_id: int, fmt: str = Query("xlsx", pattern="^(xlsx|docx)$"), p: Principal = Depends(menu),
                  db: Session = Depends(get_db)):
-    f = ts.export_check(db, _check(db, check_id), fmt, p.id)
+    f = ts.export_check(db, _check(db, p, check_id), fmt, p.id)
     db.commit()
     return ok(file_brief(f))
 
@@ -153,15 +155,15 @@ def export_check(check_id: int, fmt: str = Query("xlsx", pattern="^(xlsx|docx)$"
 def bid_check(body: CheckIn, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     """一次性全维度检查（与 MCP kb.bid_check 同一实现）。"""
     _writer(p)
-    res = ts.bid_check(db, body.tender_doc_id, body.bid_doc_id, persist=True, user_id=p.id)
+    res = ts.bid_check(db, body.tender_doc_id, body.bid_doc_id, persist=True, user_id=p.id, viewer=p)
     db.commit()
     return ok(res)
 
 
 # ---------------- 方案生成
-def _gen(db: Session, gen_id: int) -> ProdGeneration:
+def _gen(db: Session, p: Principal, gen_id: int) -> ProdGeneration:
     g = db.get(ProdGeneration, gen_id)
-    if not g:
+    if not g or not ts.can_read_result(db, p, g):
         raise not_found("方案")
     return g
 
@@ -169,7 +171,7 @@ def _gen(db: Session, gen_id: int) -> ProdGeneration:
 @router.post("/generations")
 def generate(body: GenIn, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     _writer(p)
-    g = ts.generate(db, body.gen_type, body.tender_doc_id, body.material_ids, body.title, p.id)
+    g = ts.generate(db, body.gen_type, body.tender_doc_id, body.material_ids, body.title, p.id, viewer=p)
     db.commit()
     return ok(ts.generation_view(g))
 
@@ -178,17 +180,18 @@ def generate(body: GenIn, p: Principal = Depends(menu), db: Session = Depends(ge
 def generations(p: Principal = Depends(menu), db: Session = Depends(get_db)):
     rows = db.scalars(select(ProdGeneration).order_by(ProdGeneration.created_at.desc(), ProdGeneration.id.desc()).limit(50))
     return ok([{"id": g.id, "gen_type": g.gen_type, "gen_type_text": ts.GEN_TYPES.get(g.gen_type), "title": g.title,
-                "engine": g.engine, "sections": len(g.sections), "created_at": g.created_at} for g in rows])
+                "engine": g.engine, "sections": len(g.sections), "created_at": g.created_at}
+               for g in rows if ts.can_read_result(db, p, g)])
 
 
 @router.get("/generations/{gen_id}")
 def generation(gen_id: int, p: Principal = Depends(menu), db: Session = Depends(get_db)):
-    return ok(ts.generation_view(_gen(db, gen_id)))
+    return ok(ts.generation_view(_gen(db, p, gen_id)))
 
 
 @router.post("/generations/{gen_id}/export")
 def export_generation(gen_id: int, p: Principal = Depends(menu), db: Session = Depends(get_db)):
-    f = ts.export_generation(db, _gen(db, gen_id), p.id)
+    f = ts.export_generation(db, _gen(db, p, gen_id), p.id)
     db.commit()
     return ok(file_brief(f))
 
@@ -196,7 +199,7 @@ def export_generation(gen_id: int, p: Principal = Depends(menu), db: Session = D
 # ---------------- 售前资料库
 @router.get("/library")
 def library(p: Principal = Depends(menu), db: Session = Depends(get_db)):
-    return ok(ts.presales_library(db))
+    return ok(ts.presales_library(db, viewer=p))
 
 
 @router.get("/meta")

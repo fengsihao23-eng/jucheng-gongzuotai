@@ -1,5 +1,5 @@
 <template>
-  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync' }">
+  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync', 'kb-layout': ['kb', 'imports'].includes(route.name) }">
     <aside class="side jc-noprint">
       <router-link to="/" class="brand"><JcLogo :size="50" /></router-link>
       <nav>
@@ -298,9 +298,21 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
   .top .sync-entry { padding-inline: 5px; }
   .xj-copilot-btn { padding: 0 8px; font-size: 12px; }
   .xj-full-btn { padding: 0 8px; font-size: 12px; }
-  .sync-layout .me-t, .sync-layout .top .jc-spacer { display: none; }
-  .sync-layout .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :is(.sync-layout,.kb-layout) .me-t, :is(.sync-layout,.kb-layout) .top .jc-spacer { display: none; }
+  :is(.sync-layout,.kb-layout) .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .me-t, :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .top .jc-spacer { display: none; }
   :is(.operations-layout, .personal-work-layout, .workbook-layout, .project-layout, .admin-layout, .technical-orders-layout) .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 430px) {
+  .kb-layout .crumb .jc-muted, .kb-layout .crumb .sep { display: none; }
+  .kb-layout .top { gap: 5px; padding-inline: 13px; }
+  .kb-layout .me, .kb-layout .avatar, .kb-layout .xj-entry-group { flex: none; white-space: nowrap; }
+}
+@media (max-width: 409px) {
+  .kb-layout .top { gap: 3px; padding-inline: 8px; }
+  .kb-layout .top .sync-entry { padding-inline: 2px; }
+  .kb-layout .crumb { font-size: 12px; }
+  .kb-layout .xj-copilot-btn > span:not(.jc-logo) { display: none; }
+  .kb-layout .xj-copilot-btn { padding-inline: 6px; }
 }
 </style>

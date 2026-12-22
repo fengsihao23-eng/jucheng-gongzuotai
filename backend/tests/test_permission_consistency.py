@@ -4,6 +4,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.deps import build_principal
 from app.core.security import hash_password
 from app.models import BizProject, SysUser
 from tests.conftest import data
@@ -105,7 +106,7 @@ def test_project_menu_grants_are_independent_with_full_project_scope(client, log
         }))
         profile = data(client.get("/api/v1/auth/me", headers=actor))
         assert profile["all_project_access"] and profile["menus"] == current["menu_keys"]
-        assert set(profile["menus"]) == ({"portal", selected} if selected else {"portal"})
+        assert set(profile["menus"]) == ({"portal", "kb", selected} if selected else {"portal", "kb"})
         for key, endpoint in endpoints.items():
             assert client.get(endpoint, headers=actor).status_code == (200 if key == selected else 403)
         if selected == "general_projects":
@@ -123,3 +124,33 @@ def test_project_menu_grants_are_independent_with_full_project_scope(client, log
             assert archived["name"] == history.name and not archived["can_edit"]
             assert client.get(path.format(ledger.project_code), headers=actor).status_code == 404
             assert client.get(f"/api/v1/projects/{history.project_code}", headers=actor).status_code == 403
+
+
+def test_kb_is_included_for_every_active_workbench_account(db):
+    users = db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False))).all()
+    assert any(user.workbench_enabled for user in users)
+    for user in users:
+        actor = build_principal(user)
+        assert actor.has_menu("kb") == user.workbench_enabled
+
+
+def test_disabling_workbench_revokes_kb_in_current_session(client, login, db):
+    account = SysUser(wecom_userid=f"kb-access-{uuid4().hex}", name="知识库授权验收", workbench_enabled=True,
+                      password_hash=hash_password(settings.demo_password), status=1)
+    db.add(account)
+    db.commit()
+    actor = login(account.wecom_userid)
+    base = "/api/v1"
+    assert client.get(base + "/kb/meta", headers=actor).status_code == 200
+    active = data(client.get(base + "/auth/me", headers=actor))
+    assert "kb" in active["menus"]
+    account.workbench_enabled = False
+    db.commit()
+    revoked = data(client.get(base + "/auth/me", headers=actor))
+    assert "kb" not in revoked["menus"] and revoked["permission_revision"] != active["permission_revision"]
+    assert not build_principal(account).has_menu("kb")
+    for path in ("/kb/meta", "/kb/tree", "/kb/docs", "/kb/search?q=制度"):
+        assert client.get(base + path, headers=actor).status_code == 403
+    assert client.post(base + "/kb/organize", headers=actor, json={"instruction": "试写"}).status_code == 403
+    assert client.post(base + "/kb/entries", headers=actor,
+                       json={"title": "设备", "content_text": "设备确认验收", "category": "制度"}).status_code == 403

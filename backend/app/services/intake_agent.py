@@ -19,7 +19,8 @@ from app.core.response import BizError, bad_request, conflict, forbidden, not_fo
 from app.core.storage import read_bytes
 from app.core.timeutil import utcnow
 from app.models import CleanJob, ImportBatch, KbCategory, KbDocument, SysFile, SysUser
-from app.services import clean_service as clean, kb_service as kb, pi_bridge
+from app.services import clean_service as clean, kb_privacy, kb_service as kb, pi_bridge
+from app.services.import_service import mark_private, PRIVATE_NOTICE
 from app.services.intake_access import can_view_batch
 from app.services.kb_extract import extract_document, ext_of, TABLE_EXTS
 from app.services.xiaoju_tools import spec
@@ -95,6 +96,9 @@ def _batch(db, batch_id, actor, lock=False):
     b = db.scalar(q.with_for_update() if lock else q)
     if not b or not can_view_batch(actor, b):
         raise not_found('导入记录')
+    # 涵盖旧确认单、每次工具调用、后台重试和执行前的重新读取。
+    if kb_privacy.protected_batch(b):
+        raise forbidden(PRIVATE_NOTICE)
     return b
 
 
@@ -103,6 +107,18 @@ def _actor(db, user_id):
     if not u or u.status != 1 or u.is_deleted:
         raise forbidden('账号已停用，不能继续整理或导入')
     return build_principal(u)
+
+
+def _visible_duplicate(db, p, batch, doc_id=None):
+    """确认人可跨部门时，也不能把上传人不可见的知识作为重复项返回。"""
+    user = db.get(SysUser, batch.uploader_id)
+    if not user:
+        return None
+    owner = build_principal(user)
+    q = select(KbDocument).where(KbDocument.sha256 == batch.sha256, KbDocument.status != 'archived')
+    if doc_id:
+        q = q.where(KbDocument.id == doc_id)
+    return next((d for d in db.scalars(q) if kb.can_view(db, p, d) and kb.can_view(db, owner, d)), None)
 
 
 def _signature(p):
@@ -179,12 +195,18 @@ class Planner:
             names=[s['name'] for s in meta.get('sheets',[])] or ['CSV']
             for name in names:
                 self.tables[name]=rows if len(names)==1 else clean.read_table(self.data,self.filename,name)
-        if not self.text:
+        private = any(kb_privacy.sensitive(name, [cells for _, cells in rows[:30]])
+                      for name, rows in self.tables.items())
+        if not self.text and not private:
             out=extract_document(self.data,self.filename)
             self.text,self.extract=out.text,out.meta()
         with SessionLocal() as db:
             p=_actor(db,user_id); b=_batch(db,batch_id,p,True)
             if b.status!='processing': raise conflict('资料已停止整理')
+            if private or kb_privacy.sensitive(self.text):
+                mark_private(b)
+                db.commit()
+                raise forbidden(PRIVATE_NOTICE)
             b.content=self.text
             _business_category(db)
             self.tree=kb.category_tree(db,p)
@@ -380,15 +402,17 @@ class Planner:
         return result
 
     def prepare_knowledge(self,title,category,summary,subcategory=''):
+        if kb_privacy.sensitive(title, summary):
+            raise forbidden(PRIVATE_NOTICE)
         with SessionLocal() as db:
             p=_actor(db,self.user_id); b=_batch(db,self.batch_id,p,True)
             tree={c['name']:{s['name'] for s in c['children']} for c in self.tree}
             if category not in tree or subcategory and subcategory not in tree[category]:
                 raise bad_request('请使用当前分类树中的分类')
-            duplicates=[d for d in db.scalars(select(KbDocument).where(KbDocument.sha256==b.sha256,KbDocument.status!='archived')) if kb.can_view(db,p,d)]
+            duplicate = _visible_duplicate(db, p, b)
             step={'kind':'knowledge','title':title[:200],'category':category,'subcategory':subcategory or None,
-                  'summary':summary[:500],'page':'/kb','state':'draft','duplicate':bool(duplicates),
-                  'duplicate_doc_id':duplicates[0].id if duplicates else None,
+                  'summary':summary[:500],'page':'/kb','state':'draft','duplicate':bool(duplicate),
+                  'duplicate_doc_id':duplicate.id if duplicate else None,
                   'will_publish':kb.can_review(db,p,category),'visibility':'private' if self.external or not b.dept_code else 'dept',
                   'visible_depts':[b.dept_code] if b.dept_code and not self.external else []}
             self.steps=[s for s in self.steps if s['kind']!='knowledge'];self.steps.append(step)
@@ -480,6 +504,10 @@ def analyze(batch_id,user_id):
             with SessionLocal() as db:
                 b=db.get(ImportBatch,batch_id)
                 if b and b.status=='processing' and b.route=='agent':
+                    if kb_privacy.protected_batch(b):
+                        mark_private(b)
+                        db.commit()
+                        return
                     message=exc.message if isinstance(exc,BizError) else '小聚未完成整理，原件已保存，请重新整理'
                     b.status,b.note='pool',message[:500]
                     b.suggestion={**(b.suggestion or {}),'agent_error':message[:500]}
@@ -487,7 +515,10 @@ def analyze(batch_id,user_id):
 
 
 def plan_view(db,p,b):
+    if kb_privacy.protected_batch(b):
+        return {}
     plan=copy.deepcopy((b.suggestion or {}).get('agent_plan') or {})
+    plan.pop('actor_signature', None)
     steps=plan.get('steps',[])
     projects=_project_candidates(db,plan)
     totals={'new':0,'duplicate':0,'error':0,'skipped':0,'knowledge':0,'imported':0}
@@ -511,6 +542,14 @@ def plan_view(db,p,b):
                     if not r.get('project_code') and r['_status'] in ('ok','fixed')
                     and (match:=_matching_project(r,projects))]
         elif step['kind']=='knowledge':
+            duplicate_id = step.get('duplicate_doc_id')
+            if duplicate_id and not _visible_duplicate(db, p, b, duplicate_id):
+                step.pop('duplicate_doc_id')
+                step['duplicate'] = False
+                step['state'] = 'unavailable'
+            if step.get('doc_id') and (step['doc_id'] != b.kb_doc_id or not can_view_batch(p, b)):
+                step.pop('doc_id')
+                step.pop('document_status', None)
             step['will_publish']=kb.can_review(db,p,step['category'])
             totals['duplicate']+=int(step.get('duplicate',False));totals['knowledge']+=int(not step.get('duplicate'))
         else: totals['new']+=1
@@ -539,6 +578,10 @@ def decide(db,p,batch_id,version,approve):
         plan['state']='stopped' if changed else 'declined'
         b.status,b.note=('done','已停止剩余导入，之前已完成的记录保留') if changed else ('dismissed','你选择了不导入，业务数据未改变')
     else:
+        for step in plan['steps']:
+            if (step['kind'] == 'knowledge' and step.get('duplicate')
+                    and not _visible_duplicate(db, p, b, step.get('duplicate_doc_id'))):
+                raise conflict('知识资料已变化，请重新整理后确认')
         blocked=[s['title'] for s in plan['steps'] if s['kind']=='ledger' and s.get('stats',{}).get('importable',0) and not _writable(p,s['target'])]
         if blocked:
             from app.services.import_service import _notify_pool
@@ -593,19 +636,18 @@ def _execute_plan(batch_id,user_id,version):
                         _contract_links(db,b,job)
                         step.update(state='executed',imported=job.stats.get('imported',0))
                 elif step['kind']=='knowledge':
-                    if step.get('duplicate'):
-                        step['state']='duplicate'
+                    same = _visible_duplicate(db, p, b, step.get('duplicate_doc_id'))
+                    if same:
+                        step.update(state='duplicate', duplicate=True, duplicate_doc_id=same.id)
+                    elif step.get('duplicate'):
+                        raise conflict('知识资料已变化，请重新整理后确认')
                     else:
-                        # Recheck a duplicate at commit time, not only when the AI read the file.
-                        same=[d for d in db.scalars(select(KbDocument).where(KbDocument.sha256==b.sha256,KbDocument.status!='archived')) if kb.can_view(db,p,d)]
-                        if same: step.update(state='duplicate',duplicate=True,duplicate_doc_id=same[0].id)
-                        else:
-                            owner=_actor(db,b.uploader_id)
-                            doc=kb.upload_document(db,p,data=read_bytes(db.get(SysFile,b.file_id)),filename=b.filename,owner=owner,
-                                content=b.content,title=step['title'],category=step['category'],subcategory=step.get('subcategory'),
-                                summary=step['summary'],visibility=step['visibility'],visible_depts=step.get('visible_depts',[]))
-                            b.kb_doc_id=doc.id
-                            step.update(state='executed',doc_id=doc.id,document_status=doc.status)
+                        owner=_actor(db,b.uploader_id)
+                        doc=kb.upload_document(db,p,data=read_bytes(db.get(SysFile,b.file_id)),filename=b.filename,owner=owner,
+                            content=b.content,title=step['title'],category=step['category'],subcategory=step.get('subcategory'),
+                            summary=step['summary'],visibility=step['visibility'],visible_depts=step.get('visible_depts',[]))
+                        b.kb_doc_id=doc.id
+                        step.update(state='executed',doc_id=doc.id,document_status=doc.status)
                 else:
                     # Release the import-row transaction before original APIs open their own database sessions.
                     db.rollback()
@@ -633,7 +675,11 @@ def _execute_plan(batch_id,user_id,version):
     except Exception as exc:
         with SessionLocal() as db:
             b=db.get(ImportBatch,batch_id)
-            if b and b.route=='agent':
+            if b and b.route=='agent' and b.status != 'withdrawn':
+                if kb_privacy.protected_batch(b):
+                    mark_private(b)
+                    db.commit()
+                    return
                 plan=copy.deepcopy((b.suggestion or {}).get('agent_plan') or {})
                 plan.update(state='attention',error=(exc.message if isinstance(exc,BizError) else '本次导入未全部完成，请核对已完成清单后再继续')[:500])
                 b.suggestion={**b.suggestion,'agent_plan':plan};b.status='pool';b.note=plan['error'];db.commit()
@@ -774,6 +820,9 @@ def recover_interrupted():
         for b in rows:
             with _lease(b.id) as held:
                 if not held: continue
+                if kb_privacy.protected_batch(b):
+                    mark_private(b)
+                    continue
                 plan=copy.deepcopy((b.suggestion or {}).get('agent_plan') or {})
                 message='服务重启，已完成记录和回执已保留，请确认继续未完成部分' if plan.get('state')=='executing' else '上次整理已中断，原件已保留，可让小聚重新整理'
                 if plan.get('state')=='executing':plan.update(state='attention',error=message)

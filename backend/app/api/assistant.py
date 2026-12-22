@@ -80,6 +80,7 @@ class PreviewBody(BaseModel):
 
 
 class ChatBody(BaseModel):
+    web_search: bool = False
     request_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     message: str = Field(min_length=1, max_length=16000)
     context: list[Literal["workbuddy", "wecom", "lemoncloud"]] = Field(default_factory=list, max_length=3)
@@ -125,7 +126,8 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
                             file_revision=ref.file_revision)
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
-                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id))
+                     session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id,
+                     web_search=body.web_search))
 
 
 @router.get("/sessions")

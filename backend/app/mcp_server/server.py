@@ -402,7 +402,7 @@ def t_bid_check(db, p, file_url: str | None = None, requirement_url: str | None 
         docs = db.scalars(select(ProdTenderDoc).order_by(ProdTenderDoc.id.desc()).limit(10)).all()
         return {"ok": False, "message": "请指定需求书与投标文件（可用文档 id 或标题关键字）。最近上传的文档：" +
                 "；".join(f"[{d.id}]{'需求书' if d.doc_type == 'tender' else '投标文件' if d.doc_type == 'bid' else '资料'}《{d.title}》" for d in docs)}
-    r = tender_service.bid_check(db, tid, bid)
+    r = tender_service.bid_check(db, tid, bid, user_id=p.id, viewer=p)
     findings = r.get("findings", [])
     high = [f for f in findings if f.get("severity") == "高"]
     summary = f"共发现 {len(findings)} 项偏离/风险，其中高风险 {len(high)} 项" + (

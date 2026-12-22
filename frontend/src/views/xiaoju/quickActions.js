@@ -1,4 +1,14 @@
-import { Calendar, Coin, Collection, DataAnalysis, Files, List, Notebook, Reading } from '@element-plus/icons-vue'
+import { Calendar, Coin, Collection, DataAnalysis, EditPen, Files, List, Notebook, Reading, Search } from '@element-plus/icons-vue'
+
+export const officePrompts = [
+  { title: '查资料', icon: Search, web: true, text: '请整理公开资料，优先核对权威来源，附发布日期和原文链接。\n主题：' },
+  { title: '处理文件', icon: Files, text: '请阅读我提供的文件，提炼要点，列出关键数据、出处和待确认项。' },
+  { title: '做方案', icon: EditPen, text: '请起草一份可执行方案，列明目标、步骤、时间、预算和风险，整理成 Word。\n主题：' },
+]
+export function officeSubject(text) {
+  const previous = officePrompts.find(p => text.startsWith(p.text))
+  return previous ? text.slice(previous.text.length).trimStart() : text
+}
 
 // 入口以用户当前能打开的页面和小聚实际开放的操作为准。项目成员有独立入口，
 // 不能只比较角色名称，也不能用一个业务菜单推断已获得另一个业务的权限。

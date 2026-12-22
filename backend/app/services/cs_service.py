@@ -180,7 +180,11 @@ def similar_tickets(db: Session, t: CsTicket, limit: int = 5) -> list[dict]:
     return [{**brief(c), "similarity": s} for _, s, c in scored[:limit]]
 
 
-def _kb_steps(db: Session, doc_id: int) -> tuple[list[str], str | None]:
+def _kb_steps(db: Session, doc_id: int, *, viewer) -> tuple[list[str], str | None]:
+    from app.services import kb_service
+    doc = db.scalar(select(KbDocument).where(KbDocument.id == doc_id, KbDocument.status == "published"))
+    if not doc or not kb_service.can_view(db, viewer, doc):
+        return [], None
     chunks = db.scalars(select(KbChunk).where(KbChunk.doc_id == doc_id).order_by(KbChunk.seq)).all()
     steps, script = [], None
     for c in chunks:
@@ -195,24 +199,24 @@ def _kb_steps(db: Session, doc_id: int) -> tuple[list[str], str | None]:
     return steps, script
 
 
-def build_suggestion(db: Session, t: CsTicket, similar: list[dict] | None = None) -> dict:
+def build_suggestion(db: Session, t: CsTicket, similar: list[dict] | None = None, *, viewer=None) -> dict:
     from app.services import kb_service
     syms = extract_symptoms(t.problem_desc)
     query = " ".join(filter(None, [t.device, *syms, t.problem_desc[:60]]))
-    kb = kb_service.search(db, query, category="客服", limit=3)
+    kb = kb_service.search(db, query, category="客服", limit=3, viewer=viewer)
     if not kb:
-        kb = kb_service.search(db, query, limit=3)
+        kb = kb_service.search(db, query, limit=3, viewer=viewer)
     kb_hit = bool(kb) and kb[0]["score"] >= 8
     steps, script, steps_src = [], None, None
     if kb:
-        steps, script = _kb_steps(db, kb[0]["doc_id"])
+        steps, script = _kb_steps(db, kb[0]["doc_id"], viewer=viewer)
         steps_src = {"title": kb[0]["title"], "url": kb[0]["url"], "doc_id": kb[0]["doc_id"]}
     similar = similar if similar is not None else similar_tickets(db, t)
     history = [{"ticket_no": s["ticket_no"], "customer_name": s["customer_name"], "solution": s["solution"],
                 "root_cause": s["root_cause"], "root_cause_type": s["root_cause_type"], "similarity": s["similarity"],
                 "id": s["id"]} for s in similar if s.get("solution")][:3]
     reply, engine = build_reply(t, steps, script, history, kb[0] if kb else None)
-    return {"kb": [{k: h[k] for k in ("doc_id", "title", "category", "url", "heading", "snippet", "score")} for h in kb],
+    return {"kb": [{k: h[k] for k in ("doc_id", "chunk_id", "title", "category", "url", "heading", "snippet", "score")} for h in kb],
             "steps": steps[:6], "steps_source": steps_src, "history": history, "reply": reply,
             "reply_engine": engine, "kb_hit": kb_hit, "adopted": False,
             "generated_at": now().isoformat()}
@@ -306,7 +310,8 @@ def register_ticket(db: Session, text: str | dict | None = None, fields: dict | 
     similar = similar_tickets(db, t)
     t.related_ticket_ids = sorted({*(t.related_ticket_ids or []), *(s["id"] for s in similar)})
     if with_suggestion:
-        t.suggestion = build_suggestion(db, t, similar)
+        from app.core.deps import build_principal
+        t.suggestion = build_suggestion(db, t, similar, viewer=build_principal(user) if user else None)
     db.flush()
     kb_top = (t.suggestion or {}).get("kb") or []
     summary = (f"已登记工单 {t.ticket_no}（{t.customer_name} · {t.category}{' · ' + t.device if t.device else ''}）"
@@ -319,14 +324,36 @@ def register_ticket(db: Session, text: str | dict | None = None, fields: dict | 
             "elapsed_ms": int((time.perf_counter() - t0) * 1000)}
 
 
-def refresh_suggestion(db: Session, t: CsTicket) -> dict:
-    t.suggestion = build_suggestion(db, t)
+def _visible_suggestion(db, viewer, ticket):
+    # 引用摘录、话术、排查步骤和生成回复来自同一批文档，失效时须一并隐藏。
+    from app.services.intake_access import can_read_references
+    suggestion = ticket.suggestion or {}
+    refs = suggestion.get("kb") or []
+    if suggestion.get("steps_source") and not refs:
+        return None
+    # 旧建议没有分块编号，工单后续流转会改写 updated_at，不能据此判断建议生成时间。
+    generated = ticket.created_at
+    if suggestion.get("generated_at"):
+        try:
+            generated = datetime.fromisoformat(suggestion["generated_at"])
+            if generated.tzinfo is None:
+                generated = generated.replace(tzinfo=TZ)
+        except (TypeError, ValueError):
+            return None
+    return ticket.suggestion if can_read_references(db, viewer, refs, generated) else None
+
+
+def refresh_suggestion(db: Session, t: CsTicket, *, viewer=None) -> dict:
+    t.suggestion = build_suggestion(db, t, viewer=viewer)
     db.flush()
     return t.suggestion
 
 
-def mark_reply_adopted(db: Session, t: CsTicket, adopted: bool = True) -> dict:
-    sug = dict(t.suggestion or {})
+def mark_reply_adopted(db: Session, t: CsTicket, adopted: bool = True, *, viewer=None) -> dict:
+    suggestion = _visible_suggestion(db, viewer, t)
+    if not suggestion:
+        raise not_found("可用的回复建议，请重新生成")
+    sug = dict(suggestion)
     sug["adopted"] = adopted
     t.suggestion = sug
     db.flush()
@@ -364,11 +391,11 @@ def update_status(db: Session, t: CsTicket, status: int, root_cause_type: str | 
     return brief(t)
 
 
-def detail(db: Session, t: CsTicket) -> dict:
+def detail(db: Session, t: CsTicket, *, viewer=None) -> dict:
     dups = db.scalars(select(CsTicket).where(CsTicket.duplicate_of == t.id).order_by(CsTicket.created_at)).all()
     related = db.scalars(select(CsTicket).where(CsTicket.id.in_(t.related_ticket_ids or [0]))).all()
     handler = db.get(SysUser, t.handler_id) if t.handler_id else None
-    return {**brief(t), "handler_name": handler.name if handler else None, "suggestion": t.suggestion,
+    return {**brief(t), "handler_name": handler.name if handler else None, "suggestion": _visible_suggestion(db, viewer, t),
             "duplicate_parent": brief(db.get(CsTicket, t.duplicate_of)) if t.duplicate_of else None,
             "duplicates": [brief(d) for d in dups],
             "related": [{**brief(r), "similarity": similarity(t, r)} for r in related if r.id != t.id]}

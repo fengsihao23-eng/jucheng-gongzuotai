@@ -1,8 +1,15 @@
 <!-- 知识库文档信息表单：标题 / 两级分类 / 标签 / 摘要 / 可见范围。上传、编辑、导入确认共用。 -->
 <template>
-  <el-form label-width="84px" class="kbf">
+  <el-form label-width="84px" class="kbf" :disabled="disabled">
+    <el-form-item label="所属部门" required>
+      <el-select v-if="model.visibility !== 'private'" v-model="department" :disabled="lockedDepartment" filterable placeholder="选择部门" aria-label="所属部门">
+        <el-option v-for="d in departments" :key="d.code" :label="d.label" :value="d.code" />
+      </el-select>
+      <span v-if="model.visibility === 'private' && !allowPrivate">个人文档</span>
+      <el-checkbox v-if="allowPrivate" v-model="onlyMe">个人文档</el-checkbox>
+    </el-form-item>
     <el-form-item label="标题" required>
-      <el-input v-model="model.title" maxlength="200" placeholder="默认取文件名" />
+      <el-input v-model="model.title" maxlength="200" :placeholder="writing ? '输入标题' : '默认取文件名'" />
     </el-form-item>
     <el-form-item label="分类" required>
       <div class="jc-row gap">
@@ -27,36 +34,34 @@
     <el-form-item label="摘要">
       <el-input v-model="model.summary" type="textarea" :rows="2" maxlength="500" placeholder="一两句话说明这份文档讲什么、适用于什么场景（可选）" />
     </el-form-item>
-    <el-form-item label="可见范围">
-      <el-radio-group v-model="model.visibility">
-        <el-radio value="private">仅本人</el-radio>
-        <el-radio value="all">全员</el-radio>
-        <el-radio value="dept">指定部门</el-radio>
-        <el-radio value="roles">指定角色</el-radio>
-      </el-radio-group>
-      <div class="jc-small jc-muted hint">默认不向全公司公开。知识库管理员可管理资料，待审核资料会交给分类审核人。</div>
-      <el-select v-if="model.visibility === 'dept'" v-model="model.visible_depts" multiple placeholder="选择部门" class="mt-8" style="width: 100%">
-        <el-option v-for="d in meta.departments || []" :key="d.code" :label="d.name" :value="d.code" />
-      </el-select>
-      <el-select v-if="model.visibility === 'roles'" v-model="model.visible_roles" multiple filterable placeholder="选择角色" class="mt-8" style="width: 100%">
-        <el-option v-for="r in meta.roles || []" :key="r.code" :label="`${r.name}（${r.code}）`" :value="r.code" />
-      </el-select>
-    </el-form-item>
   </el-form>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import { departmentOptions } from '@/views/kb/library'
 
 const TAG_HINTS = ['数字校园', '综合智慧安防', '素质教育考评', '运维服务', '2026', '2025', '投标', '内部']
 const model = defineModel({ type: Object, required: true })
 const props = defineProps({ tree: { type: Array, default: () => [] }, meta: { type: Object, default: () => ({}) },
-  suggestion: Object, roles: { type: Array, default: () => [] } })
+  suggestion: Object, allowPrivate: Boolean, lockedDepartment: Boolean, writing: Boolean, disabled: Boolean, roles: { type: Array, default: () => [] } })
+const departments = computed(() => departmentOptions(props.meta))
+const department = computed({
+  get: () => model.value.visible_depts?.[0] || '',
+  set: code => { model.value.visible_depts = code ? [code] : [] },
+})
+const onlyMe = computed({
+  get: () => model.value.visibility === 'private',
+  set: enabled => {
+    model.value.visibility = enabled ? 'private' : 'dept'
+    model.value.visible_depts = []
+  },
+})
 const subs = computed(() => props.tree.find((c) => c.name === model.value.category)?.children || [])
 const reviewHint = computed(() => {
   const c = props.tree.find((x) => x.name === model.value.category)
-  if (!c) return ''
-  if (props.meta.can_manage || c.reviewer_roles.some((r) => props.roles.includes(r))) return '你是该分类审核人，提交后直接发布'
+  if (!c || props.writing) return ''
+  if (props.meta.can_manage || c.reviewer_roles?.some((r) => props.roles.includes(r))) return '提交后直接发布'
   return '提交后需该分类审核人审核才会发布'
 })
 </script>
@@ -65,11 +70,9 @@ const reviewHint = computed(() => {
 .gap { gap: 8px; flex-wrap: wrap; width: 100%; }
 .gap .el-select { flex: 1 1 150px; max-width: 100%; }
 .hint { margin-top: 4px; line-height: 1.5; }
-.mt-8 { margin-top: 8px; }
 @media (max-width: 620px) {
   .kbf :deep(.el-form-item) { display: block; }
   .kbf :deep(.el-form-item__label) { width: auto !important; display: block; text-align: left; height: auto; }
   .kbf :deep(.el-form-item__content) { margin-left: 0 !important; }
-  .kbf :deep(.el-radio-group) { display: flex; flex-wrap: wrap; }
 }
 </style>

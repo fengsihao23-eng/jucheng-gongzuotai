@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="modelValue" title="小聚已整理"
+  <el-dialog :model-value="modelValue" :title="batch?.sensitive ? '个人资料' : '小聚已整理'"
     width="min(1060px, 96vw)" :close-on-click-modal="false" @update:model-value="$emit('update:modelValue', $event)">
     <div v-loading="loading" class="decision">
       <template v-if="plan?.version">
@@ -61,9 +61,10 @@
         <el-alert v-if="needsHandler" type="info" :closable="false" title="你确认后会自动交给有权限的资料整理人执行，不会越过业务权限。" />
         <p class="question">是否按以上清单导入？</p>
       </template>
+      <p v-else-if="batch?.sensitive">{{ batch.next_step || batch.note }}</p>
       <p v-else-if="!loading" class="jc-muted">小聚还在整理，完成后会显示具体清单。</p>
     </div>
-    <template #footer>
+    <template v-if="!batch?.sensitive" #footer>
       <el-button :disabled="busy || !canDecide" @click="decide(false)">否，不导入</el-button>
       <el-button type="primary" :loading="busy" :disabled="!canDecide" @click="decide(true)">
         {{ needsHandler ? '是，交由授权人导入' : plan?.state === 'attention' ? '是，继续未完成部分' : '是，按清单导入' }}
@@ -80,24 +81,40 @@ import { BUSINESS_LINES } from '@/utils/format'
 const props = defineProps({ modelValue: Boolean, batchId: Number })
 const emit = defineEmits(['update:modelValue', 'decided'])
 const batch = ref(null), loading = ref(false), busy = ref(false)
-const plan = computed(() => batch.value?.agent_plan)
+const plan = computed(() => batch.value?.sensitive ? undefined : batch.value?.agent_plan)
 const canDecide = computed(() => ['draft', 'attention'].includes(plan.value?.state))
 const needsHandler = computed(() => plan.value?.steps.some(s => s.kind === 'ledger' && s.stats?.importable && !s.can_import))
 const format = (key, value) => value == null ? '—' : key === 'business_line' ? `${BUSINESS_LINES[value] || value}（${value}）` : value
-watch(() => [props.modelValue, props.batchId], async ([open, id]) => {
+let generation = 0
+watch(() => [props.modelValue, props.batchId], async ([open, id], _, cleanup) => {
+  const request = ++generation
+  batch.value = null
   if (!open || !id) return
+  const controller = new AbortController()
+  cleanup(() => { controller.abort(); generation++ })
   loading.value = true
-  try { batch.value = await api.get(`/imports/${id}`) } finally { loading.value = false }
+  try {
+    const data = await api.get(`/imports/${id}`, {}, { signal: controller.signal })
+    if (request === generation) batch.value = data
+  } catch {
+    if (request === generation) emit('update:modelValue', false)
+  } finally { if (request === generation) loading.value = false }
 }, { immediate: true })
 async function decide(approve) {
+  if (busy.value || !canDecide.value || batch.value?.id !== props.batchId) return
+  const id = props.batchId, request = generation
   busy.value = true
   try {
-    const b = await api.post(`/imports/${props.batchId}/decision`, { version: plan.value.version, approve })
+    const b = await api.post(`/imports/${id}/decision`, { version: plan.value.version, approve })
+    if (request !== generation) return
     ElMessage.success(approve ? b.status === 'processing' ? '已确认，正在导入并同步，请查看实际处理进度' : b.note : b.note)
     window.dispatchEvent(new CustomEvent('business-data-changed'))
     emit('decided', b); emit('update:modelValue', false)
   } catch (e) {
-    if (e.code === 40901) batch.value = await api.get(`/imports/${props.batchId}`)
+    if (e.code === 40901 && request === generation) {
+      const latest = await api.get(`/imports/${id}`)
+      if (request === generation) batch.value = latest
+    }
   } finally { busy.value = false }
 }
 </script>

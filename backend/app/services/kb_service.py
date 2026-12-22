@@ -2,8 +2,7 @@
 
 - 两级分类 kb_category：一级名写入 kb_document.category，二级名写入 subcategory。一级内置分类被标书/客服/人事
   等模块按名引用，不可改名或删除；二级与新增一级可自由维护。
-- 可见范围 visibility：all 全员 / dept 指定部门 / roles 指定角色；检索只返回已发布且对当前用户可见的文档。
-  不传 viewer 的内部调用（标书生成、客服建议、MCP 无主体时）只用「已发布 + 全员可见」的文档，受限文档不外流。
+- 可见范围由部门和发布状态共同决定。旧材料仅使用能够确定的归属。
 - 审核：分类审核人（kb_category.reviewer_roles，管理员与 kb:manage 恒可）上传即发布；其他人上传进入待审核。
 - 原件按版本存 sys_file（key 固定为 kb/{source_doc_id}，同文档再传版本 +1），下载走 1h 签名链接。
 - 分块：按小标题（## / 一、/ 第X章）切节，节内按段落合并，单块 ≤ 600 字；超长行按句号切分。
@@ -22,6 +21,7 @@ from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.services import kb_scope, kb_privacy
 from app.core.permissions import DEPARTMENTS, ROLE_DEFS
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import utcnow
@@ -191,35 +191,30 @@ def can_review(db: Session, viewer, category: str) -> bool:
     return bool(set(viewer.role_codes) & set(_reviewer_roles(db, category)))
 
 
-def _in_scope(visibility: str, depts, roles, viewer, uploader_id=None) -> bool:
-    """可见范围判断（不含状态）。viewer=None 只认全员可见。"""
-    if visibility in (None, "", "all"):
-        return True
-    if viewer is None:
-        return False
-    if _is_manager(viewer) or uploader_id == viewer.id:
-        return True
-    if visibility == "private":
-        return False
-    if visibility == "dept":
-        return bool(viewer.dept_code) and viewer.dept_code in (depts or [])
-    if visibility == "roles":
-        return bool(set(viewer.role_codes) & set(roles or []))
-    return False
+def _scope_rows(db, viewer, dept_code=None, *, published=True):
+    d = KbDocument
+    query = select(d.id, d.title, d.source, d.category, d.subcategory, d.visibility, d.visible_depts,
+                   d.visible_roles, d.uploader_id, d.status)
+    if published:
+        query = query.where(d.status == "published")
+    return {r.id: r for r in db.execute(query) if kb_scope.can_access_doc(db, viewer, r)
+            and (not dept_code or kb_scope.department_code(db, r) == dept_code)}
 
 
 def can_view(db: Session, viewer, d: KbDocument) -> bool:
+    if not kb_scope.can_access_doc(db, viewer, d):
+        return False
     if _is_manager(viewer):
         return True
     if viewer is not None and d.uploader_id == viewer.id:
         return True
     if d.status != "published":
         return can_review(db, viewer, d.category)
-    return _in_scope(d.visibility, d.visible_depts, d.visible_roles, viewer, d.uploader_id)
+    return True
 
 
 def can_remove_document(db, viewer, document):
-    if viewer is None:
+    if viewer is None or not can_view(db, viewer, document):
         return False
     if viewer.has_delete_grant:
         return can_view(db, viewer, document)
@@ -229,7 +224,7 @@ def can_remove_document(db, viewer, document):
 
 
 def default_visibility(viewer) -> dict:
-    """默认仅本部门；无部门时仅本人。扩大到全员必须明确选择。"""
+    """默认仅本部门；无部门时仅本人。"""
     dept = viewer.dept_code if viewer else None
     return {"visibility": "dept" if dept else "private", "visible_depts": [dept] if dept else [],
             "visible_roles": []}
@@ -332,7 +327,7 @@ def highlight(text: str, terms: list[str], length: int = SNIPPET_LEN) -> str:
 
 
 # ---------------------------------------------------------------- 检索
-def _score_rows(idx: _Index, terms: list[str], categories: set[str] | None, subcategory: str | None, viewer):
+def _score_rows(idx: _Index, terms: list[str], categories: set[str] | None, subcategory: str | None, allowed_ids):
     N = len(idx.rows)
     eff = [t for t in terms if idx.df.get(t)]
     if not eff:
@@ -348,7 +343,7 @@ def _score_rows(idx: _Index, terms: list[str], categories: set[str] | None, subc
             continue
         if subcategory and r["subcategory"] != subcategory:
             continue
-        if not _in_scope(r["visibility"], r["depts"], r["roles"], viewer, r["uploader_id"]):
+        if r["doc_id"] not in allowed_ids:
             continue
         s, matched = 0.0, 0
         norm = K1 * (1 - B + B * r["len"] / idx.avgdl)
@@ -369,10 +364,10 @@ def _score_rows(idx: _Index, terms: list[str], categories: set[str] | None, subc
 
 
 def search(db: Session, query: str, category: str | list[str] | None = None, limit: int = 5,
-           per_doc: bool = True, *, viewer=None, subcategory: str | None = None) -> list[dict]:
+           per_doc: bool = True, *, viewer=None, subcategory: str | None = None, dept_code=None) -> list[dict]:
     """检索已发布文档。返回 [{doc_id, title, category, subcategory, url, heading, snippet(<mark>), score, chunk_id, seq}]。
 
-    viewer 为 Principal：按其部门/角色过滤可见范围；None 时只检索全员可见文档（内部调用的安全默认）。
+    viewer 为 Principal：按其部门过滤，内部调用同样需要传入当前账号。
     per_doc=True 时每篇文档只返回得分最高的一个分块（列表展示）；False 返回分块级结果（方案生成取材）。
     """
     terms = query_terms(query)
@@ -380,13 +375,14 @@ def search(db: Session, query: str, category: str | list[str] | None = None, lim
         return []
     cats = {category} if isinstance(category, str) and category else (set(category) if category else None)
     idx = _index(db)
-    scored, eff = _score_rows(idx, terms, cats, subcategory, viewer)
+    allowed = _scope_rows(db, viewer, dept_code)
+    scored, eff = _score_rows(idx, terms, cats, subcategory, allowed)
     out, seen = [], set()
     for s, r in scored:
         if per_doc and r["doc_id"] in seen:
             continue
         seen.add(r["doc_id"])
-        out.append({"doc_id": r["doc_id"], "title": r["title"], "category": r["category"],
+        out.append({**kb_scope.describe(db, allowed[r["doc_id"]]), "doc_id": r["doc_id"], "title": r["title"], "category": r["category"],
                     "subcategory": r["subcategory"], "tags": r["tags"], "url": r["url"],
                     "heading": r["heading"], "snippet": highlight(r["text"], eff), "score": s,
                     "chunk_id": r["chunk_id"], "seq": r["seq"], "text": r["text"], "source": r["source"]})
@@ -426,20 +422,16 @@ def _tree(db: Session) -> list[KbCategory]:
     return list(db.scalars(select(KbCategory).order_by(KbCategory.sort, KbCategory.id)))
 
 
-def category_tree(db: Session, viewer=None) -> list[dict]:
+def category_tree(db: Session, viewer=None, dept_code=None) -> list[dict]:
     """[{id, name, description, reviewer_roles, builtin, count, children:[{id, name, count}]}]。
 
     count 只计当前用户可见的已发布文档；文档里出现但目录中没有的一级分类附在末尾（id=None），不丢文档。
     """
     rows = _tree(db)
-    docs = db.execute(select(KbDocument.category, KbDocument.subcategory, KbDocument.visibility,
-                             KbDocument.visible_depts, KbDocument.visible_roles, KbDocument.uploader_id)
-                      .where(KbDocument.status == "published")).all()
+    docs = _scope_rows(db, viewer, dept_code).values()
     top_n: dict[str, int] = {}
     sub_n: dict[tuple, int] = {}
     for r in docs:
-        if not _in_scope(r.visibility, r.visible_depts, r.visible_roles, viewer, r.uploader_id):
-            continue
         top_n[r.category] = top_n.get(r.category, 0) + 1
         if r.subcategory:
             sub_n[(r.category, r.subcategory)] = sub_n.get((r.category, r.subcategory), 0) + 1
@@ -609,9 +601,15 @@ def _doc_brief(d: KbDocument, names: dict[int, str] | None = None) -> dict:
             "review_note": d.review_note, "reviewed_at": d.reviewed_at}
 
 
+def _editor_info(db, viewer, d):
+    from app.services import kb_editor
+    return {**kb_scope.describe(db, d), "revision": kb_editor.revision(d),
+            "can_write": kb_editor.can_write(db, viewer, d), "preview": (d.content_text or "")[:800]}
+
+
 def list_documents(db: Session, category: str | list[str] | None = None, keyword: str | None = None, *,
                    viewer=None, scope: str = "published", subcategory: str | None = None,
-                   tag: str | None = None) -> list[dict]:
+                   tag: str | None = None, dept_code=None) -> list[dict]:
     """scope：published 已发布（按可见范围）| mine 我上传的（全部状态）| review 待我审核 | archived 已下架（审核人）。"""
     q = select(KbDocument).order_by(KbDocument.category, KbDocument.title)
     if isinstance(category, str) and category:
@@ -621,7 +619,8 @@ def list_documents(db: Session, category: str | list[str] | None = None, keyword
     if subcategory:
         q = q.where(KbDocument.subcategory == subcategory)
     if keyword:
-        q = q.where(or_(KbDocument.title.ilike(f"%{keyword}%"), KbDocument.summary.ilike(f"%{keyword}%")))
+        q = q.where(or_(KbDocument.title.ilike(f"%{keyword}%"), KbDocument.summary.ilike(f"%{keyword}%"),
+                        KbDocument.content_text.ilike(f"%{keyword}%")))
     if scope == "mine":
         if viewer is None:
             return []
@@ -635,14 +634,14 @@ def list_documents(db: Session, category: str | list[str] | None = None, keyword
     rows = list(db.scalars(q))
     if tag:
         rows = [d for d in rows if tag in (d.tags or [])]
-    if scope == "published":
-        rows = [d for d in rows if _in_scope(d.visibility, d.visible_depts, d.visible_roles, viewer, d.uploader_id)]
-    elif scope in ("review", "archived"):
+    rows = [d for d in rows if kb_scope.can_access_doc(db, viewer, d)
+            and (not dept_code or kb_scope.department_code(db, d) == dept_code)]
+    if scope in ("review", "archived"):
         ok_cats = {c for c in {d.category for d in rows} if can_review(db, viewer, c)}
         rows = [d for d in rows if d.category in ok_cats]
     names = _names(db, (d.uploader_id for d in rows))
     reviewers = {category for category in {d.category for d in rows} if can_review(db, viewer, category)}
-    return [{**_doc_brief(d, names), "can_delete": (bool(viewer and viewer.has_delete_grant) or
+    return [{**_doc_brief(d, names), **_editor_info(db, viewer, d), "can_delete": (bool(viewer and viewer.has_delete_grant) or
              ((d.uploader_id == viewer.id or _is_manager(viewer)) if viewer is not None and
               d.status in ("pending", "rejected") else d.category in reviewers))}
             for d in rows]
@@ -658,10 +657,10 @@ def _get(db: Session, doc_id: int | str) -> KbDocument:
 
 
 def get_doc(db: Session, doc_id: int | str, viewer=None) -> dict:
-    """viewer 为空时视为内部调用（不做可见性判断）；接口层必须传 viewer。不可见与不存在同样返回 404。"""
+    """不可见与不存在同样返回 404。"""
     from app.core.storage import file_brief
     d = _get(db, doc_id)
-    if viewer is not None and not can_view(db, viewer, d):
+    if not can_view(db, viewer, d):
         raise not_found("知识库文档")
     chunks = db.scalars(select(KbChunk).where(KbChunk.doc_id == d.id).order_by(KbChunk.seq)).all()
     names = _names(db, [d.uploader_id, d.reviewer_id])
@@ -673,7 +672,7 @@ def get_doc(db: Session, doc_id: int | str, viewer=None) -> dict:
         versions = [{"version": x.version, "filename": x.filename, "size": x.size, "created_at": x.created_at,
                      **(file_brief(x) or {})} for x in
                     db.scalars(select(SysFile).where(SysFile.storage_key == f.storage_key).order_by(SysFile.version.desc()))]
-    return {**_doc_brief(d, names), "content_text": d.content_text, "reviewer": names.get(d.reviewer_id),
+    return {**_doc_brief(d, names), **_editor_info(db, viewer, d), "content_text": d.content_text, "reviewer": names.get(d.reviewer_id),
             "file": file_brief(f), "versions": versions,
             "chunks": [{"id": c.id, "seq": c.seq, "heading": c.heading, "text": c.chunk_text} for c in chunks],
             "can_edit": reviewer or (mine and d.status in ("pending", "rejected")),
@@ -685,17 +684,14 @@ def get_doc(db: Session, doc_id: int | str, viewer=None) -> dict:
 
 
 def stats(db: Session, viewer=None) -> dict:
-    pub = db.execute(select(KbDocument.id, KbDocument.source, KbDocument.visibility, KbDocument.visible_depts,
-                            KbDocument.visible_roles, KbDocument.uploader_id)
-                     .where(KbDocument.status == "published")).all()
-    visible = [r for r in pub if _in_scope(r.visibility, r.visible_depts, r.visible_roles, viewer, r.uploader_id)]
-    pending = db.scalars(select(KbDocument.category).where(KbDocument.status == "pending")).all()
+    scoped = _scope_rows(db, viewer, published=False).values()
+    visible = [r for r in scoped if r.status == "published"]
+    pending = [r.category for r in scoped if r.status == "pending"]
     ok_cats = {c for c in set(pending) if can_review(db, viewer, c)}
     return {"total_docs": len(visible),
             "total_chunks": db.scalar(select(func.count(KbChunk.id)).where(KbChunk.doc_id.in_([r.id for r in visible]))) or 0,
             "pending_review": sum(1 for c in pending if c in ok_cats),
-            "my_uploads": db.scalar(select(func.count(KbDocument.id)).where(KbDocument.uploader_id == viewer.id))
-            if viewer is not None else 0,
+            "my_uploads": sum(r.uploader_id == viewer.id for r in scoped) if viewer else 0,
             "can_manage": _is_manager(viewer),
             "demo_docs": sum(r.source == "lexiang" for r in visible),
             "default_visibility": default_visibility(viewer)}
@@ -751,13 +747,29 @@ def _norm_visibility(visibility: str | None, depts, roles, db=None) -> tuple[str
     return visibility, depts if visibility == "dept" else [], roles if visibility == "roles" else []
 
 
-def _notify_reviewers(db: Session, d: KbDocument, uploader_name: str) -> None:
+def _space(db, viewer, visibility, depts, roles):
+    mode, codes, _ = _norm_visibility(visibility, depts, roles, db)
+    if mode == "private":
+        return "private", [], []
+    if len(codes) > 1:
+        raise bad_request("请为文档选择一个所属部门")
+    return "dept", [kb_scope.select_department(db, viewer, codes[0] if codes else None)], []
+
+
+def eligible_notice(db, p, ref):
+    doc = db.scalar(select(KbDocument).where(KbDocument.id == int(ref))) if str(ref).isdigit() else None
+    return bool(doc and can_view(db, p, doc) and not kb_privacy.sensitive(doc.title, doc.summary)
+                and (doc.uploader_id == p.id or doc.status == "pending" and can_review(db, p, doc.category)))
+
+
+def _notify_reviewers(db: Session, d: KbDocument, uploader_name: str, editor_id=None) -> None:
     from app.services import notify_service
     from app.core.deps import build_principal
     users = [u for u in db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False)))
-             if u.id != d.uploader_id and can_review(db, build_principal(u), d.category)]
-    notify_service.send(db, users, "kb_review", f"知识库待审核：{d.title}",
-                        f"**{uploader_name}** 上传了《{d.title}》（{d.category}{' / ' + d.subcategory if d.subcategory else ''}），请审核发布。",
+             if u.id != (editor_id or d.uploader_id) and kb_scope.can_access_doc(db, p := build_principal(u), d)
+             and can_review(db, p, d.category)]
+    notify_service.send(db, users, "kb_review", "知识库有待审核文档",
+                        "有新资料待审核，请登录知识库查看。",
                         link="/kb?tab=review", ref_type="kb_document", ref_id=str(d.id))
 
 
@@ -774,18 +786,20 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     from app.services.kb_extract import extract_text
     import hashlib
 
+    kb_privacy.check(filename, title, summary, tags)
     content = (content or "").strip()
     if content:
         if len(re.sub(r"\s", "", content)) < 10:
             raise bad_request("没有从文件里读到正文内容")
     else:
         content = extract_text(data, filename)
+    kb_privacy.check(content)
     sha = hashlib.sha256(data).hexdigest()
     owner = owner or viewer
     old = None
     if replace_doc_id:
         old = db.get(KbDocument, replace_doc_id)
-        if old is None:
+        if old is None or not can_view(db, viewer, old):
             raise not_found("知识库文档")
         if old.source != "upload":
             raise bad_request("这篇文档不是上传文档，不能传新版本")
@@ -806,7 +820,7 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     else:
         # 不向其他部门泄漏受限文档的标题、编号或是否存在；允许各自保存授权副本。
         dup = next((d for d in db.scalars(select(KbDocument).where(
-            KbDocument.sha256 == sha, KbDocument.status != "archived")) if can_view(db, owner, d)), None)
+            KbDocument.sha256 == sha, KbDocument.status != "archived")) if can_view(db, owner, d) and can_view(db, viewer, d)), None)
         if dup is not None:
             raise conflict(f"同样的文件已经在知识库里：《{dup.title}》", data={"doc_id": dup.id})
     title = (title or "").strip() or Path(filename).stem
@@ -818,7 +832,12 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     if visibility is None:
         defaults = default_visibility(owner)
         visibility, visible_depts, visible_roles = defaults["visibility"], defaults["visible_depts"], defaults["visible_roles"]
-    visibility, depts, roles = _norm_visibility(visibility, visible_depts, visible_roles, db=db)
+    if old is not None:
+        visibility, depts, roles = old.visibility, old.visible_depts, old.visible_roles
+    else:
+        visibility, depts, roles = _space(db, owner, visibility, visible_depts, visible_roles)
+        if depts:
+            kb_scope.select_department(db, viewer, depts[0])
     publish = can_review(db, viewer, category)
     now = utcnow()
 
@@ -849,17 +868,20 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
 
 def update_meta(db: Session, viewer, doc_id: int, **fields) -> KbDocument:
     d = _get(db, doc_id)
+    if not can_view(db, viewer, d):
+        raise not_found("知识库文档")
     reviewer = can_review(db, viewer, d.category)
     if not (reviewer or (d.uploader_id == viewer.id and d.status in ("pending", "rejected"))):
         raise forbidden("已发布文档只能由分类审核人修改；你可以上传新版本")
+    kb_privacy.check(fields.get("title"), fields.get("summary"), fields.get("tags"))
     category = fields.get("category") or d.category
     subcategory = fields["subcategory"] if "subcategory" in fields else d.subcategory
     if category != d.category or subcategory != d.subcategory:
         _check_category(db, category, subcategory or None)
     if "visibility" in fields or "visible_depts" in fields or "visible_roles" in fields:
-        d.visibility, d.visible_depts, d.visible_roles = _norm_visibility(
-            fields.get("visibility", d.visibility), fields.get("visible_depts", d.visible_depts),
-            fields.get("visible_roles", d.visible_roles), db=db)
+        d.visibility, d.visible_depts, d.visible_roles = _space(
+            db, viewer, fields.get("visibility", d.visibility), fields.get("visible_depts", d.visible_depts),
+            fields.get("visible_roles", d.visible_roles))
     if fields.get("title"):
         d.title = fields["title"].strip()[:200]
     if "summary" in fields:
@@ -879,10 +901,14 @@ def update_meta(db: Session, viewer, doc_id: int, **fields) -> KbDocument:
 
 def review(db: Session, viewer, doc_id: int, approve: bool, note: str | None = None) -> KbDocument:
     d = _get(db, doc_id)
+    if not can_view(db, viewer, d):
+        raise not_found("知识库文档")
     if d.status != "pending":
         raise conflict("这篇文档不在待审核状态")
     if not can_review(db, viewer, d.category):
         raise forbidden(f"你不是「{d.category}」分类的审核人")
+    if approve:
+        kb_privacy.check(d.title, d.content_text, d.summary)
     if not approve and not (note or "").strip():
         raise bad_request("驳回请写明原因，方便上传人修改")
     d.status = "published" if approve else "rejected"
@@ -892,7 +918,10 @@ def review(db: Session, viewer, doc_id: int, approve: bool, note: str | None = N
     invalidate_index()
     if d.uploader_id and d.uploader_id != viewer.id:
         from app.services import notify_service
+        from app.core.deps import build_principal
         u = db.get(SysUser, d.uploader_id)
+        if not u or not can_view(db, build_principal(u), d):
+            return d
         notify_service.send(db, [u], "kb_review", f"知识库审核{'通过' if approve else '驳回'}：{d.title}",
                             f"《{d.title}》已{'发布到知识库' if approve else '被驳回'}"
                             f"{'：' + d.review_note if d.review_note else ''}",
@@ -902,6 +931,8 @@ def review(db: Session, viewer, doc_id: int, approve: bool, note: str | None = N
 
 def set_archived(db: Session, viewer, doc_id: int, archived: bool) -> KbDocument:
     d = _get(db, doc_id)
+    if not can_view(db, viewer, d):
+        raise not_found("知识库文档")
     reviewer = can_review(db, viewer, d.category)
     if archived:
         if d.status != "published":
@@ -924,6 +955,8 @@ def set_archived(db: Session, viewer, doc_id: int, archived: bool) -> KbDocument
 def delete_document(db: Session, viewer, doc_id: int) -> None:
     """只能删除未发布（待审核/已驳回）的文档；已发布文档请下架，保留审计链。原件文件保留在归档目录。"""
     d = _get(db, doc_id)
+    if not can_view(db, viewer, d):
+        raise not_found("知识库文档")
     if d.status not in ("pending", "rejected"):
         raise conflict("已发布或已下架的文档不能删除，请使用「下架」")
     if not (d.uploader_id == viewer.id or _is_manager(viewer)):
@@ -947,14 +980,18 @@ def remove_document(db, viewer, doc_id, ip=None):
 
 
 def add_local_document(db: Session, title: str, category: str, content: str, url: str | None = None,
-                       source_doc_id: str | None = None) -> KbDocument:
-    """其他模块沉淀知识（source=local，如客服已解决工单经验、生成的方案）。同 source_doc_id 覆盖更新；全员可见、直接发布。"""
+                       source_doc_id: str | None = None, *, viewer=None) -> KbDocument:
+    """业务模块沉淀到操作者所在部门。"""
+    kb_privacy.check(title, content)
+    code = kb_scope.select_department(db, viewer) if viewer else None
     sid = source_doc_id or f"local-{uuid.uuid4().hex[:12]}"
     d = db.scalar(select(KbDocument).where(KbDocument.source_doc_id == sid).execution_options(include_removed_records=True))
     if d is None:
-        d = KbDocument(source="local", source_doc_id=sid, url="", status="published", visibility="all",
-                       visible_depts=[], visible_roles=[], tags=[])
+        d = KbDocument(source="local", source_doc_id=sid, url="", status="published", visibility="dept",
+                       visible_depts=[code] if code else [], visible_roles=[], tags=[], uploader_id=viewer.id if viewer else None)
         db.add(d)
+    elif not code or d.source != "local" or d.visible_depts != [code] or not can_view(db, viewer, d):
+        raise not_found("知识库文档")
     d.title, d.category, d.content_text, d.version = title[:200], category, content, "local"
     d.source_updated_at = d.updated_at = utcnow()
     db.flush()

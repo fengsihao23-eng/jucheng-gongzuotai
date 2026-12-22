@@ -84,6 +84,7 @@ const sections = computed(() => {
       else if (item.key === 'xiaoju') hint = props.starter
         ? '勾选可单独开通小聚，保留原有业务权限。取消勾选后，已勾选「工作台」的账号仍可使用。'
         : '工作台启用后默认可用，查询和操作沿用此账号的业务权限。'
+      else if (item.key === 'kb') hint = '工作台启用后可使用部门知识库。'
       else if (item.account) hint = '账号启用工作台后可使用。'
       else if (item.recordScope) hint = '按业务记录权限及参与人范围开放。'
       else if (item.anyMenu) hint = `随${item.anyMenu.map(key => quoted(menuLabel(key))).join('或')}开通。`
@@ -97,13 +98,14 @@ const sections = computed(() => {
   return navigation
 })
 function menuChecked(group) {
+  if (group.key === 'kb') return props.workbenchEnabled
   if (group.key === 'admin') return props.workbenchEnabled && props.systemManagement
   if (group.key === 'xiaoju') return !props.starter || props.modelValue.menus.includes('xiaoju')
   if (group.account) return props.workbenchEnabled
   return (group.anyMenu || [group.key]).some(key => props.modelValue.menus.includes(key))
 }
 const menuLocked = group => (['portal', 'xiaoju'].includes(group.key) && !props.starter) ||
-  group.key === 'admin' || !!group.anyMenu || !catalog.value.has(group.key)
+  group.key === 'admin' || group.key === 'kb' || !!group.anyMenu || !catalog.value.has(group.key)
 const childCount = group => Object.keys(group.sections).length + Object.keys(group.buttons).length
 const hasSection = (group, key) => menuChecked(group) &&
   (props.modelValue.sections?.[group.key] || Object.keys(group.sections)).includes(key)
@@ -126,7 +128,7 @@ function toggleMenu(group, value) {
 function selectAll(group, value) {
   const menus = new Set(props.modelValue.menus), buttons = new Set(props.modelValue.buttons)
   if (group.key && value) menus.add(group.key)
-  else if (group.key && group.key !== 'portal') menus.delete(group.key)
+  else if (group.key && !['portal', 'kb'].includes(group.key)) menus.delete(group.key)
   Object.keys(group.buttons).forEach(key => value ? buttons.add(key) : buttons.delete(key))
   change({ menus: [...menus], buttons: [...buttons], sections: Object.keys(group.sections).length
     ? { ...props.modelValue.sections, [group.key]: value ? Object.keys(group.sections) : [] } : props.modelValue.sections })

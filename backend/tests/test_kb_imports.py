@@ -111,7 +111,7 @@ def test_category_management(client, login):
 
 # ============================================================ 上传 / 审核 / 可见范围
 def test_upload_pending_review_then_publish(client, login):
-    emp, hr = login(EMP), login(HR)
+    emp, hr, reviewer = login(EMP), login(HR), login("wangting")
     word = f"差旅补贴{uuid.uuid4().hex[:6]}"
     content = _docx(f"员工出差按{word}标准执行，住宿每晚不超过 400 元，伙食补助每天 100 元。",
                     heading="差旅费用管理办法")
@@ -123,26 +123,47 @@ def test_upload_pending_review_then_publish(client, login):
     assert d["status"] == "pending" and d["tags"] == ["差旅", "报销"] and d["has_file"]
     assert d["chunks"] and d["chunks"][0]["heading"] == "差旅费用管理办法"
     # 未发布：检索不到；上传人能看到；无关的人 404
+    assert not _found(client, reviewer, word, d["id"])
     assert not _found(client, hr, word, d["id"])
     assert client.get(f"/api/v1/kb/docs/{d['id']}", headers=login(KF)).json()["code"] == 40401
     mine = data(client.get("/api/v1/kb/docs", params={"scope": "mine"}, headers=emp))
     assert any(x["id"] == d["id"] for x in mine)
-    # 制度分类的审核人是 HR：待审核列表 + 不能空理由驳回
-    queue = data(client.get("/api/v1/kb/docs", params={"scope": "review"}, headers=hr))
+    # 旧“全员”上传只落到上传人部门。其他部门的分类审核人不能凭角色读取或审核。
+    assert d["visibility"] == "dept" and d["visible_depts"] == ["ZB"]
+    assert not any(x["id"] == d["id"] for x in data(client.get("/api/v1/kb/docs", params={"scope": "review"}, headers=hr)))
+    assert client.get(f"/api/v1/kb/docs/{d['id']}", headers=hr).json()["code"] == 40401
+    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True}, headers=hr).json()["code"] == 40401
+    queue = data(client.get("/api/v1/kb/docs", params={"scope": "review"}, headers=reviewer))
     assert any(x["id"] == d["id"] for x in queue)
     assert not any(x["id"] == d["id"] for x in data(client.get("/api/v1/kb/docs", params={"scope": "review"}, headers=login(CP))))
-    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": False}, headers=hr).json()["code"] == 40001
-    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True}, headers=login(CP)).json()["code"] == 40301
-    pub = data(client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True, "note": "ok"}, headers=hr))
+    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": False}, headers=reviewer).json()["code"] == 40001
+    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True}, headers=login(CP)).json()["code"] == 40401
+    assert client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True}, headers=emp).json()["code"] == 40301
+    pub = data(client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True, "note": "ok"}, headers=reviewer))
     assert pub["status"] == "published"
-    hits = data(client.get("/api/v1/kb/search", params={"q": word}, headers=login(KF)))["items"]
+    hits = data(client.get("/api/v1/kb/search", params={"q": word}, headers=emp))["items"]
+    assert not _found(client, login(KF), word, d["id"])
     assert hits[0]["doc_id"] == d["id"] and hits[0]["subcategory"] == "财务制度"
     # 原件可下载
     f = pub["file"]
     assert f and client.get(f["url"], headers=emp).status_code == 200
     assert client.get(f["url"]).status_code == 401
+    assert client.get(f["url"], headers=hr).status_code == 404
     # 重复上传同一文件
     assert _upload(client, emp, content, "副本.docx", category="制度").json()["code"] == 40901
+
+
+def test_hr_can_review_only_when_assigned_to_hr_department(client, login):
+    hr = login(HR)
+    word = f"人事交接{uuid.uuid4().hex[:6]}"
+    d = data(_upload(client, login(EMP), _docx(f"{word}：须由人事行政部核对入职登记资料。"),
+                     "入职登记.docx", category="制度", visibility="dept", visible_depts="RS"))
+    assert d["status"] == "pending" and d["department_code"] == "RS"
+    queue = data(client.get("/api/v1/kb/docs", params={"scope": "review"}, headers=hr))
+    assert any(x["id"] == d["id"] for x in queue)
+    published = data(client.post(f"/api/v1/kb/docs/{d['id']}/review", json={"approve": True}, headers=hr))
+    assert published["status"] == "published" and _found(client, login("caofang"), word, d["id"])
+    assert not _found(client, login(KF), word, d["id"])
 
 
 def test_reviewer_upload_publishes_directly_and_dept_visibility(client, login):
@@ -152,8 +173,12 @@ def test_reviewer_upload_publishes_directly_and_dept_visibility(client, login):
                      category="制度", subcategory="人事制度", visibility="dept", visible_depts="RS"))
     assert d["status"] == "published" and d["visibility"] == "dept"
     assert _found(client, login("caofang"), word, d["id"])
-    assert not _found(client, login(EMP), word, d["id"])
-    assert client.get(f"/api/v1/kb/docs/{d['id']}", headers=login(EMP)).json()["code"] == 40401
+    # 总经办员工可查阅其他部门，跨部门阅读不附带编辑权限。
+    assert _found(client, login(EMP), word, d["id"])
+    other = data(client.get(f"/api/v1/kb/docs/{d['id']}", headers=login(EMP)))
+    assert other["department_code"] == "RS" and not other["can_write"]
+    assert not _found(client, login(KF), word, d["id"])
+    assert client.get(f"/api/v1/kb/docs/{d['id']}", headers=login(KF)).json()["code"] == 40401
     # 内部调用（viewer=None）只用全员可见文档
     from app.core.db import SessionLocal
     from app.services import kb_service

@@ -3,7 +3,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import api, { getToken, setToken } from '@/api/client'
+import api, { getToken, renewSession } from '@/api/client'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
@@ -57,6 +57,7 @@ export function useXiaoju() {
   }
   const busy = computed(() => loading.value || restoring.value || chatting.value || working.value || testing.value || saving.value || executing.value || uploading.value)
   const input = ref('')
+  const webSearch = ref(false)
   const messages = ref([])
   const conversations = ref([])
   const sessionId = ref('')
@@ -65,14 +66,15 @@ export function useXiaoju() {
   // 只在本次登录的页面内暂存草稿，切换对话时不把附件和引用带到别的业务。
   function rememberDraft() {
     const id = sessionId.value
-    if (input.value || attachments.value.length || files.reference.value) {
-      drafts.set(id, { text: input.value, files: [...attachments.value], ref: files.reference.value, pendingSend })
+    if (input.value || webSearch.value || attachments.value.length || files.reference.value) {
+      drafts.set(id, { text: input.value, webSearch: webSearch.value, files: [...attachments.value], ref: files.reference.value, pendingSend })
     } else drafts.delete(id)
   }
   function restoreDraft(id) {
     const draft = drafts.get(id)
     if (!draft) return
     input.value = draft.text
+    webSearch.value = !!draft.webSearch
     attachments.value = draft.files
     files.reference.value = draft.ref
     pendingSend = draft.pendingSend
@@ -232,10 +234,13 @@ export function useXiaoju() {
     if (!message || composerBusy.value) return
     if (secretPattern.test(message)) {
       input.value = ''
+      webSearch.value = false
       messages.value.push({ role: 'assistant', text: '这条内容可能含有密钥，内容未发送。公司密钥请由管理员通过接入文件管理。' })
       scrollDown()
       return
     }
+    // 联网只用于手动发送的这份草稿，接入配置和业务操作按钮不继承开关。
+    const search = action === 'prompt' && text === input.value && webSearch.value
     const generation = pollGeneration
     const account = auth.profile?.id
     const outOfDate = () => generation !== pollGeneration || account !== auth.profile?.id
@@ -266,7 +271,7 @@ export function useXiaoju() {
     scrollDown()
     try {
       if (automaticMode.value) {
-        const payload = { message, reference: files.reference.value?.request, context: context.value,
+        const payload = { message, web_search: search, reference: files.reference.value?.request, context: context.value,
           history: sessionId.value ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
           thinking: selectedThinking.value, action, attachment_ids: attachments.value.map(file => file.id),
           current_page: (fromPage.value || route.path).slice(0, 250), resume_task_id: continuing ? previousId : null }
@@ -277,6 +282,7 @@ export function useXiaoju() {
         const task = await api.post('/assistant/tasks', { ...payload, request_id: pendingSend.id }, { silent: true, timeout: 80000 })
         if (outOfDate()) return
         pendingSend = null
+        webSearch.value = false
         messages.value[messages.value.length - 1].task_id = task.id
         attachments.value = []
         files.reference.value = null
@@ -342,11 +348,12 @@ export function useXiaoju() {
     }
     heartbeat()
     try {
-      const response = await fetch(`/api/v1/assistant/tasks/${id}/stream`, { headers: { Authorization: `Bearer ${getToken()}` }, signal: controller.signal })
+      const token = getToken()
+      const response = await fetch(`/api/v1/assistant/tasks/${id}/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       if (!response.ok || !response.body) throw new Error('stream unavailable')
       if (generation !== pollGeneration) return
       const renewed = response.headers.get('x-refresh-token')
-      if (renewed) setToken(renewed)
+      renewSession(token, renewed)
       const reader = response.body.getReader(), decoder = new TextDecoder()
       let buffer = ''
       for (;;) {
@@ -602,6 +609,7 @@ export function useXiaoju() {
     workTest.value = null
     result.value = null
     activeKey.value = ''
+    webSearch.value = false
     input.value = ''
     attachments.value = []
   }
@@ -694,6 +702,7 @@ export function useXiaoju() {
       assistant.draftTransfer = null
       if (draft.account === auth.profile?.id && draft.sessionId === sessionId.value) {
         input.value = draft.text
+        webSearch.value = !!draft.webSearch
         attachments.value = draft.attachments
         files.reference.value = draft.reference
         selectedModel.value = draft.model
@@ -762,6 +771,7 @@ export function useXiaoju() {
     TERMINAL,
     busy,
     input,
+    webSearch,
     messages,
     conversations,
     sessionId,

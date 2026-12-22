@@ -88,6 +88,16 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     }
     pending_rows = []
     for r in rows:
+        if r.ref_type == "import_batch":
+            from app.services import kb_privacy
+            if not kb_privacy.eligible_import_notice(db, build_principal(by_user[r.user_id]), r.ref_id):
+                r.send_status, r.error_msg, r.retry_count = 2, "资料已不可见", MAX_RETRY
+                continue
+        if r.ref_type == "kb_document":
+            from app.services import kb_service
+            if not kb_service.eligible_notice(db, build_principal(by_user[r.user_id]), r.ref_id):
+                r.send_status, r.error_msg, r.retry_count = 2, "知识文档已不可见", MAX_RETRY
+                continue
         if r.ref_type == "morning_report":
             r.send_status, r.error_msg, r.retry_count = 2, "旧版晨报未按项目团队授权", MAX_RETRY
             continue

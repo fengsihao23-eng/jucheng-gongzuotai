@@ -114,6 +114,8 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
         menus.discard("admin")
     if not inherit_only and individual is None and user.all_project_access:
         menus.update(PROJECT_MENUS)
+    if user.workbench_enabled is not False and user.status == 1 and not user.is_deleted:
+        menus.add("kb")
     if not inherit_only and user.workbench_enabled is False:
         menus, buttons, scope = set(), set(), "self"
     return Principal(user=user, role_codes=codes, menus=menus, buttons=buttons, data_scope=scope, portal=portal, sections=sections)

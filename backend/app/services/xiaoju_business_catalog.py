@@ -284,6 +284,9 @@ ROUTE_LABELS = {
     "receivables.invoice_detail": "查询单张发票与已核销金额", "receivables.receipt_detail": "查询单笔到账及核销余额", "receivables.source_detail": "查看一条来源记录与版本",
     "wecom_approval.template": "读取审批模板和必填控件", "wecom_external.overview": "查看企微客户联系授权与客户统计",
     "wecom_console.overview": "查看接口目录和授权概览", "operations.options": "查询项目团队、可分派人员和审核人",
+    "kb.organize": "整理知识文档，返回可修改草稿", "kb.create_entry": "新建部门知识文档",
+    "kb.edit_entry": "编辑知识文档正文，需先读取版本", "kb.doc": "读取知识文档、当前版本和编辑权限",
+    "kb.docs": "浏览部门知识文档", "kb.meta": "查询部门空间与默认归属", "kb.doc_chunks": "分段读取知识正文",
     "opportunities.list_": "查询商机与客户", "kb.archive": "下架知识文档", "journal.delete": "删除日记账记录",
 }
 MCP_IMPLS = {
@@ -369,7 +372,8 @@ def _effect(module, method, path, name):
     if module in {"admin", "mcp_config", "contracts", "journal", "expenses", "finance_data", "imports", "receivables", "collections", "wecom_approval"}: return "confirm"
     if module == "market" and name == "pause_follow": return "confirm"
     if module == "wecom_console": return "query" if name == "test_credential" else "confirm"
-    if module == "kb" and name in {"update_doc", "review", "archive", "create_category", "update_category"}: return "confirm"
+    if module == "kb" and name == "organize": return "query"
+    if module == "kb" and name in {"create_entry", "edit_entry", "update_doc", "review", "archive", "create_category", "update_category"}: return "confirm"
     if module == "flows": return "confirm"
     if path.endswith("/remind") or (module == "hr" and ("/rule" in path or "/template" in path or "/alerts/scan" in path or "/candidates/" in path and path.endswith("/stage"))): return "confirm"
     if module == "clean" and path.endswith("/import"): return "confirm"

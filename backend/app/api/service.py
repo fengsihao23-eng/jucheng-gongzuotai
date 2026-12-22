@@ -83,7 +83,7 @@ def tickets(status: int | None = None, category: str | None = None, keyword: str
 
 @router.get("/tickets/{ticket_id}")
 def ticket(ticket_id: int, p: Principal = Depends(menu), db: Session = Depends(get_db)):
-    return ok(cs_service.detail(db, cs_service.ticket_or_404(db, ticket_id)))
+    return ok(cs_service.detail(db, cs_service.ticket_or_404(db, ticket_id), viewer=p))
 
 
 @router.put("/tickets/{ticket_id}/status")
@@ -98,7 +98,7 @@ def set_status(ticket_id: int, body: StatusIn, p: Principal = Depends(menu), db:
 @router.post("/tickets/{ticket_id}/suggestion")
 def refresh_suggestion(ticket_id: int, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     _writer(p)
-    res = cs_service.refresh_suggestion(db, cs_service.ticket_or_404(db, ticket_id))
+    res = cs_service.refresh_suggestion(db, cs_service.ticket_or_404(db, ticket_id), viewer=p)
     db.commit()
     return ok(res)
 
@@ -106,7 +106,7 @@ def refresh_suggestion(ticket_id: int, p: Principal = Depends(menu), db: Session
 @router.post("/tickets/{ticket_id}/reply/adopt")
 def adopt(ticket_id: int, body: AdoptIn, p: Principal = Depends(menu), db: Session = Depends(get_db)):
     _writer(p)
-    res = cs_service.mark_reply_adopted(db, cs_service.ticket_or_404(db, ticket_id), body.adopted)
+    res = cs_service.mark_reply_adopted(db, cs_service.ticket_or_404(db, ticket_id), body.adopted, viewer=p)
     db.commit()
     return ok(res)
 

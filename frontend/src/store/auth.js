@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import api, { getToken, setToken } from '@/api/client'
+import api, { getToken, replaceSession, sessionRevision } from '@/api/client'
 
 const requests = new WeakMap()
 
@@ -31,21 +31,23 @@ export const useAuth = defineStore('auth', {
     },
     async login(username, password) {
       const r = await api.post('/auth/login', { username, password })
-      setToken(r.token)
+      replaceSession(r.token)
       this.sessionEpoch++
       this.profile = r.profile
       return r
     },
     async loginByCode(code) {
       const r = await api.post('/auth/wecom/oauth', { code })
-      setToken(r.token)
+      replaceSession(r.token)
       this.sessionEpoch++
       this.profile = r.profile
       return r
     },
     async logout() {
+      const revision = sessionRevision()
       try { await api.post('/auth/logout', null, { silent: true }) } catch { /* ignore */ }
-      setToken(null)
+      if (sessionRevision() !== revision) return
+      replaceSession(null)
       this.sessionEpoch++
       this.profile = null
     },

@@ -7,11 +7,13 @@
 - 每份资料一条 import_batch，保留原件；撤回时按去向回滚：清洗预览取消 / 已导入台账整批删除（被引用则拒绝）/
   知识库未发布删除、已发布下架。
 """
+import codecs
 import hashlib
+import io
 import uuid
 from pathlib import Path
 
-from sqlalchemy import func, select, text as sql_text
+from sqlalchemy import func, or_, select, text as sql_text
 from sqlalchemy.orm import Session
 
 from app.core.response import BizError, bad_request, conflict, forbidden, not_found
@@ -19,14 +21,79 @@ from app.core.config import settings
 from app.core.storage import file_brief, read_bytes, save_bytes
 from app.core.timeutil import today, utcnow
 from app.models import CleanJob, ImportBatch, KbDocument, SysFile, SysUser
-from app.services import clean_service, kb_service, smart_intake
+from app.services import clean_service, kb_privacy, kb_service, smart_intake
 from app.services.kb_extract import (DOC_EXTS, IMAGE_EXTS, MAX_BYTES, TABLE_EXTS, ext_of,
-                                     extract_document, needs_vision, vision_available)
-from app.services.intake_access import batch_filter, can_view_batch, can_handle_department
+                                     extract_document, needs_vision, validate_archive, vision_available)
+from app.services.intake_access import batch_conditions, batch_filter, can_view_batch, can_handle_department
 
 STATUS_NAMES = {"processing": "识别中", "pending": "待确认", "pool": "待整理", "done": "已提交", "withdrawn": "已撤回", "dismissed": "已处理"}
 ROUTE_NAMES = {"clean": "业务台账", "kb": "知识库", "pool": "待整理池", "agent": "小聚智能整理"}
 HANDLE_BUTTON = "imports:handle"
+PRIVATE_NOTICE = "检测到人事档案，仅上传本人可查看原件。已停止智能整理、知识入库和转交。"
+
+
+def _private_table(data, filename):
+    """只在本地检查。工作簿可能有封面，不能只查首张或数据量最大的表。"""
+    if ext_of(filename) not in TABLE_EXTS:
+        return False
+    if not data.startswith(b"PK"):
+        for charset in ("utf-8-sig", "gb18030", "utf-16"):
+            try:
+                sample = codecs.getincrementaldecoder(charset)().decode(data[:65536], final=False)
+                return kb_privacy.sensitive(sample)
+            except UnicodeError:
+                continue
+        return False
+    from openpyxl import load_workbook
+    validate_archive(data)
+    try:
+        book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        try:
+            for sheet in book.worksheets:
+                if kb_privacy.sensitive(sheet.title):
+                    return True
+                sample = []
+                for row in sheet.iter_rows(max_row=80, max_col=200, values_only=True):
+                    values = [str(v)[:100] for v in row if v is not None]
+                    if values:
+                        sample.append(values)
+                        if len(sample) == 30:
+                            break
+                if kb_privacy.sensitive(sample):
+                    return True
+        finally:
+            book.close()
+    except Exception:
+        # 破损文件交还现有解析流程，不能在这里把文件内容发送给模型。
+        return False
+    return False
+
+
+def mark_private(b):
+    """保留原件与撤回已有操作所需的回执，私密资料不进入公共待整理池。"""
+    b.route = "private"
+    if b.status != "withdrawn":
+        b.status, b.note = "private", PRIVATE_NOTICE
+    b.suggestion = {**(b.suggestion or {}), "sensitive": True}
+    plan = b.suggestion.get("agent_plan") or {}
+    if plan.get("state") == "executing":
+        b.suggestion = {**b.suggestion, "agent_plan": {**plan, "state": "stopped"}}
+
+
+def _private_view(b, p, db):
+    if b.uploader_id != p.id:
+        raise not_found("导入记录")
+    withdrawn = b.status == "withdrawn"
+    notice = "资料已撤回，仅保留操作回执。" if withdrawn else PRIVATE_NOTICE
+    return {"id": b.id, "filename": "已撤回的资料" if withdrawn else b.filename,
+            "uploader_id": b.uploader_id, "sensitive": True, "route": "private", "route_name": "个人资料",
+            "status": "withdrawn" if withdrawn else "private", "stage": "withdrawn" if withdrawn else "private",
+            "status_name": "已撤回" if withdrawn else "仅本人可见", "ready": False, "created_at": b.created_at,
+            "updated_at": b.updated_at, "note": notice, "next_step": notice, "suggestion": {}, "content_chars": 0,
+            "file": None if withdrawn else file_brief(db.get(SysFile, b.file_id)),
+            "source_snapshot": None, "kb_doc": None, "clean_job": None, "agent_plan": None,
+            "actions": [] if withdrawn else ["withdraw"]}
+
 
 
 def is_handler(p) -> bool:
@@ -54,6 +121,9 @@ def _handlers(db: Session) -> list[SysUser]:
 
 def _notify_pool(db: Session, batches: list[ImportBatch], uploader_name: str) -> None:
     from app.services import notify_service
+    batches = [b for b in batches if not kb_privacy.protected_batch(b)]
+    if not batches:
+        return
     uploader_ids = {b.uploader_id for b in batches}
     from app.core.deps import build_principal
     users = [u for u in _handlers(db) if u.id not in uploader_ids
@@ -85,6 +155,9 @@ def _notify_uploader(db: Session, b: ImportBatch, actor_id: int | None, text: st
 
 
 def _to_pool(b: ImportBatch, reason: str) -> None:
+    if kb_privacy.protected_batch(b):
+        mark_private(b)
+        return
     b.route, b.status = "pool", "pool"
     b.suggestion = {**(b.suggestion or {}), "reason": reason}
 
@@ -111,6 +184,9 @@ def _route_table(db: Session, p, b: ImportBatch, data: bytes) -> None:
         rows = clean_service.read_table(data, b.filename, metadata=metadata)
     except BizError as exc:
         _to_pool(b, exc.message)
+        return
+    if kb_privacy.sensitive([cells for _, cells in rows[:30]]):
+        mark_private(b)
         return
     target = clean_service.detect_target(b.purpose, b.filename)
     how = "用途描述/文件名"
@@ -184,6 +260,9 @@ def _route_document(db: Session, b: ImportBatch, data: bytes | None = None, text
             return
         text, meta = out.text, out.meta()
     text = text.strip()
+    if kb_privacy.sensitive(text):
+        mark_private(b)
+        return
     sug = smart_intake.describe_document(db, b.filename, text, b.purpose)
     b.route, b.status = "kb", "pending"
     b.content = text
@@ -196,8 +275,9 @@ ZIP_SKIP = ("__MACOSX/", ".DS_Store", "Thumbs.db", "desktop.ini")
 
 
 def _dup(db: Session, p, sha: str) -> ImportBatch | None:
-    return db.scalar(select(ImportBatch).where(ImportBatch.uploader_id == p.id, ImportBatch.sha256 == sha,
-                                               ImportBatch.status.notin_(["withdrawn", "dismissed"])))
+    candidates = db.scalars(select(ImportBatch).where(ImportBatch.uploader_id == p.id, ImportBatch.sha256 == sha,
+                                                    ImportBatch.status.notin_(["withdrawn", "dismissed"])))
+    return next((b for b in candidates if can_view_batch(p, b)), None)
 
 
 def _one(db: Session, p, data: bytes, filename: str, purpose: str | None, channel: str,
@@ -217,6 +297,9 @@ def _one(db: Session, p, data: bytes, filename: str, purpose: str | None, channe
                     dept_code=p.dept_code, channel=channel, archive_name=archive_name)
     db.add(b)
     db.flush()
+    if kb_privacy.protected_batch(b) or _private_table(data, filename):
+        mark_private(b)
+        return b
     if intelligent:
         b.route, b.status = "agent", "processing"
         b.suggestion = {"agent_mode": True}
@@ -230,6 +313,9 @@ def _one(db: Session, p, data: bytes, filename: str, purpose: str | None, channe
 
 
 def _classify_batch(db, p, b, data):
+    if kb_privacy.protected_batch(b):
+        mark_private(b)
+        return
     source = (b.suggestion or {}).get("external_source")
     b.kind = classify(b.filename)  # 旧版本把图片记成 other，重新识别时按当前规则升级
     if b.kind == "table":
@@ -251,6 +337,10 @@ def process_many(user_id, batch_ids):
     for batch_id in batch_ids:
         with SessionLocal() as db:
             candidate = db.get(ImportBatch, batch_id)
+            if candidate and candidate.status == "processing" and kb_privacy.protected_batch(candidate):
+                mark_private(candidate)
+                db.commit()
+                continue
             intelligent = bool(candidate and candidate.route == "agent" and candidate.status == "processing")
         if intelligent:
             from app.services import intake_agent
@@ -403,12 +493,17 @@ def _sync(db: Session, b: ImportBatch) -> None:
             b.note = b.note or "已在数据清洗页取消"
 
 
-def _get(db: Session, p, batch_id: int, *, manage: bool = False) -> ImportBatch:
-    query = select(ImportBatch).where(ImportBatch.id == batch_id, batch_filter(p))
+def _get(db: Session, p, batch_id: int, *, manage: bool = False, include_receipt: bool = False,
+         withdrawing: bool = False) -> ImportBatch:
+    query = select(ImportBatch).where(ImportBatch.id == batch_id)
     b = db.scalar(query.with_for_update() if manage else query)
-    if b is None:
+    if b is None or not can_view_batch(p, b, include_receipt=include_receipt and not manage):
         raise not_found("导入记录")
-    _sync(db, b)
+    if kb_privacy.protected_batch(b):
+        if manage and not withdrawing:
+            raise forbidden(PRIVATE_NOTICE)
+    else:
+        _sync(db, b)
     return b
 
 
@@ -446,10 +541,23 @@ def _actions(b: ImportBatch, p) -> list[str]:
 
 
 def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
+    if kb_privacy.protected_batch(b):
+        return _private_view(b, p, db)
     names = names if names is not None else dict(db.execute(select(SysUser.id, SysUser.name).where(
         SysUser.id.in_({b.uploader_id, b.handler_id} - {None}))).all())
     job = db.get(CleanJob, b.clean_job_id) if b.clean_job_id else None
-    doc = db.get(KbDocument, b.kb_doc_id) if b.kb_doc_id else None
+    doc = db.scalar(select(KbDocument).where(KbDocument.id == b.kb_doc_id)) if b.kb_doc_id else None
+    if b.kb_doc_id and (not doc or not kb_service.can_view(db, p, doc)):
+        # 只保留上传人已移除的回执，或代提交人本次操作的结果，不回传文件、摘录和原文编号。
+        removed = not doc and b.uploader_id == p.id
+        submitted = doc and doc.status == "pending" and b.handler_id == p.id and can_handle_department(p, b.dept_code)
+        if not (removed or submitted):
+            raise not_found("导入记录")
+        return {"id": b.id, "route": b.route, "status": b.status, "created_at": b.created_at,
+                "stage": "removed" if removed else "review", "status_name": "入库记录已移除" if removed else "待审核",
+                "next_step": "如需再次入库请重新上传" if removed else "已代为提交，请由所属部门审核",
+                "ready": False, "filename": "已移除的资料" if removed else "已提交的资料", "suggestion": {},
+                "kb_doc": None, "file": None, "source_snapshot": None, "agent_plan": None, "actions": []}
     readiness = {"processing": ("processing", "识别中", b.note or "原件已保存，正在识别。长时间未完成可重新识别"),
                  "pending": ("confirmation", "待核对", "核对分类、可见范围或表格字段后确认"),
                  "pool": ("needs_help", "待整理", "尚未入库，可选择知识库、台账或重新识别"),
@@ -488,13 +596,15 @@ def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
             ledger_done = agent.get('totals', {}).get('imported', 0) or any(s.get('kind') == 'business' and s.get('state') == 'executed' for s in agent.get('steps', []))
             readiness = ('review', '待审核', '资料已整理并提交分类审核，审核发布后参与知识检索') if pending_review and not ledger_done else (
                 'ready', '已按清单导入', '业务数据已同步；知识原件待分类审核' if pending_review else '已核对业务回执，台账、统计与知识检索按各自规则同步')
+    suggestion = dict(b.suggestion or {})
+    suggestion.pop("agent_plan", None)  # 对外只返回 plan_view 复核过的引用。
     return {"id": b.id, "filename": b.filename, "size": b.size, "purpose": b.purpose, "kind": b.kind,
             "channel": b.channel, "archive_name": b.archive_name,
             "route": b.route, "route_name": "待识别" if b.status == "processing" else ROUTE_NAMES.get(b.route), "status": b.status,
             "status_name": readiness[1], "stage": readiness[0], "next_step": readiness[2], "ready": readiness[0] == "ready",
             "default_visibility": defaults, "target": b.target,
             "source_snapshot": file_brief(db.get(SysFile, source["raw_file_id"])) if source and source.get("raw_file_id") else None,
-            "target_name": clean_service.TARGET_NAMES.get(b.target), "suggestion": b.suggestion or {}, "note": b.note,
+            "target_name": clean_service.TARGET_NAMES.get(b.target), "suggestion": suggestion, "note": b.note,
             "content_chars": len(b.content or ""), "agent_plan": agent,
             "uploader_id": b.uploader_id, "uploader": names.get(b.uploader_id), "dept_code": b.dept_code,
             "handler": names.get(b.handler_id), "handled_at": b.handled_at, "created_at": b.created_at, "updated_at": b.updated_at,
@@ -511,7 +621,9 @@ def view(db: Session, b: ImportBatch, p, names: dict | None = None) -> dict:
 
 def list_batches(db: Session, p, scope: str = "mine", status: str | None = None, page: int = 1,
                  page_size: int = 20) -> dict:
-    q = select(ImportBatch).where(batch_filter(p))
+    allowed, own_private = batch_conditions(p, db, include_receipt=True)
+    include_private = scope in ("mine", "all") and status in (None, "", "private", "withdrawn")
+    q = select(ImportBatch).where(or_(allowed, own_private) if include_private else allowed)
     if scope in ("pool", "all", "todo"):
         if not is_handler(p):
             raise forbidden("只有资料整理人可以查看")
@@ -524,7 +636,7 @@ def list_batches(db: Session, p, scope: str = "mine", status: str | None = None,
         q = q.where(ImportBatch.uploader_id == p.id)
     if status:
         q = q.where(ImportBatch.status == status)
-    pending = list(db.scalars(q.where(ImportBatch.route == "clean", ImportBatch.status == "pending")))
+    pending = list(db.scalars(q.where(allowed, ImportBatch.route == "clean", ImportBatch.status == "pending")))
     for b in pending:
         _sync(db, b)
     db.flush()
@@ -535,12 +647,12 @@ def list_batches(db: Session, p, scope: str = "mine", status: str | None = None,
     names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(ids))).all()) if ids else {}
     counts = {}
     if is_handler(p):
-        counts["pool"] = db.scalar(select(func.count(ImportBatch.id)).where(ImportBatch.status == "pool", batch_filter(p))) or 0
+        counts["pool"] = db.scalar(select(func.count(ImportBatch.id)).where(ImportBatch.status == "pool", allowed)) or 0
         counts["todo"] = db.scalar(select(func.count(ImportBatch.id)).where(
-            ImportBatch.uploader_id != p.id, ImportBatch.status == "pending", batch_filter(p))) or 0
+            ImportBatch.uploader_id != p.id, ImportBatch.status == "pending", allowed)) or 0
     counts["mine_pending"] = db.scalar(select(func.count(ImportBatch.id)).where(
-        ImportBatch.uploader_id == p.id, ImportBatch.status == "pending")) or 0
-    processing = select(func.count(ImportBatch.id)).where(ImportBatch.status == "processing", batch_filter(p))
+        ImportBatch.uploader_id == p.id, ImportBatch.status == "pending", allowed)) or 0
+    processing = select(func.count(ImportBatch.id)).where(ImportBatch.status == "processing", allowed)
     if scope == "mine":
         processing = processing.where(ImportBatch.uploader_id == p.id)
     counts["processing"] = db.scalar(processing) or 0
@@ -560,6 +672,8 @@ def _mark(b: ImportBatch, p, status: str, note: str | None = None) -> None:
 
 def confirm_kb(db: Session, p, batch_id: int, **meta) -> ImportBatch:
     b = _get(db, p, batch_id, manage=True)
+    if kb_privacy.sensitive(meta.get("title"), meta.get("summary")):
+        raise forbidden(PRIVATE_NOTICE)
     if b.route != "kb" or b.status != "pending":
         raise conflict("这份资料当前不在「待确认入知识库」状态")
     data = read_bytes(db.get(SysFile, b.file_id))
@@ -679,8 +793,10 @@ def retry(db: Session, p, batch_id: int) -> ImportBatch:
 
 def withdraw(db: Session, p, batch_id: int) -> ImportBatch:
     """撤回：按去向回滚已产生的数据。台账记录被后续业务引用时整体拒绝（错误里列出原因）。"""
-    b = _get(db, p, batch_id, manage=True)
-    if b.route == 'agent':
+    b = _get(db, p, batch_id, manage=True, withdrawing=True)
+    if kb_privacy.protected_batch(b):
+        mark_private(b)
+    if b.route == 'agent' or (b.route == "private" and (b.suggestion or {}).get("agent_plan")):
         from app.services import intake_agent
         return intake_agent.withdraw(db, p, b)
     if b.status in ("withdrawn", "dismissed"):

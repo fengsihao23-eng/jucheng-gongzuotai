@@ -7,13 +7,13 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
-from app.core.deps import Principal, client_ip, get_principal
+from app.core.deps import Principal, client_ip, require_menu
 from app.core.permissions import DEPARTMENTS, ROLE_DEFS
 from app.core.response import bad_request, ok
-from app.services import kb_service
+from app.services import kb_service, kb_editor, kb_scope, kb_privacy
 
 router = APIRouter(prefix="/kb", tags=["kb"])
-User = Depends(get_principal)
+User = Depends(require_menu("kb"))
 
 
 def _document_result(db, p, document):
@@ -38,12 +38,12 @@ def _list(raw: str | None) -> list[str]:
 
 @router.get("/search")
 def search(q: str = Query(..., min_length=1, max_length=200), category: str | None = None,
-           subcategory: str | None = None, limit: int = Query(10, ge=1, le=50), p: Principal = User,
+           subcategory: str | None = None, dept_code: str | None = None, limit: int = Query(10, ge=1, le=50), p: Principal = User,
            db: Session = Depends(get_db)):
     if not q.strip():
         raise bad_request("请输入检索词")
     items = kb_service.search(db, q, category=category or None, limit=limit, viewer=p,
-                              subcategory=subcategory or None)
+                              subcategory=subcategory or None, dept_code=dept_code)
     return ok({"query": q, "category": category, "items": items, "total": len(items),
                "terms": kb_service.query_terms(q)})
 
@@ -57,8 +57,8 @@ def categories(p: Principal = User, db: Session = Depends(get_db)):
 
 
 @router.get("/tree")
-def tree(p: Principal = User, db: Session = Depends(get_db)):
-    out = kb_service.category_tree(db, viewer=p)
+def tree(dept_code: str | None = None, p: Principal = User, db: Session = Depends(get_db)):
+    out = kb_service.category_tree(db, viewer=p, dept_code=dept_code)
     db.commit()
     return ok(out)
 
@@ -67,7 +67,7 @@ def tree(p: Principal = User, db: Session = Depends(get_db)):
 def meta(p: Principal = User, db: Session = Depends(get_db)):
     """上传表单所需选项与当前用户的知识库统计。"""
     st = kb_service.stats(db, viewer=p)
-    return ok({**st, "departments": kb_service.department_options(db),
+    return ok({**st, "departments": kb_scope.options(db, p),
                "roles": [{"code": c, "name": r["name"]} for c, r in ROLE_DEFS.items()],
                "statuses": kb_service.STATUS_NAMES})
 
@@ -107,10 +107,10 @@ def delete_category(cat_id: int, body: DeletionIn, request: Request, p: Principa
 
 @router.get("/docs")
 def docs(category: str | None = None, subcategory: str | None = None, keyword: str | None = None,
-         tag: str | None = None, scope: str = Query("published", pattern="^(published|mine|review|archived)$"),
+         tag: str | None = None, dept_code: str | None = None, scope: str = Query("published", pattern="^(published|mine|review|archived)$"),
          p: Principal = User, db: Session = Depends(get_db)):
     return ok(kb_service.list_documents(db, category or None, keyword or None, viewer=p, scope=scope,
-                                        subcategory=subcategory or None, tag=tag or None))
+                                        subcategory=subcategory or None, tag=tag or None, dept_code=dept_code))
 
 
 @router.get("/docs/{doc_id}")
@@ -125,6 +125,32 @@ def doc_chunks(doc_id: str, offset: int = Query(0, ge=0), limit: int = Query(5, 
     return ok(kb_service.document_chunks(db, p, doc_id, offset, limit))
 
 
+@router.post("/organize")
+def organize(body: kb_editor.OrganizeIn, p: Principal = User, db: Session = Depends(get_db)):
+    """基于正文或现有文档生成可修改的整理建议，不保存。"""
+    return ok(kb_editor.organize(db, p, body))
+
+
+def _save_entry(db, p, request, body, doc_id=None):
+    row = kb_editor.save(db, p, body, doc_id=doc_id)
+    log_op(db, p.id, "kb.entry.edit" if doc_id else "kb.entry.create", "kb_document", row.id,
+           after={"version": row.version, "status": row.status, "category": row.category},
+           ip=client_ip(request))
+    db.commit()
+    return ok(_document_result(db, p, row))
+
+
+@router.post("/entries")
+def create_entry(request: Request, body: kb_editor.EntryIn, p: Principal = User, db: Session = Depends(get_db)):
+    return _save_entry(db, p, request, body)
+
+
+@router.put("/entries/{doc_id}")
+def edit_entry(doc_id: int, request: Request, body: kb_editor.EntryIn, p: Principal = User,
+               db: Session = Depends(get_db)):
+    return _save_entry(db, p, request, body, doc_id)
+
+
 @router.post("/suggest")
 async def suggest(file: UploadFile = File(...), p: Principal = User, db: Session = Depends(get_db)):
     """上传前预读：返回建议的标题、摘要、标签与分类（AI 优先，规则兜底），不落库。"""
@@ -132,7 +158,9 @@ async def suggest(file: UploadFile = File(...), p: Principal = User, db: Session
     from app.services.kb_extract import extract_text
     data = await file.read(50 * 1024 * 1024 + 1)
     name = file.filename or "upload"
+    kb_privacy.check(name)
     text = extract_text(data, name)
+    kb_privacy.check(text)
     out = smart_intake.describe_document(db, name, text)
     db.commit()
     return ok({**out, "chars": len(text), "preview": text[:300]})

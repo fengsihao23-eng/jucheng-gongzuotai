@@ -472,6 +472,10 @@ def resolve(db, p, kind, ref, *, lock=False):
     if kind == "receivables-source" and not p.can("receivables:source"):
         raise forbidden()
     row = get_or_404(db, target.model, number(ident), target.label.removesuffix("详情"))
+    if kind in {"tender-check", "tender-generation"}:
+        from app.services import tender_service
+        if not tender_service.can_read_result(db, p, row):
+            raise not_found(target.label)
     if kind == "review":
         project_service.get_project(db, row.project_id, p)
     if kind == "report" and not report_service.allowed(p, row.report_type):

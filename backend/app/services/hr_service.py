@@ -499,13 +499,13 @@ FAQ = [
 ]
 
 
-def _kb_search(db: Session, q: str) -> list[dict]:
+def _kb_search(db: Session, q: str, *, viewer) -> list[dict]:
     try:
         from app.services import kb_service  # type: ignore
     except ImportError:
         return []
     try:
-        return kb_service.search(db, q, category="制度", limit=3) or []
+        return kb_service.search(db, q, category="制度", limit=3, viewer=viewer) or []
     except Exception:  # noqa: BLE001
         return []
 
@@ -576,9 +576,10 @@ def answer(db: Session, user: SysUser, question: str) -> dict:
             parts.append(f"你的劳动合同期限 {e.contract_start_date} 至 {e.contract_end_date}" +
                          (f"，试用期至 {e.probation_end_date}" if e.employ_type == "试用" else "，已转正") + "。")
     # 制度出处：知识库优先，内置 FAQ 兜底
-    kb = _kb_search(db, q)
+    from app.core.deps import build_principal
+    kb = _kb_search(db, q, viewer=build_principal(user))
     for k in kb[:3]:
-        sources.append({"title": k.get("title"), "url": k.get("url"), "heading": k.get("heading"),
+        sources.append({"doc_id": k.get("doc_id"), "title": k.get("title"), "url": k.get("url"), "heading": k.get("heading"),
                         "snippet": k.get("snippet"), "from": "kb"})
     faq_hits = [f for f in FAQ if any(k in q for k in f["kw"])]
     if not kb:

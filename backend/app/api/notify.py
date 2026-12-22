@@ -42,7 +42,15 @@ def _visible_notifications(db: Session, p: Principal):
     hidden_reports = [str(row.id) for row in db.scalars(select(RptReport).where(
         RptReport.report_type.in_(market_service.TEAM_SCOPED_REPORT_TYPES), cast(RptReport.id, String).in_(report_refs))
         .execution_options(include_removed_records=True)) if not market_service.can_read_project_report(db, p, row, team_only=True)]
-    scoped_refs = ("ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
+    from app.services import kb_service
+    refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
+                      SysNotify.channel == "inapp", SysNotify.ref_type == "kb_document").distinct())
+    visible_kb = [ref for ref in refs if kb_service.eligible_notice(db, p, ref)]
+    from app.services import kb_privacy
+    refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
+                      SysNotify.channel == "inapp", SysNotify.ref_type == "import_batch").distinct())
+    visible_imports = [ref for ref in refs if kb_privacy.eligible_import_notice(db, p, ref)]
+    scoped_refs = ("import_batch", "kb_document", "ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
         key_projects.REF, key_projects.GENERAL_REF, key_projects.TEAM_REF, "biz_project", "milestone",
         "project_weekly", "morning_report", record_followups.NOTICE, collection_followups.REF_TYPE, collection_reminders.REF)
     visible_project = exists(select(OpsProject.id).where(
@@ -72,6 +80,8 @@ def _visible_notifications(db: Session, p: Principal):
     q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p),
         or_(SysNotify.ref_type.is_(None) & (SysNotify.msg_type != "project_weekly"), ~SysNotify.ref_type.in_(scoped_refs),
             visible_project_task,
+            (SysNotify.ref_type == "import_batch") & SysNotify.ref_id.in_(visible_imports),
+            (SysNotify.ref_type == "kb_document") & SysNotify.ref_id.in_(visible_kb),
             SysNotify.ref_type.in_((key_projects.TEAM_REF, "biz_project", "project_weekly")) & visible_team_notice,
             (SysNotify.ref_type == "milestone") & visible_milestone,
             (SysNotify.ref_type == record_followups.NOTICE) & SysNotify.ref_id.in_(record_followups.visible_notice_refs(db, p)),
@@ -108,7 +118,8 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
     total = unread_n if unread else db.scalar(_count(q))
     rows = db.scalars(q.order_by(SysNotify.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
     items = [{"id": r.id, "type": r.msg_type, "title": r.title, "content": display_content(r), "link": r.link,
-              "read": r.read_status, "created_at": r.created_at} for r in rows]
+              "read": r.read_status, "created_at": r.created_at,
+              **({"ref_type": r.ref_type, "ref_id": r.ref_id} if r.ref_type in {"kb_document", "import_batch"} else {})} for r in rows]
     return ok(page_data(items, total, page, page_size, unread=unread_n))
 
 

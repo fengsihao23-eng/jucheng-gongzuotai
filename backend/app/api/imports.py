@@ -9,7 +9,7 @@ from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, get_principal
 from app.core.response import ok
-from app.services import import_service as svc
+from app.services import import_service as svc, kb_privacy
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 User = Depends(get_principal)
@@ -72,14 +72,16 @@ def wecom_confirm(body: WecomConfirmIn, request: Request, background_tasks: Back
                   p: Principal = User, db: Session = Depends(get_db)):
     from app.services import wecom_import_service as external
     batch, reused = external.confirm(db, p, body.source_id, body.purpose)
-    if body.intelligent and not reused:
+    if not reused and kb_privacy.protected_batch(batch):
+        svc.mark_private(batch)
+    elif body.intelligent and not reused:
         batch.route, batch.status = 'agent', 'processing'
         batch.suggestion = {**(batch.suggestion or {}), 'agent_mode': True}
     log_op(db, p.id, "import.wecom_capture", "import_batch", batch.id,
            after={"source_id": body.source_id, "reused": reused}, ip=client_ip(request))
     db.commit()
     external.completed(p, body.source_id, batch.id)
-    if not reused:
+    if not reused and batch.status == "processing":
         background_tasks.add_task(svc.process_many, p.id, [batch.id])
     return ok({**svc.view(db, batch, p), "reused": reused})
 
@@ -100,9 +102,10 @@ async def upload(request: Request, background_tasks: BackgroundTasks, file: Uplo
     data = file.file if svc.ext_of(file.filename or '') == '.zip' else await file.read(svc.MAX_BYTES + 1)
     r = svc.create_many(db, p, data, file.filename or "upload", purpose or None, deferred=background, intelligent=intelligent)
     for b in r["batches"]:
-        log_op(db, p.id, "import.upload", "import_batch", b.id,
-               after={"filename": b.filename, "kind": b.kind, "route": b.route, "status": b.status,
-                      "archive": r["archive"]}, ip=client_ip(request))
+        info = {"kind": b.kind, "route": b.route, "status": b.status, "archive": r["archive"]}
+        if not kb_privacy.protected_batch(b):
+            info["filename"] = b.filename
+        log_op(db, p.id, "import.upload", "import_batch", b.id, after=info, ip=client_ip(request))
     db.commit()
     views = [svc.view(db, b, p) for b in r["batches"]]
     queued = [b.id for b in r["batches"] if b.status == "processing"]
@@ -157,7 +160,7 @@ def batches(scope: str = Query("mine", pattern="^(mine|pool|all|todo)$"), status
 
 @router.get("/{batch_id}")
 def batch(batch_id: int, p: Principal = User, db: Session = Depends(get_db)):
-    b = svc._get(db, p, batch_id)
+    b = svc._get(db, p, batch_id, include_receipt=True)
     db.commit()
     return ok(svc.view(db, b, p))
 

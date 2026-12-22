@@ -278,6 +278,7 @@ const roleDefaults = computed(() => {
     role.buttons.forEach(key => buttons.add(key))
     if (order[role.data_scope] > order[data_scope]) data_scope = role.data_scope
   }
+  if (workbenchEnabled.value) menus.add('kb')
   if (!starter.value) effective.value?.department_menus?.forEach(key => menus.add(key))
   if (administrator.value) ['operation_records', 'technical_orders', 'competitor_projects'].forEach(key => menus.add(key))
   if (!draft.value.includes('SYS-MGMT')) menus.delete('admin')

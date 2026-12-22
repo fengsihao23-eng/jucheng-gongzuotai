@@ -84,6 +84,10 @@ async def trace_and_renew(request: Request, call_next):
             finally:
                 audit_context.reset(handle)
     response.headers["X-Trace-Id"] = tid
+    if request.url.path.startswith(("/api/v1/imports", "/api/v1/kb", "/api/v1/files", "/api/v1/auth/me",
+                                    "/api/v1/notifications", "/api/v1/assistant")):
+        if "no-store" not in response.headers.get("Cache-Control", ""):
+            response.headers["Cache-Control"] = "private, no-store"
     # 滑动续期：会话剩余 < 30 分钟时下发新 token
     exp = getattr(request.state, "jwt_exp", None)
     principal = getattr(request.state, "principal", None)

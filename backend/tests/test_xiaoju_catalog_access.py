@@ -36,13 +36,17 @@ def project(db, owner_id, *sections):
 def test_hidden_modules_do_not_reappear_via_catalog_or_mcp(db):
     p = principal(db)
     allowed = catalog.available(p, db)
-    assert not ({"operations", "business_workbook", "market", "projects", "kb", "imports", "mcp_config"} &
+    assert not ({"operations", "business_workbook", "market", "projects", "imports", "mcp_config"} &
                 {op.module for op in allowed.values()})
+    assert {"kb.search", "kb.doc", "kb.doc_chunks", "kb.meta"} <= allowed.keys()
+    assert not {"kb.create_category", "kb.update_category", "kb.review"} & allowed.keys()
+    without_kb = replace(p, menus=p.menus - {"kb"})
+    assert not any(op.module == "kb" for op in catalog.available(without_kb, db).values())
     assert not {"wecom_approval.submit", "wecom_approval.template", "wecom_approval.records"} & allowed.keys()
     assert {"hr.my_profile", "mcp.oa.pending_approvals", "attachments.preview"} <= allowed.keys()
     assert "market.remove_key_project_member" not in catalog.operations()
     assert not any("password" in op.schema["body"].get("properties", {}) for op in catalog.operations().values())
-    starter = replace(p, role_codes=[STARTER_ROLE], menus={"imports", "mcp"})
+    starter = replace(p, role_codes=[STARTER_ROLE], menus={"imports", "mcp", "kb"})
     assert catalog.available(starter, db) == {}
     with pytest.raises(BizError):
         catalog.get("imports.upload", starter, db)
