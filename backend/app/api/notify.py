@@ -11,9 +11,14 @@ from app.models import BizCollectionEntry, BizCollectionFollowup, BizContract, O
 router = APIRouter(prefix="/notifications", tags=["通知"])
 
 
-@router.get("")
-def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
-                     p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def _current_milestones(db, p):
+    from app.services.milestone_notices import TYPES, visible_ids
+
+    # 在筛选未读与分页前识别仍有效的提醒。已读最新一条后，旧重复提醒不能重新出现。
+    return or_(SysNotify.msg_type.not_in(TYPES), SysNotify.id.in_(visible_ids(db, p)))
+
+
+def _visible_notifications(db: Session, p: Principal):
     from app.services.collection_service import scoped
     from app.services.operations_notifications import project_assignment_access
     from app.services.operations_policy import member_clause, task_access
@@ -64,7 +69,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
     collection_rules = list(db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
         SysNotify.channel == "inapp", SysNotify.ref_type == collection_reminders.REF).distinct()))
     rule_refs = collection_reminders.visible_notice_refs(db, p, collection_rules)
-    q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp",
+    q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p),
         or_(SysNotify.ref_type.is_(None) & (SysNotify.msg_type != "project_weekly"), ~SysNotify.ref_type.in_(scoped_refs),
             visible_project_task,
             SysNotify.ref_type.in_((key_projects.TEAM_REF, "biz_project", "project_weekly")) & visible_team_notice,
@@ -79,12 +84,30 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
             (SysNotify.ref_type == collection_reminders.REF) & SysNotify.ref_id.in_(rule_refs)))
     if hidden_reports:
         q = q.where(or_(SysNotify.ref_type.is_distinct_from("rpt_report"), SysNotify.ref_id.not_in(hidden_reports)))
-    unread_n = db.scalar(select(func.count()).select_from(q.where(SysNotify.read_status.is_(False)).subquery()))
+    return q
+
+
+def _count(q):
+    return select(func.count()).select_from(q.subquery())
+
+
+def unread_count(db: Session, p: Principal) -> int:
+    return db.scalar(_count(_visible_notifications(db, p).where(SysNotify.read_status.is_(False))))
+
+
+@router.get("")
+def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
+                     p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    from app.services.milestone_notices import display_content
+
+    q = _visible_notifications(db, p)
+    unread_q = q.where(SysNotify.read_status.is_(False))
+    unread_n = db.scalar(_count(unread_q))
     if unread:
-        q = q.where(SysNotify.read_status.is_(False))
-    total = db.scalar(select(func.count()).select_from(q.subquery()))
+        q = unread_q
+    total = unread_n if unread else db.scalar(_count(q))
     rows = db.scalars(q.order_by(SysNotify.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
-    items = [{"id": r.id, "type": r.msg_type, "title": r.title, "content": r.content, "link": r.link,
+    items = [{"id": r.id, "type": r.msg_type, "title": r.title, "content": display_content(r), "link": r.link,
               "read": r.read_status, "created_at": r.created_at} for r in rows]
     return ok(page_data(items, total, page, page_size, unread=unread_n))
 
@@ -92,7 +115,7 @@ def my_notifications(page: int = 1, page_size: int = 20, unread: bool = False,
 @router.post("/read")
 def mark_read(ids: list[int] | None = Body(default=None, embed=True), p: Principal = Depends(get_principal),
               db: Session = Depends(get_db)):
-    q = update(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp")
+    q = update(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p))
     if ids:
         q = q.where(SysNotify.id.in_(ids))
     db.execute(q.values(read_status=True))

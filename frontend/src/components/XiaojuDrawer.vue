@@ -30,7 +30,7 @@
             </button>
           </el-tooltip>
           <el-tooltip content="新对话" placement="bottom">
-            <button type="button" class="dr-icon" :disabled="busy" aria-label="新对话" @click="newConversation">
+            <button type="button" class="dr-icon" :disabled="busy" aria-label="新对话" @click="composer?.cancelVoice(); newConversation()">
               <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11" /></svg>
             </button>
           </el-tooltip>
@@ -206,6 +206,7 @@ function send() {
 }
 function jumpPage(path) { visible.value = false; router.push(path) }
 function goFullScreen() {
+  composer.value?.cancelVoice()
   const sid = sessionId.value
   const from = route.fullPath
   assistant.draftTransfer = {
@@ -217,7 +218,7 @@ function goFullScreen() {
 }
 
 watch(visible, async (open) => {
-  if (!open) { businessMenu.value = false; composer.value?.stopVoice(); x.closePreview(); return }
+  if (!open) { businessMenu.value = false; composer.value?.cancelVoice(); x.closePreview(); return }
   fromPage.value = route.fullPath
   if (!initialized.value) {
     initialized.value = true

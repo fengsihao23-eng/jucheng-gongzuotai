@@ -466,11 +466,15 @@ def _(c: Ctx):
 
 # ---------- 项目部 ----------
 def _my_nodes(c: Ctx):
+    from app.services.milestone_notices import actionable_clause
     from app.services.project_service import visible_filter
-    return c.db.execute(select(BizProjectMilestone, BizProject).join(BizProject)
-                        .where(BizProject.is_deleted.is_(False), visible_filter(c.p), BizProjectMilestone.status != 3,
-                               (BizProjectMilestone.owner_id == c.p.id) | (BizProject.owner_id == c.p.id))
-                        .order_by(BizProjectMilestone.plan_date)).all()
+
+    query = select(BizProjectMilestone, BizProject).join(BizProject).where(
+        actionable_clause(), (BizProjectMilestone.owner_id == c.p.id) | (BizProject.owner_id == c.p.id))
+    scope = visible_filter(c.p)
+    if scope is not None:
+        query = query.where(scope)
+    return c.db.execute(query.order_by(BizProjectMilestone.plan_date)).all()
 
 
 @card("pm_my_nodes", "list", "我负责的项目节点", span=2, menu="projects")
@@ -632,10 +636,8 @@ def _(c: Ctx):
                                                          OaSubmission.period == wk))
         if not done:
             items.insert(0, {"text": f"本周周报（{wk}）尚未提交，截止周五", "level": "warn"})
-    from app.models import SysNotify
-    unread = c.db.scalar(select(func.count()).select_from(SysNotify).where(SysNotify.user_id == c.p.id,
-                                                                            SysNotify.channel == "inapp",
-                                                                            SysNotify.read_status.is_(False))) or 0
+    from app.api.notify import unread_count
+    unread = unread_count(c.db, c.p)
     if unread:
         items.append({"text": f"{unread} 条未读通知", "level": "info", "to": {"path": "/notifications"}})
     return {"items": items, "total": len(items), "summary": "暂无待办" if not items else None}

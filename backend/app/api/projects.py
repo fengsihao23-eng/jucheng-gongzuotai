@@ -261,6 +261,7 @@ class MilestoneIn(BaseModel):
     status: int | str | None = None
     progress_note: str | None = None
     seq: int | None = None
+    confirm_schedule: bool = False
 
 
 def _editable(db, code, p) -> BizProject:
@@ -279,7 +280,7 @@ def _ms(db, proj, mid) -> BizProjectMilestone:
 @router.get("/{code}/milestones")
 def milestones(code: str, p: Principal = Menu, db: Session = Depends(get_db)):
     proj = ps.get_project(db, code, p)
-    return ok([ps.ms_dict(m) for m in sorted(proj.milestones, key=lambda x: x.seq)])
+    return ok(ps.node_list(db, proj))
 
 
 @router.post("/{code}/milestones")
@@ -312,7 +313,7 @@ def reorder(code: str, ids: list[int] = Body(embed=True), p: Principal = Menu, d
     proj = _editable(db, code, p)
     ps.reorder_milestones(db, proj, ids, p.id)
     db.commit()
-    return ok([ps.ms_dict(m) for m in sorted(proj.milestones, key=lambda x: x.seq)])
+    return ok(ps.node_list(db, proj))
 
 
 @router.post("/{code}/milestones/{mid}/move")
@@ -322,7 +323,7 @@ def move(code: str, mid: int, direction: str = Body(embed=True), p: Principal = 
     proj = _editable(db, code, p)
     ps.move_milestone(db, proj, _ms(db, proj, mid), direction, p.id)
     db.commit()
-    return ok([ps.ms_dict(m) for m in sorted(proj.milestones, key=lambda x: x.seq)])
+    return ok(ps.node_list(db, proj))
 
 
 @router.get("/{code}/logs")

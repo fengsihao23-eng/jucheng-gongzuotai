@@ -5,7 +5,13 @@ WORKDIR /runtime
 COPY agent_runtime/package.json agent_runtime/package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund --registry=$NPM_REGISTRY
 
+FROM python:3.13-slim AS speech-model
+COPY scripts/fetch_voice_model.py /build/scripts/fetch_voice_model.py
+COPY voice-license/ /build/voice-license/
+RUN python /build/scripts/fetch_voice_model.py /opt/jucheng-speech
+
 FROM python:3.13-slim
+COPY --from=speech-model /opt/jucheng-speech/ /opt/jucheng-speech/
 # 国内构建可用 --build-arg 改镜像源（apt/pip），默认官方源
 ARG APT_MIRROR=
 ARG PIP_INDEX_URL=https://pypi.org/simple

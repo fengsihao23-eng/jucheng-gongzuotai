@@ -1,6 +1,6 @@
 """市场部 / 项目部定时任务。
 
-- project_milestone_scan  每日 09:00：节点到期/延期扫描标红（PRD 6.5），到期前 3 天提醒责任人，延期提醒责任人+项目经理
+- project_milestone_scan  每日 09:00：节点到期/延期扫描标红（PRD 6.5），到期前 3 天内提醒责任人一次，首次延期提醒责任人和项目经理
 - project_weekly_progress 每周一 09:00：给每个项目经理推送其负责项目的周进度，汇总推送市场部与总办
 - market_weekly_report    每周一 10:30：生成上周市场部重点项目周报，推送 SC-01/SC-02/ZB-01
 - market_monthly_report   每月 1 日 11:00：生成上月市场部重点项目月报
@@ -13,11 +13,11 @@ from app.core.deps import build_principal
 from app.core.timeutil import last_week, prev_month, today, week_no
 from app.jobs.registry import job
 from app.jobs.operations import FEEDBACK_CRON, FEEDBACK_SCHEDULE, _deliver
-from app.models import BizMilestoneLog, BizProject, BizProjectFollowSetting, BizProjectMilestone, KeyProjectTaskPlan, SysUser
-from app.services import key_projects, market_service, notify_service
+from app.models import BizMilestoneLog, BizProject, BizProjectMilestone, SysNotify, SysUser
+from app.services import key_projects, market_service, milestone_notices, notify_service
 from app.services import project_service as ps
 
-DUE_LEAD_DAYS = 3
+DUE_LEAD_DAYS = milestone_notices.LEAD_DAYS
 
 
 @job("key_project_feedback_reminders", "重点和一般项目任务反馈提醒", FEEDBACK_CRON, FEEDBACK_SCHEDULE,
@@ -36,49 +36,54 @@ def _day(params: dict) -> date:
 def project_milestone_scan(db, params: dict) -> dict:
     from app.core.timeutil import utcnow
     T = _day(params)
-    rows = db.execute(select(BizProjectMilestone, BizProject)
-                      .join(BizProject, BizProject.id == BizProjectMilestone.project_id)
-                      .outerjoin(KeyProjectTaskPlan, KeyProjectTaskPlan.milestone_id == BizProjectMilestone.id)
-                      .outerjoin(BizProjectFollowSetting, BizProjectFollowSetting.project_id == BizProject.id)
-                      .where(BizProject.is_deleted.is_(False), BizProject.status.in_([2, 3, 4]),
-                             or_(BizProject.is_key.is_(True), (KeyProjectTaskPlan.milestone_id.is_(None) &
-                                 BizProjectFollowSetting.paused.is_not(True))),
-                             BizProjectMilestone.status.in_([1, 2, 4]),
-                             BizProjectMilestone.plan_date.is_not(None))).all()
-    users = {u.id: u for u in db.scalars(select(SysUser))}
-    newly_delayed, due_soon = [], []
+    end = T + timedelta(days=DUE_LEAD_DAYS)
+    node = BizProjectMilestone
+    # 同一批排期先锁节点，提交队列以后再投递。正常重扫、强制重跑和多进程使用同一去重依据。
+    query = (select(node, BizProject).join(BizProject, BizProject.id == node.project_id)
+             .where(milestone_notices.actionable_clause(), BizProject.status.in_((2, 3, 4)),
+                    or_(BizProject.is_key.is_(True), ~milestone_notices.has_task_plan()),
+                    node.plan_date <= end,
+                    or_(node.status != 4, node.alert_flag.is_(False)))
+             .order_by(node.id).with_for_update(of=node).execution_options(populate_existing=True))
+    rows = db.execute(query).all()
+    prior = select(SysNotify).execution_options(include_removed_records=True).where(SysNotify.ref_type == "milestone",
+        SysNotify.ref_id.in_([str(m.id) for m, _ in rows]), SysNotify.msg_type.in_(milestone_notices.TYPES))
+    seen = {(n.msg_type, n.ref_id, n.user_id, milestone_notices.schedule(n)) for n in db.scalars(prior)}
+    notices = []
+    delayed = due = 0
     for m, proj in rows:
-        if m.plan_date < T and (m.status != 4 or not m.alert_flag):
+        if m.plan_date < T:
             before = ps._snap(m)
             m.status, m.alert_flag = 4, True
             db.add(BizMilestoneLog(project_id=proj.id, milestone_id=m.id, action="update", before=before,
                                    after=ps._snap(m), operator_id=None, source="system", created_at=utcnow()))
-            newly_delayed.append((m, proj))
-        elif m.status in (1, 2) and T <= m.plan_date <= T + timedelta(days=DUE_LEAD_DAYS):
-            due_soon.append((m, proj))
-    sent = 0
-    for m, proj in due_soon:
-        u = users.get(m.owner_id)
-        if u and not proj.is_key and key_projects.is_member(db, build_principal(u), proj):
-            notify_service.send(db, [u], "milestone_due", "项目节点即将到期",
-                                f"**{proj.name}**\n节点「{m.node_name}」计划 {m.plan_date} 完成，"
-                                f"剩余 {(m.plan_date - T).days} 天。\n岗位职责：{m.duty or '—'}",
-                                link=f"/projects/{proj.project_code}", ref_type="milestone", ref_id=str(m.id))
-            sent += 1
-    for m, proj in newly_delayed:
-        targets = {uid for uid in (m.owner_id, proj.owner_id) if uid}
-        us = [users[i] for i in targets if i in users and key_projects.is_member(db, build_principal(users[i]), proj)]
-        if us and not proj.is_key:
-            notify_service.send(db, us, "milestone_delay", "项目节点延期",
-                                f"**{proj.name}**（{proj.project_code}）\n<font color=\"warning\">节点「{m.node_name}」"
-                                f"计划 {m.plan_date} 未完成，已延期 {(T - m.plan_date).days} 天并标红。</font>\n"
-                                f"责任人：{users[m.owner_id].name if m.owner_id in users else '—'}；"
-                                f"进展：{m.progress_note or '请尽快更新进展'}",
-                                link=f"/projects/{proj.project_code}", ref_type="milestone", ref_id=str(m.id))
-            sent += len(us)
-    db.commit()
-    return {"rows": len(newly_delayed) + len(due_soon),
-            "message": f"新增延期 {len(newly_delayed)} 个，3 天内到期 {len(due_soon)} 个，提醒 {sent} 人次"}
+            delayed += 1
+            kind, title = milestone_notices.DELAY, "项目节点延期"
+            targets = {m.owner_id, proj.owner_id}
+            content = (f"{proj.name}（{proj.project_code}）\n节点「{m.node_name}」计划 {m.plan_date} 完成，已延期。\n"
+                       f"责任人：{m.owner.name if m.owner else '—'}；进展：{m.progress_note or '请尽快更新进展'}")
+        elif m.status in (1, 2):
+            due += 1
+            kind, title = milestone_notices.DUE, "项目节点即将到期"
+            targets = {m.owner_id}
+            content = f"{proj.name}\n节点「{m.node_name}」计划 {m.plan_date} 完成。\n岗位职责：{m.duty or '—'}"
+        else:
+            continue
+        if proj.is_key:
+            continue
+        users = []
+        for uid in targets - {None}:
+            if (kind, str(m.id), uid, m.plan_date) in seen:
+                continue
+            user = db.get(SysUser, uid)
+            if user and key_projects.is_member(db, build_principal(user), proj):
+                users.append(user)
+        if users:
+            notices.extend(notify_service.send(db, users, kind, title, content, defer=True,
+                link=f"/projects/{proj.project_code}?milestone={m.id}&plan_date={m.plan_date}",
+                ref_type="milestone", ref_id=str(m.id)))
+    result = _deliver(db, notices)
+    return {"rows": delayed + due, "message": f"新增延期 {delayed} 个，3 天内到期 {due} 个，新增提醒 {result['rows']} 人次"}
 
 
 @job("project_weekly_progress", "项目周进度推送", {"day_of_week": "mon", "hour": 9, "minute": 0}, "每周一 09:00",

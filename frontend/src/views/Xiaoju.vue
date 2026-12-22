@@ -362,12 +362,14 @@ function fillBusinessPrompt(prompt) {
 }
 function startNew() {
   if (composerBusy.value) return
+  composer.value?.cancelVoice()
   newConversation()
   sideOpen.value = false
   if (route.params.id) router.push({ name: 'xiaoju', query: route.query.from ? { from: route.query.from } : {} })
   nextTick(() => composer.value?.focus())
 }
 function openConv(id) {
+  if (id !== sessionId.value) composer.value?.cancelVoice()
   sideOpen.value = false
   if (id !== sessionId.value) router.push({ name: 'xiaoju', params: { id }, query: route.query.from ? { from: route.query.from } : {} })
 }

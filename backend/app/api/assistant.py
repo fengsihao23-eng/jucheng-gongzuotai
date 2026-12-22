@@ -20,6 +20,24 @@ def assistant_access(p: Principal = Depends(get_principal)):
 router = APIRouter(prefix="/assistant", tags=["小聚"], dependencies=[Depends(assistant_access)])
 
 
+@router.get("/voice/status")
+def voice_status():
+    from app.services import xiaoju_voice as voice
+    return ok({"available": voice.available(), "max_seconds": voice.MAX_SECONDS,
+               "engine": "SenseVoiceSmall · FunAudioLLM / FunASR, Alibaba Group · sherpa-onnx"},
+              headers={"Cache-Control": "no-store"})
+
+
+@router.post("/voice/transcribe")
+def transcribe_voice(file: UploadFile = File(...)):
+    from app.services import xiaoju_voice as voice
+    try:
+        payload = file.file.read(voice.MAX_BYTES + 1)
+    finally:
+        file.file.close()
+    return ok({"text": voice.transcribe(payload)}, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/catalog")
 def catalog(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     from app.services.xiaoju_service import runtime_info

@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     import_agent_timeout_seconds: int = 600
 
     # 小聚：Pi 核心在独立 Node 进程运行；主机接入能力仅向平台管理员开放。
+    assistant_voice_model_dir: Path = Path("/opt/jucheng-speech")
     assistant_host_access: bool = False
     assistant_host_home: Path = Path.home()
     assistant_node_bin: str = "node"

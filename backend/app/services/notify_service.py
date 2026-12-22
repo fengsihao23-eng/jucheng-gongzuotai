@@ -69,7 +69,7 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     from app.services.operations_notifications import TYPES as OPS_TYPES, eligible as ops_eligible
     from app.services.collection_followups import NOTICE_TYPES as COLLECTION_TYPES, eligible_notice as collection_eligible
     from app.services.collection_reminders import NOTICE as REMINDER_TYPE, OWNER_NOTICE, PAYMENT_NOTICE, eligible as reminder_eligible
-    from app.services import key_projects
+    from app.services import key_projects, milestone_notices
     from app.services.market_service import TEAM_SCOPED_REPORT_TYPES, can_read_project_report
     from app.services.task_feedback_deadlines import KEY_OVERDUE, PROJECT_OVERDUE
     project_checks = {
@@ -151,7 +151,8 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     for r in rows:
         # 带业务入口的提醒在首次投递和重试中使用同一格式。
         delivery_type = "textcard" if (r.msg_type in card_types or r.msg_type == RECORD_FOLLOWUP) and r.link else msg_type
-        groups.setdefault((delivery_type, r.title, r.content, r.link), []).append(r)
+        content = milestone_notices.display_content(r) if r.msg_type in milestone_notices.TYPES else r.content
+        groups.setdefault((delivery_type, r.title, content, r.link), []).append(r)
     try:
         provider = get_wecom()
     except Exception as exc:  # noqa: BLE001  凭证未配置等

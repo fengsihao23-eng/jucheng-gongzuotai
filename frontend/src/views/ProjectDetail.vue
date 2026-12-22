@@ -64,6 +64,9 @@
           <template #extra>
             <el-button v-if="d.can_edit" type="primary" size="small" @click="openNode()">新增节点</el-button>
           </template>
+          <p v-if="d.milestones.some(m => m.schedule_provisional)" class="schedule-note">
+            标有「排期待核对」的日期由系统按模板补齐，暂不发送到期或延期提醒。{{ d.can_edit ? '请核对责任人和计划日，已完成的节点可直接登记完成。' : '' }}
+          </p>
           <ol class="steps">
             <li v-for="(m, i) in d.milestones" :key="m.id" v-record-delete="nodeRemoval(m)" :class="['st-' + m.status, { alert: m.alert }]">
               <span class="node">{{ m.status === 3 ? '✓' : i + 1 }}</span>
@@ -71,7 +74,8 @@
                 <div class="jc-row between">
                   <div class="jc-row" style="gap: 8px">
                     <b class="nm">{{ m.node_name }}</b>
-                    <StatusPill :text="m.is_delayed ? '延期' : m.status_text" :tone="tone(m)" />
+                    <StatusPill v-if="m.schedule_provisional" text="排期待核对" />
+                    <StatusPill v-else :text="m.is_delayed ? '延期' : m.status_text" :tone="tone(m)" />
                     <StatusPill v-if="m.late_finished" text="延期完成" tone="down" />
                     <span v-if="m.days_left != null && m.days_left >= 0 && m.days_left <= 3" class="jc-warn jc-small">{{ m.days_left }} 天后到期</span>
                   </div>
@@ -82,7 +86,7 @@
                     </template>
                     <el-button v-if="plannedTasks.has(m.id)" link size="small" type="primary" @click="taskId = m.id">任务详情</el-button>
                     <template v-else-if="d.can_edit">
-                      <el-button link size="small" @click="openNode(m)">编辑</el-button>
+                      <el-button link size="small" @click="openNode(m)">{{ m.schedule_provisional ? '核对排期' : '编辑' }}</el-button>
                       <el-button v-if="m.status !== 3" link size="small" type="primary" @click="complete(m)">完成</el-button>
                       <el-button link size="small" type="danger" @click="remove(m)">删除</el-button>
                     </template>
@@ -165,7 +169,8 @@
     </template>
     <el-empty v-else-if="!loading" description="无法打开项目，请检查权限或重试"><el-button @click="load">重试</el-button></el-empty>
 
-    <el-drawer v-model="nodeDlg" :title="nodeForm.id ? '编辑节点' : '新增节点'" size="440px">
+    <el-drawer v-model="nodeDlg" :title="nodeForm.confirm_schedule ? '核对节点排期' : nodeForm.id ? '编辑节点' : '新增节点'" size="min(440px, 100vw)">
+      <p v-if="nodeForm.confirm_schedule" class="schedule-note">确认后将按实际计划日提醒责任人。同一排期只提醒一次，已完成的节点不提醒。</p>
       <el-form :model="nodeForm" label-position="top">
         <el-form-item label="节点名称" required><el-input v-model="nodeForm.node_name" /></el-form-item>
         <el-form-item label="责任人">
@@ -187,7 +192,7 @@
       </el-form>
       <template #footer>
         <el-button @click="nodeDlg = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveNode">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="saveNode">{{ nodeForm.confirm_schedule ? '确认排期并保存' : '保存' }}</el-button>
       </template>
     </el-drawer>
   </div>
@@ -295,7 +300,7 @@ async function openNode(m) {
   await ensureUsers()
   Object.keys(nodeForm).forEach((k) => delete nodeForm[k])
   Object.assign(nodeForm, m
-    ? { id: m.id, node_name: m.node_name, owner_id: m.owner_id, duty: m.duty, plan_date: m.plan_date, finish_date: m.finish_date, status: m.status === 4 ? 2 : m.status, progress_note: m.progress_note }
+    ? { id: m.id, confirm_schedule: Boolean(m.schedule_provisional), node_name: m.node_name, owner_id: m.owner_id, duty: m.duty, plan_date: m.plan_date, finish_date: m.finish_date, status: m.status === 4 ? 2 : m.status, progress_note: m.progress_note }
     : { node_name: '', owner_id: d.value.owner_id, duty: '', plan_date: null, finish_date: null, status: 1, seq: d.value.milestones.length + 1, progress_note: '' })
   nodeDlg.value = true
 }
@@ -304,6 +309,9 @@ async function saveNode() {
   saving.value = true
   try {
     const { id, ...body } = nodeForm
+    if (body.confirm_schedule && body.status !== 3 && !body.finish_date && (!body.owner_id || !body.plan_date)) {
+      return ElMessage.warning('请先核对责任人和计划日')
+    }
     if (body.status !== 3 && !body.finish_date) body.finish_date = null
     if (id) await api.put(`/projects/${code}/milestones/${id}`, body)
     else await api.post(`/projects/${code}/milestones`, body)
@@ -373,6 +381,7 @@ onMounted(() => {
 .layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .jc-grid.task-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.schedule-note { margin: 0 0 16px; padding: 10px 12px; font-size: 13px; line-height: 1.7; color: var(--jc-ink-2); background: var(--jc-surface-2); border-radius: 8px; }
 .steps { list-style: none; margin: 0; padding: 0; }
 .steps li { position: relative; display: flex; gap: 14px; padding: 0 0 18px; }
 .steps li::before { content: ''; position: absolute; left: 13px; top: 28px; bottom: 0; width: 1px; background: var(--jc-line); }

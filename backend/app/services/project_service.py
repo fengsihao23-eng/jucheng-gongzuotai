@@ -105,39 +105,41 @@ def _uname(u: SysUser | None) -> str | None:
 def ms_delayed(m: BizProjectMilestone, T: date | None = None) -> bool:
     """当前是否处于延期（未完成且已过计划日 / 状态=延期）。"""
     T = T or today()
+    if m.finish_date:
+        return False
     if m.status == 4:
         return True
     return m.status in (1, 2) and m.plan_date is not None and m.plan_date < T
 
 
-def ms_dict(m: BizProjectMilestone, T: date | None = None) -> dict:
+def ms_dict(m: BizProjectMilestone, T: date | None = None, *, provisional=False) -> dict:
     T = T or today()
-    delayed = ms_delayed(m, T)
-    return {"id": m.id, "project_id": m.project_id, "seq": m.seq, "node_name": m.node_name,
+    delayed = not provisional and ms_delayed(m, T)
+    return {"id": m.id, "schedule_provisional": provisional, "project_id": m.project_id, "seq": m.seq, "node_name": m.node_name,
             "owner_id": m.owner_id, "owner_name": _uname(m.owner), "duty": m.duty,
             "plan_date": m.plan_date, "finish_date": m.finish_date, "status": m.status,
             "status_text": MILESTONE_STATUS.get(m.status), "alert_flag": bool(m.alert_flag),
             "is_delayed": delayed, "late_finished": m.status == 3 and bool(m.alert_flag),
-            "alert": delayed or bool(m.alert_flag), "progress_note": m.progress_note,
-            "days_left": (m.plan_date - T).days if m.plan_date and m.status != 3 else None}
+            "alert": not provisional and (delayed or bool(m.alert_flag)), "progress_note": m.progress_note,
+            "days_left": (m.plan_date - T).days if not provisional and m.plan_date and m.status != 3 and not m.finish_date else None}
 
 
-def progress_stats(project: BizProject, T: date | None = None) -> dict:
+def progress_stats(project: BizProject, T: date | None = None, *, provisional=()) -> dict:
     T = T or today()
     ms = list(project.milestones)
     done = sum(1 for m in ms if m.status == 3)
-    delayed = sum(1 for m in ms if ms_delayed(m, T))
+    delayed = sum(1 for m in ms if m.id not in provisional and ms_delayed(m, T))
     late_done = sum(1 for m in ms if m.status == 3 and m.alert_flag)
     cur = next((m for m in sorted(ms, key=lambda x: x.seq) if m.status != 3), None)
     return {"total_nodes": len(ms), "done_nodes": done, "progress": round(done / len(ms), 4) if ms else 0,
             "delayed_nodes": delayed, "late_finished_nodes": late_done,
             "current_node": cur.node_name if cur else ("已全部完成" if ms else None),
             "current_node_status": cur.status if cur else None,
-            "current_node_delayed": bool(cur and ms_delayed(cur, T)),
-            "current_node_plan": cur.plan_date if cur else None}
+            "current_node_delayed": bool(cur and cur.id not in provisional and ms_delayed(cur, T)),
+            "current_node_plan": cur.plan_date if cur and cur.id not in provisional else None}
 
 
-def project_brief(db: Session, project: BizProject, T: date | None = None, money: dict | None = None) -> dict:
+def project_brief(db: Session, project: BizProject, T: date | None = None, money: dict | None = None, *, provisional=()) -> dict:
     T = T or today()
     mk = db.get(SysUser, project.market_owner_id) if project.market_owner_id else None
     d = {"id": project.id, "project_code": project.project_code, "name": project.name,
@@ -149,7 +151,7 @@ def project_brief(db: Session, project: BizProject, T: date | None = None, money
          "budget_amount": project.budget_amount, "contract_amount": project.contract_amount,
          "start_date": project.start_date, "plan_end_date": project.plan_end_date,
          "bid_deadline": project.bid_deadline, "milestone_template": project.milestone_template,
-         "remark": project.remark, **progress_stats(project, T)}
+         "remark": project.remark, **progress_stats(project, T, provisional=provisional)}
     if money is not None:
         d.update(money)
     return d
@@ -242,13 +244,15 @@ def list_projects(db: Session, p, *, status: int | None = None, business_line: s
         kw = f"%{keyword}%"
         q = q.where(or_(BizProject.name.ilike(kw), BizProject.project_code.ilike(kw), BizProject.customer_name.ilike(kw)))
     rows = db.scalars(q.order_by(BizProject.is_key.desc(), BizProject.project_code)).unique().all()
+    from app.services.milestone_notices import provisional_ids
+    provisional = provisional_ids(db, rows)
     T = today()
     if ledger_team_only:
         from app.services.key_projects import brief
 
-        return [brief(db, row, False, day=T) for row in rows]
+        return [brief(db, row, False, day=T, provisional=provisional) for row in rows]
     money = money_summary(db, [r.project_code for r in rows])
-    items = [project_brief(db, r, T, money.get(r.project_code)) for r in rows]
+    items = [project_brief(db, r, T, money.get(r.project_code), provisional=provisional) for r in rows]
     if scope == "pipeline" and items and p and p.has_menu("opportunities"):
         from app.models import BizOpportunity
         from app.services import opportunity_service as opp
@@ -307,6 +311,10 @@ def ensure_nodes(db: Session, project: BizProject, start: date | None = None) ->
     if nodes and nodes[-1].plan_date and not project.plan_end_date:
         project.plan_end_date = nodes[-1].plan_date
     db.flush()
+    # 新补录节点明确记录来源。系统自行计算的排期须由业务人员维护后再提醒。
+    for node in nodes:
+        _log(db, project.id, node.id, "create", None, _snap(node), None, "system")
+    db.flush()
     return nodes
 
 
@@ -339,6 +347,13 @@ def create_project(db: Session, data: dict, operator_id: int | None, source: str
     return p
 
 
+def node_list(db, proj, *, provisional=None):
+    from app.services.milestone_notices import provisional_ids
+    if provisional is None:
+        provisional = provisional_ids(db, [proj])
+    return [ms_dict(m, provisional=m.id in provisional) for m in sorted(proj.milestones, key=lambda x: x.seq)]
+
+
 def project_detail(db: Session, proj: BizProject, p=None) -> dict:
     from app.services.feedback_attachments import by_record
 
@@ -348,9 +363,11 @@ def project_detail(db: Session, proj: BizProject, p=None) -> dict:
     attachments = by_record(db, BizProjectFeedback, (row.id for row in fb))
     money = contract_detail(db, proj.project_code)
     prof = profit_of(db, proj.project_code, T, p)
-    d = project_brief(db, proj, T)
+    from app.services.milestone_notices import provisional_ids
+    provisional = provisional_ids(db, [proj])
+    d = project_brief(db, proj, T, provisional=provisional)
     d.update({
-        "milestones": [ms_dict(m, T) for m in sorted(proj.milestones, key=lambda x: x.seq)],
+        "milestones": node_list(db, proj, provisional=provisional),
         "money": money, "profit": prof,
         "feedbacks": [feedback_dict(f, attachments[f.id]) for f in fb],
         "logs": milestone_logs(db, proj, limit=100),
@@ -481,6 +498,10 @@ def edit_milestone(db: Session, proj: BizProject, m: BizProjectMilestone, data: 
     if not from_task:
         _ensure_workflow_node(db, proj, m)
     before = _snap(m)
+    if data.get("confirm_schedule") and data.get("status") != 3 and not data.get("finish_date"):
+        if not data.get("owner_id") or not data.get("plan_date"):
+            raise bad_request("请先核对责任人和计划日")
+        _require_team_owner(db, proj, data["owner_id"])
     if "owner_id" in data and data["owner_id"] != m.owner_id:
         _require_team_owner(db, proj, data["owner_id"])
     if "node_name" in data and data["node_name"] is not None:
@@ -501,6 +522,10 @@ def edit_milestone(db: Session, proj: BizProject, m: BizProjectMilestone, data: 
             m.finish_date = None
     apply_status_rules(m)
     after = _snap(m)
+    if before == after and data.get("confirm_schedule") and m.plan_date:
+        from app.services.milestone_notices import provisional_ids
+        if m.id in provisional_ids(db, [proj]):
+            _log(db, proj.id, m.id, "update", before, after, operator_id, source)
     if before != after:
         action = "complete" if m.status == 3 and before["status"] != 3 else "update"
         _log(db, proj.id, m.id, action, before, after, operator_id, source)
@@ -647,10 +672,12 @@ def weekly_progress(db: Session, projects: list[BizProject], week: str | None = 
     ws, we = week_range(week) if week else week_range(ref=today())
     nws, nwe = ws + timedelta(days=7), we + timedelta(days=7)
     T = today()
+    from app.services.milestone_notices import provisional_ids
+    provisional = provisional_ids(db, projects)
     rows = []
     for proj in projects:
-        ms = sorted(proj.milestones, key=lambda x: x.seq)
-        rows.append({**project_brief(db, proj, T),
+        ms = sorted((m for m in proj.milestones if m.id not in provisional), key=lambda x: x.seq)
+        rows.append({**project_brief(db, proj, T, provisional=provisional),
                      "done": [ms_dict(m, T) for m in ms if m.finish_date and ws <= m.finish_date <= we],
                      "doing": [ms_dict(m, T) for m in ms if m.status == 2 and not ms_delayed(m, T)],
                      "delayed": [ms_dict(m, T) for m in ms if ms_delayed(m, T)],

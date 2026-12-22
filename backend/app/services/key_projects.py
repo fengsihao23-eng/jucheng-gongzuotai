@@ -381,22 +381,15 @@ def eligible_assignment(db, notice):
 
 
 def eligible_workflow_notice(db, notice):
-    if not (notice.ref_id or "").isdigit():
-        return False
-    if notice.ref_type == "milestone":
-        item = db.get(BizProjectMilestone, int(notice.ref_id))
-        if not item or item.status == 3:
-            return False
-        project_id = item.project_id
-    elif notice.ref_type == "project_weekly":
-        project_id = int(notice.ref_id)
-    else:
+    from app.services import milestone_notices
+
+    if notice.msg_type in milestone_notices.TYPES:
+        return milestone_notices.eligible(db, notice)
+    if notice.ref_type != "project_weekly" or not (notice.ref_id or "").isdigit():
         return False
     user = db.get(SysUser, notice.user_id)
-    row = db.get(BizProject, project_id)
-    if not user or not row or row.status == 5 or not is_member(db, build_principal(user), row):
-        return False
-    return notice.ref_type == "project_weekly" or (not is_paused(db, row) and notice.user_id in {item.owner_id, row.owner_id})
+    row = db.get(BizProject, int(notice.ref_id))
+    return bool(user and row and row.status != 5 and is_member(db, build_principal(user), row))
 
 
 def task(db, row, ident):
@@ -659,8 +652,8 @@ def detail(db, p, code, period="", *, is_key=True):
             "financials": financials(db, row, period) if standard else None}
 
 
-def brief(db, row, standard, *, day=None, money=None):
-    result = ps.project_brief(db, row, day, money if standard else None)
+def brief(db, row, standard, *, day=None, money=None, provisional=()):
+    result = ps.project_brief(db, row, day, money if standard else None, provisional=provisional)
     if not standard:
         result.pop("budget_amount", None)
         result.pop("contract_amount", None)
@@ -676,10 +669,14 @@ def _notice_task(db, notice):
     if not item or not u or u.is_deleted or u.status != 1:
         return None
     row = db.get(BizProject, item.project_id)
-    if not row or row.is_deleted or row.status == 5 or item.status == 3:
+    if not row or row.is_deleted or row.status == 5 or item.status == 3 or item.finish_date:
         return None
     if row.is_key != (notice.ref_type != GENERAL_REF):
         return None
+    if row.is_key and not db.get(Plan, item.id):
+        from app.services.milestone_notices import provisional_ids
+        if item.id in provisional_ids(db, [row]):
+            return None
     p = build_principal(u)
     if is_paused(db, row) or not is_member(db, p, row):
         return None
@@ -721,7 +718,7 @@ def scan_feedback_deadlines(db, at):
         .join(BizProject, BizProject.id == BizProjectMilestone.project_id).outerjoin(BizProjectFollowSetting, BizProjectFollowSetting.project_id == BizProject.id)
         .where(BizProject.is_deleted.is_(False), BizProject.status != 5,
             BizProjectFollowSetting.paused.is_not(True),
-            BizProjectMilestone.status != 3, BizProjectMilestone.owner_id.is_not(None),
+            BizProjectMilestone.status != 3, BizProjectMilestone.finish_date.is_(None), BizProjectMilestone.owner_id.is_not(None),
             Plan.feedback_due_at < at, Plan.feedback_requested_at.is_not(None), ~has_feedback))
     notices = []
     for plan, item, row in tasks:

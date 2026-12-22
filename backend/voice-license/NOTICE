@@ -1,0 +1,11 @@
+SenseVoiceSmall by the FunAudioLLM / FunASR team, Alibaba Group
+Copyright © [2023-2028] [Alibaba Group]. All rights reserved.
+Model source https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+Project https://github.com/FunAudioLLM/SenseVoice
+License https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE
+License clarification https://github.com/QwenAudio/Fun-ASR/issues/99#issuecomment-4494731741
+ONNX INT8 conversion distributed by k2-fsa
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
+SHA256 7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e
+sherpa-onnx runtime by k2-fsa, Apache License 2.0
+https://github.com/k2-fsa/sherpa-onnx

@@ -1,15 +1,28 @@
-<!-- 小聚旗舰输入框：自动增高、拖拽/粘贴文件、实时中文语音输入、7 款旗舰模型与思考深度、发送/停止。Enter 发送，Shift+Enter 换行。 -->
+<!-- 小聚旗舰输入框：自动增高、拖拽/粘贴文件、中文语音输入、7 款旗舰模型与思考深度、发送/停止。Enter 发送，Shift+Enter 换行。 -->
 <template>
   <form class="composer" :class="{ drag, large: hero, recording: voice.listening.value }" @submit.prevent="send" @dragover.prevent="drag = true" @dragleave.self="drag = false" @drop.prevent="onDrop">
-    <!-- 实时语音输入识别字幕条 -->
-    <div v-if="voice.listening.value" class="voice-bar" role="status" aria-live="polite">
-      <span class="voice-waves" aria-hidden="true"><i /><i /><i /><i /></span>
+    <div v-if="voice.busy.value" class="voice-bar" role="status" aria-live="polite">
+      <span v-if="voice.listening.value" class="voice-waves" aria-hidden="true"><i /><i /><i /><i /></span>
+      <i v-else class="spin" aria-hidden="true" />
       <span class="voice-text">
-        <template v-if="voice.interimText.value">{{ voice.interimText.value }}</template>
-        <template v-else>正在聆听中文语音（{{ formatDuration(voice.durationSec.value) }}）… 请直接说出你的需求</template>
+        <template v-if="voice.status.value === 'starting'">正在启用麦克风…</template>
+        <template v-else-if="voice.status.value === 'transcribing'">正在转文字…</template>
+        <template v-else-if="voice.interimText.value">{{ voice.interimText.value }}</template>
+        <template v-else>录音中 {{ formatDuration(voice.durationSec.value) }}</template>
       </span>
-      <button type="button" class="voice-done" @click="stopVoice">完成语音</button>
+      <button type="button" class="voice-cancel" aria-label="取消语音输入" @click="voice.cancel">取消</button>
+      <button v-if="voice.listening.value" type="button" class="voice-done" aria-label="完成语音" @click="stopVoice">完成</button>
     </div>
+    <small v-if="voice.listening.value && !voice.interimText.value" class="voice-help">最长 {{ voice.limit.value }} 秒 · 转写后请核对，不会自动发送</small>
+    <div v-if="voice.errorMessage.value" class="voice-notice" role="alert">
+      <span>{{ voice.errorMessage.value }}</span>
+      <button type="button" aria-label="关闭语音提示" @click="voice.cancel">×</button>
+      <div>
+        <button v-if="voice.canImport.value" type="button" @click="audioFile?.click()">选择录音转文字</button>
+        <button type="button" @click="voice.cancel(); box?.focus()">改用键盘听写</button>
+      </div>
+    </div>
+    <input v-if="voice.errorMessage.value && voice.canImport.value" ref="audioFile" type="file" accept="audio/*" hidden aria-label="选择录音文件" @change="chooseAudio" />
 
     <div v-if="x.reference" class="citation">
       <button type="button" @click="x.openPreview(x.reference.file)">引用 · {{ x.reference.file.filename }} {{ x.reference.location }}</button>
@@ -41,8 +54,8 @@
         class="tool voice-btn"
         :class="{ active: voice.listening.value }"
         :disabled="disabled"
-        :title="voice.listening.value ? '点击停止语音输入' : '语音输入（中文普通话实时转文字）'"
-        :aria-label="voice.listening.value ? '停止语音输入' : '开始语音输入'"
+        :title="voice.busy.value ? voiceLabel : '语音输入（普通话转文字）'"
+        :aria-label="voiceLabel"
         :aria-pressed="voice.listening.value"
         @click="toggleVoice"
       >
@@ -53,7 +66,6 @@
         <svg v-else viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
           <rect x="5.5" y="5.5" width="9" height="9" rx="2" />
         </svg>
-        <span v-if="voice.listening.value" class="voice-sec jc-num">{{ formatDuration(voice.durationSec.value) }}</span>
       </button>
 
       <!-- 7 款旗舰模型 + 思考深度下拉 -->
@@ -100,7 +112,7 @@
       <button v-if="executing" type="button" :disabled="x.cancelling" class="send stop" title="停止" aria-label="停止执行" @click="$emit('stop')">
         <span class="sq" />
       </button>
-      <button v-if="!executing || model.trim()" type="submit" class="send" :disabled="disabled || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
+      <button v-if="!executing || model.trim()" type="submit" class="send" :disabled="disabled || voice.busy.value || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
         <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 15.5v-11M5.5 9L10 4.5 14.5 9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
@@ -133,6 +145,7 @@ const emit = defineEmits(['send', 'stop', 'attach', 'files', 'remove', 'options'
 
 const box = ref()
 const drag = ref(false)
+const audioFile = ref()
 
 const x = inject('xiaoju')
 const filePrompts = computed(() => [
@@ -146,7 +159,10 @@ const voice = useVoiceInput({
   onFinalText: (chunk) => {
     const cur = model.value || ''
     const sep = cur && !/[\s，。！？、；：]$/.test(cur) ? ' ' : ''
-    model.value = `${cur}${sep}${chunk}`
+    const value = `${cur}${sep}${chunk}`
+    const max = props.executing ? 4000 : 16000
+    model.value = value.slice(0, Math.max(max, cur.length))
+    if (value.length > max) voice.errorMessage.value = '已达到输入长度上限，超出的语音文字未填入。'
     nextTick(() => { grow(); box.value?.focus() })
   },
 })
@@ -179,8 +195,16 @@ function formatDuration(sec) {
   return `${m}:${s}`
 }
 
+const voiceLabel = computed(() => voice.listening.value ? '停止语音输入' : voice.busy.value ? '取消转写' : '开始语音输入')
 function toggleVoice() { voice.toggle() }
-function stopVoice() { voice.stop(); nextTick(() => box.value?.focus()) }
+function stopVoice() { voice.stop() }
+function chooseAudio(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!props.disabled) voice.importRecording(file)
+}
+watch(() => x.sessionId, voice.cancel, { flush: 'sync' })
+watch(() => x.restoring, value => { if (value) voice.cancel() }, { flush: 'sync' })
 
 function grow() {
   const el = box.value
@@ -197,7 +221,7 @@ function onEnter(e) {
 }
 function send() {
   if (voice.listening.value) { stopVoice(); return }
-  if (model.value.trim() && !props.disabled) emit('send')
+  if (!voice.busy.value && model.value.trim() && !props.disabled) emit('send')
 }
 function onDrop(e) { drag.value = false; if (props.canAttach && e.dataTransfer?.files?.length) emit('files', e.dataTransfer.files) }
 function onPaste(e) {
@@ -209,7 +233,7 @@ function onOption(c) {
   if (c.model) selectedModel.value = c.model
   emit('options')
 }
-defineExpose({ focus: () => box.value?.focus(), toggleVoice, stopVoice })
+defineExpose({ focus: () => box.value?.focus(), toggleVoice, stopVoice, cancelVoice: voice.cancel })
 </script>
 
 <style scoped>
@@ -242,6 +266,16 @@ defineExpose({ focus: () => box.value?.focus(), toggleVoice, stopVoice })
 .voice-waves i:nth-child(4) { animation-delay: .45s; }
 @keyframes wave { 0%, 100% { height: 5px; opacity: .55; } 50% { height: 14px; opacity: 1; } }
 .voice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-cancel { flex-shrink: 0; padding: 4px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
+.voice-help { margin: -5px 0 0; color: var(--jc-ink-3); font-size: 12px; }
+.voice-notice {
+  display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 6px; padding: 10px 12px; font-size: 13px;
+  line-height: 1.5; color: var(--jc-ink-2); background: var(--jc-surface-2); border-radius: 12px; overflow-wrap: anywhere;
+}
+.voice-notice div { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 15px; }
+.voice-notice button { background: none; border: none; padding: 2px 0; color: var(--jc-brand); font: inherit; cursor: pointer; }
+.voice-notice > button { align-self: start; font-size: 19px; line-height: 1; color: var(--jc-ink-3); }
+.voice-bar .spin { flex-shrink: 0; }
 .voice-done {
   flex-shrink: 0; padding: 3px 10px; border: 0; border-radius: 999px;
   background: #d64545; color: #fff; font: inherit; font-size: 11.5px; cursor: pointer;
@@ -265,7 +299,6 @@ textarea::placeholder { color: var(--jc-ink-3); }
   background: #fdf2f2; color: #d64545; padding: 0 10px;
   box-shadow: inset 0 0 0 1px #f2bcbc;
 }
-.voice-sec { font-size: 11.5px; font-weight: 600; }
 .chip {
   padding: 0 9px; max-width: 100%; min-width: 0;
   background: var(--jc-surface-2); border: 1px solid var(--jc-line-2);
