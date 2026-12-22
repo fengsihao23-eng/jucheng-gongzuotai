@@ -66,7 +66,14 @@ def cohort(db, source):
             or row.import_id == last_batch[row.source_sheet]]
 
 
-def prepare(db, source, tabs):
+def _index_bank_project(projects, row):
+    # The project can be filled in after posting. It is deliberately separate
+    # from the transaction identity and the original accounting values.
+    if projects is not None and row["values"].get("project"):
+        projects[row["identity"]] = [row["sheet"], row["row"], row["values"]["project"]]
+
+
+def prepare(db, source, tabs, *, bank_projects=None):
     rows, sheets, placeholders = online.prepared_rows(source, tabs)
     old_rows = cohort(db, source)
     entries = {entry.id: entry for entry in old_rows}
@@ -111,6 +118,8 @@ def prepare(db, source, tabs):
                 note(row["sheet"], row["row"], "已入账的同一编号在原表有差异，请核对")
             elif prior.online_source_id is None:
                 counts["verified_legacy"] += 1
+            else:
+                _index_bank_project(bank_projects, row)
         elif identity in occupied:
             counts["existing"] += 1
             if occupied[identity] not in entries:
@@ -169,7 +178,8 @@ def prepare(db, source, tabs):
 
 def publish(db, source, version, tabs, *, first=False):
     ledger.lock_ledger(db)
-    additions, summary = prepare(db, source, tabs)
+    bank_projects = {} if source.kind == "bank_receipt" else None
+    additions, summary = prepare(db, source, tabs, bank_projects=bank_projects)
     counts = summary["counts"]
     if first and not counts.get("verified_legacy"):
         raise conflict("在线文档还未与原导入批次核对出一致记录，无法启用自动入账")
@@ -182,6 +192,7 @@ def publish(db, source, version, tabs, *, first=False):
         db.add(batch)
         db.flush()
         for row, sheet_id in additions:
+            _index_bank_project(bank_projects, row)
             entry = FinLedgerEntry(import_id=batch.id, source_sheet=row["sheet"], source_row=row["row"], kind=source.kind)
             ledger.apply_entry_values(entry, row)
             entry.online_source_id = source.id
@@ -190,7 +201,8 @@ def publish(db, source, version, tabs, *, first=False):
             db.add(entry)
 
     source.checked_at = source.synced_at = utcnow()
-    source.source_version, source.last_error, source.summary = version, None, summary
+    source.source_version, source.last_error = version, None
+    source.summary = {**summary, "bank_projects": bank_projects} if bank_projects is not None else summary
     log_op(db, source.reader_id, "finance_ledger.online_sync", "fin_ledger_online_source", source.id,
            after={"version": version, **counts})
     return summary
@@ -201,12 +213,22 @@ def refresh(db, ident):
     if not source or not source.enabled:
         return {}
     previous = source.source_version
-    version, tabs = online.read(db, source)
+    # Existing installations also need the latest labels when the document
+    # revision has not changed since the last accounting sync.
+    backfill = bool(previous and source.kind == "bank_receipt" and "bank_projects" not in source.summary)
+    version, tabs = online.read(db, source, force=backfill)
     db.refresh(source, with_for_update=True)
     if not source.enabled or source.source_version != previous:
         db.rollback()
         return {}
-    if tabs is None:
+    if tabs is not None and backfill and version == previous:
+        ledger.lock_ledger(db)
+        projects = {}
+        prepare(db, source, tabs, bank_projects=projects)
+        source.summary = {**source.summary, "bank_projects": projects}
+        source.checked_at, source.last_error = utcnow(), None
+        summary = {}
+    elif tabs is None:
         source.checked_at, source.last_error = utcnow(), None
         summary = {}
     else:
@@ -241,9 +263,13 @@ def scheduled(db, source_id=None):
             + (f"，读取失败 {len(failures)} 份，沿用上次数据" if failures else "")}
 
 
+def public_summary(source):
+    return {key: value for key, value in source.summary.items() if key != "bank_projects"}
+
+
 def source_views(db, kind):
     return [{"title": source.title, "url": source_url(source), "enabled": source.enabled,
              "checked_at": source.checked_at, "synced_at": source.synced_at, "source_version": source.source_version,
-             "interval_minutes": SYNC_MINUTES, "last_error": source.last_error, "summary": source.summary}
+             "interval_minutes": SYNC_MINUTES, "last_error": source.last_error, "summary": public_summary(source)}
             for source in db.scalars(select(FinLedgerOnlineSource).where(FinLedgerOnlineSource.kind == kind)
                                     .order_by(FinLedgerOnlineSource.id))]

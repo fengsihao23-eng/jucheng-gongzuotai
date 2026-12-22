@@ -131,7 +131,7 @@ def monthly(wb, year, *, db=None, principal=None):
         rows.append({"month": period, "sign_amount": sign["amount"], "sign_count": sign["count"],
                      "pay_amount": pay["amount"], "pay_count": pay["count"]})
     return {"year": year, "months": rows, "source_revision": wb.revision,
-            "note": "签约按经营业绩对应年度来源及原表日期统计；回款仅展示原表有明确月度进度并核对一致的月份",
+            "note": "签约按经营业绩对应年度来源及原表日期统计。回款按核实后的月度到账明细统计。",
             "totals": {"sign_amount": sum((r["sign_amount"] or Decimal(0) for r in rows), Decimal(0)),
                        "sign_count": sum(r["sign_count"] for r in rows),
                        "pay_amount": sum((r["pay_amount"] for r in rows if r["pay_amount"] is not None), Decimal(0))

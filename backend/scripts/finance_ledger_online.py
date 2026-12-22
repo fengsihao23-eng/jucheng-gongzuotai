@@ -54,7 +54,7 @@ def configure(db, args):
     else:
         db.refresh(source, with_for_update=True)
         if source.source_version == version and source.enabled:
-            return {"revision": version, "title": source.title, "enabled": True, **source.summary}
+            return {"revision": version, "title": source.title, "enabled": True, **sync.public_summary(source)}
     summary = sync.publish(db, source, version, tabs, first=source.source_version is None)
     source.enabled = True
     db.commit()

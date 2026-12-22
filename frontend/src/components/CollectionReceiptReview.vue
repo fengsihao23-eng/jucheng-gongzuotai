@@ -20,7 +20,8 @@
         <article v-for="item in result.items" :key="item.key" class="review-item">
           <div class="review-heading">
             <strong>{{ item.name || item.reason }}</strong>
-            <el-tag v-if="item.decision" type="success" effect="plain" size="small">已处理</el-tag>
+            <el-tag v-if="item.automatic" type="success" effect="plain" size="small">已自动处理</el-tag>
+            <el-tag v-else-if="item.decision" type="success" effect="plain" size="small">已处理</el-tag>
           </div>
           <div class="jc-small jc-muted">{{ [item.customer, item.sheet_name, item.cells.join('、')].filter(Boolean).join(' · ') }}</div>
           <p v-if="item.name" class="jc-small jc-muted">{{ item.reason }}</p>
@@ -38,7 +39,11 @@
               </li>
             </ul>
           </div>
-          <div v-if="item.decision" class="decision-note">
+          <div v-if="item.automatic" class="decision-note">
+            <strong>已采用逐笔合计</strong>
+            <p>{{ item.automatic.count }} 笔回款均有到账依据。{{ evidenceText(item.automatic) }}</p>
+          </div>
+          <div v-else-if="item.decision" class="decision-note">
             <strong>{{ actionNames[item.decision.action] }}</strong>
             <div v-for="(payment, index) in item.decision.payments" :key="index">
               {{ payment.date }} · {{ money(payment.amount) }} 元
@@ -76,14 +81,14 @@
             </div>
           </el-form>
           <div v-else-if="result.can_manage" class="review-actions">
-            <el-button v-if="item.decision" link type="primary" :disabled="saving" @click="edit(item, 'reopen')">
+            <el-button v-if="item.decision || item.automatic" link type="primary" :disabled="saving" @click="edit(item, 'reopen')">
               重新打开
             </el-button>
             <el-button v-for="action in item.decision ? [] : item.actions" :key="action" :disabled="saving"
               :type="action === 'exclude' ? 'default' : 'primary'" @click="edit(item, action)">
               {{ actionNames[action] }}
             </el-button>
-            <p v-if="!item.decision && !item.actions.length" class="jc-small jc-muted">
+            <p v-if="!item.decision && !item.automatic && !item.actions.length" class="jc-small jc-muted">
               {{ item.kind === 'layout' ? '请在企微原表修正列后同步。' : '请先处理明细疑点，或在企微原表修正合计。' }}
             </p>
           </div>
@@ -112,6 +117,13 @@ const outsideMonth = day => isoDay(day).slice(0, 7) !== month.value || isoDay(da
 const canSubmit = computed(() => editing.value?.reason && editing.value.payments.every(payment =>
   payment.date && /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(payment.amount) && Number(payment.amount) > 0))
 let request = 0
+
+function evidenceText({ count, bank_count }) {
+  const sources = []
+  if (bank_count) sources.push(`${bank_count} 笔匹配银行明细`)
+  if (count > bank_count) sources.push(`${count - bank_count} 笔通过合同收款记录核实`)
+  return sources.join('，') + '。'
+}
 
 async function load() {
   const id = ++request

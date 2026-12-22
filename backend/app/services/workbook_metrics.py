@@ -11,6 +11,7 @@ from decimal import Decimal
 from sqlalchemy.orm import object_session
 
 from app.core.response import bad_request
+from app.core.timeutil import today
 from app.services import business_workbook as source, collection_receipt_review as review
 
 
@@ -218,6 +219,10 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
         events, clues = [(None, numeric)], []
     else:
         events, clues = _progress_evidence(text, period, confirmed, sheet.display(number, note_col))
+        if not events and len(clues) == 1 and len(confirmed) == 1:
+            when, value = clues[0]
+            if value == Decimal(confirmed[0]["amount"]) and (not when or when == confirmed[0]["date"]):
+                events, clues = [(confirmed[0]["date"], value)], []
     matches = review.match(events + clues, bank_rows)
     payments, evidence = [], {}
     for index, (clue, bank) in enumerate(zip(events + clues, matches)):
@@ -229,6 +234,22 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
             payments.append(clue)
     unresolved = [clue for clue, match in zip(clues, matches[len(events):]) if match is None]
     return list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence)), unresolved
+
+
+def _single_payment_matches(text, note, period, event):
+    """A cumulative received value is usable only when the actual remark identifies that payment."""
+    events, clues = _progress_evidence(text, period, [], note)
+    if len(events) + len(clues) != 1:
+        return False
+    when, value = (events or clues)[0]
+    if value != event[1] or (when and when != event[0]):
+        return False
+    # A yearless note can agree with the posted day. Never assign that year
+    # to an unrelated old instalment or a contradictory receipt breakdown.
+    noted, extra = _progress_evidence(note, period, [], None)
+    if noted or extra:
+        return noted + extra == [event]
+    return when == event[0] and not ACTUAL_RECEIPT.search(source.layout.norm(note))
 
 
 def _corroborated_receipts(wb, sheet, col, period):
@@ -256,10 +277,11 @@ def _corroborated_receipts(wb, sheet, col, period):
                 and record.get("receipt_events") == [{"date": paid_on, "amount": received}]):
             event = (paid_on, payment)
             same_day = paid_on == record.get("sign_date") and (not balance or event in payments)
-            mark = SPORADIC_PROGRESS.match(source.layout.norm(sheet.display(number, col)))
+            text = sheet.display(number, col)
+            mark = SPORADIC_PROGRESS.match(source.layout.norm(text))
             sporadic = (mark and sporadic_col and source.number(mark[1]) == payment
                         and source.number(sheet.value(number, sporadic_col)) == payment)
-            if same_day or sporadic:
+            if same_day or sporadic or _single_payment_matches(text, note, period, event):
                 rows[number] = list(_receipt_rows(wb, sheet, row, paid_col, period, [event]))
                 continue
         if payments and (not paid_on or history[-1]["date"] == paid_on):
@@ -313,6 +335,26 @@ def _reviewed_progress(wb, sheet, row, col, period, progress, confirmed, decisio
     return verified + list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence))
 
 
+def _verified_subtotal(rows, sheet, removed):
+    """Require a complete one-to-one proof for every line before preferring the detail sum."""
+    cutoff = today().isoformat()
+    seen = set()
+    bank_count = 0
+    for progress, confirmed in rows:
+        if len(progress) != len(confirmed) or _uncovered(progress, confirmed):
+            return None
+        for row in confirmed:
+            if (not row["date"] or row["date"] > cutoff or Decimal(row["amount"]) <= 0
+                    or row["row"] in sheet.removed_rows or row["deletion_key"] in removed):
+                return None
+            key = (source.layout.norm(row["name"]), row["date"], Decimal(row["amount"]))
+            if key in seen:
+                return None
+            seen.add(key)
+            bank_count += row["receipt_evidence"] == "bank"
+    return {"count": len(seen), "bank_count": bank_count} if seen else None
+
+
 def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
     totals = _receipt_totals(sheet, col)
     independent = _corroborated_receipts(wb, sheet, col, period)
@@ -353,6 +395,7 @@ def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
                    "difference": source.decimal_text(calculated - total), "matches": ties and not has_pending}
 
     control_reviewed = False
+    automatic = None
     if needs_control:
         totals_text = [source.decimal_text(total) for _, total in totals]
         signatures = sorted((r["name"] or "", r["customer"] or "", r["date"] or "", r["amount"])
@@ -366,12 +409,19 @@ def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
         control_reviewed = bool(issue["decision"] and not has_pending)
         if not control_reviewed:
             issue["decision"] = None
+        # A higher subtotal could indicate a missing receipt. A lower one
+        # cannot reduce fully verified cash. Respect explicit manual reopens.
+        if control and 0 < totals[0][1] < calculated and not issues and issue["version"] is None:
+            automatic = _verified_subtotal(rows, sheet, getattr(wb, "_removed_receipt_keys", frozenset()))
+            if automatic:
+                issue.update(automatic=automatic, actions=[])
+                control_reviewed = True
         review_items.append(issue)
 
     ready = not has_pending and (ties or control_reviewed or not needs_control)
     accepted = []
     for progress, confirmed in rows:
-        accepted.extend(progress + _uncovered(confirmed, progress) if ready else confirmed)
+        accepted.extend(progress + _uncovered(confirmed, progress) if ready and not automatic else confirmed)
     dated = any(_uncovered(confirmed, progress) for progress, confirmed in rows)
     return accepted, review_items, control, ready, dated or control_reviewed
 
@@ -421,7 +471,7 @@ def _receipt_issues(data, allowed_rows):
     remarks = {}
     permitted_sheets = None if allowed_rows is None else {sid for sid, _ in allowed_rows}
     for issue in data["review_items"]:
-        if issue["decision"] is not None or (permitted_sheets is not None and issue["sheet_id"] not in permitted_sheets):
+        if review.resolved(issue) or (permitted_sheets is not None and issue["sheet_id"] not in permitted_sheets):
             continue
         sheet = issue["sheet_name"]
         if issue["kind"] == "remark":

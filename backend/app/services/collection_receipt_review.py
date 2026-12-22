@@ -28,26 +28,36 @@ def inputs(db, wb, periods):
     if len(bank_sources) != 1:
         return decisions, {}
     [bank] = bank_sources
+    projects = bank.summary.get("bank_projects")
     issues = bank.summary.get("issues", [])
     counts = bank.summary.get("counts", {})
     # The ledger intentionally retains posted rows while source corrections are
     # pending. Those rows must not be used as fresh proof.
     issue_count = sum(counts.get(kind, 0) for kind in ("corrections", "missing", "conflicts", "invalid"))
-    if issue_count > len(issues):
+    if projects is None and issue_count > len(issues):
         return decisions, {}
     disputed = {(item["sheet"], item["row"]) for item in issues}
     first, last = min(periods), max(periods)
     ledger = FinLedgerEntry
-    cols = (ledger.ledger_date, ledger.values["project"].as_string(), ledger.inflow, ledger.source_sheet, ledger.source_row)
+    cols = (ledger.identity, ledger.ledger_date, ledger.values["project"].as_string(), ledger.inflow,
+            ledger.source_sheet, ledger.source_row)
     receipts = defaultdict(list)
-    for day, project, amount, sheet, row in db.execute(select(*cols).join(
+    for identity, day, project, amount, sheet, row in db.execute(select(*cols).join(
         FinLedgerOnlineSource, ledger.online_source_id == FinLedgerOnlineSource.id,
     ).where(
         ledger.online_source_id == bank.id, FinLedgerOnlineSource.source_version == bank.source_version,
         ledger.kind == "bank_receipt", ledger.deleted_at.is_(None), ledger.inflow > 0,
         ledger.ledger_date <= today(), ledger.period.between(first, last),
     )):
-        if day and project and (sheet, row) not in disputed:
+        if projects is not None:
+            # New snapshots only index rows with a verified identity and
+            # signature. Removed labels and disputed transactions drop out.
+            if identity not in projects:
+                continue
+            sheet, row, project = projects[identity]
+        elif (sheet, row) in disputed:
+            continue
+        if day and project:
             receipts[day.strftime("%Y-%m"), source.layout.norm(project)].append(
                 (day.isoformat(), amount, f"{BANK_TITLE} · {sheet} 第 {row} 行"))
     return decisions, receipts
@@ -83,9 +93,13 @@ def visible(items, allowed):
     return [item for item in items if (item["sheet_id"], item["row"]) in allowed]
 
 
+def resolved(item):
+    return item["decision"] is not None or bool(item.get("automatic"))
+
+
 def summary(period, data, allowed):
     items = visible(data["review_items"], allowed) if data else []
-    pending = [item for item in items if item["decision"] is None]
+    pending = [item for item in items if not resolved(item)]
     return {"period": period, "pending": len(pending), "handled": len(items) - len(pending),
             "only_subtotals": bool(pending) and all(item.get("control") for item in pending)}
 
@@ -109,7 +123,7 @@ def listing(db, wb, p, period):
         else:
             item["decision"] = None
         result.append(item)
-    result.sort(key=lambda item: (item["decision"] is not None, item["kind"] == "control"))
+    result.sort(key=lambda item: (resolved(item), item["kind"] == "control"))
     return {**summary(period, bucket, allowed), "revision": wb.revision, "can_manage": can_manage(p),
             "source_url": source.source_info(wb, p)["url"], "items": result}
 
@@ -133,9 +147,9 @@ def save(db, p, period, key, body, *, ip=None):
         raise conflict("核对依据或处理状态已更新，请刷新后重试")
 
     if body.action == "reopen":
-        if not item["decision"] or body.payments:
+        if not resolved(item) or body.payments:
             raise bad_request("该项当前无法重新打开")
-    elif item["decision"] or body.action not in item["actions"]:
+    elif resolved(item) or body.action not in item["actions"]:
         raise bad_request("该项当前无法执行这个处理")
     if body.action == "confirm":
         if not body.payments or any(payment.date.strftime("%Y-%m") != period or payment.date > today()

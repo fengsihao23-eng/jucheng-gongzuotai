@@ -403,12 +403,142 @@ def test_new_progress_formats_keep_corroborated_rows_when_subtotal_differs(db, s
     wb.sheets = [mismatch, older()]
     db.commit()
     page = svc.page(db, p, "collections", basis="current", unpaid_only=True)
-    assert page["current_receipts"]["amount"] == "592995.00" and page["current_receipts"]["status"] == "partial"
+    assert page["current_receipts"]["amount"] == "592995.00" and page["current_receipts"]["status"] == "ready"
     assert [row["receipt_cell"] for row in page["items"]] == ["P3", "O4", "O5"]
-    assert "L9 原表合计 592,635.00 元，逐笔合计 592,995.00 元，相差 360.00 元" in page["sheet"]["warning"]
+    assert page["sheet"]["warning"] is None and page["receipt_review"]["pending"] == 0
+    assert page["sheet"]["controls"][0]["difference"] == "360.00"
+    assert not page["sheet"]["controls"][0]["matches"]
     scoped = workbook_metrics.collection_metrics(wb, "2026-12", allowed_rows={("sales-sheet", 3)}, include_partial=True)
     assert scoped["amount"] == Decimal("535620.00") and scoped["controls"] == []
-    assert "L9" in scoped["note"] and "592,635" not in scoped["note"]
+    assert "L9" not in scoped["note"] and "592,635" not in scoped["note"]
+
+
+def test_dated_receipt_and_lower_subtotal_are_resolved_until_evidence_changes(db, source_only, client, login, monkeypatch):
+    from app.services import workbook_board, report_service
+
+    wb, principal = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-22")
+    entry = sales_row(26, "智慧食堂合同", "江城学校", 190033.85, received=179768.36)
+    entry["cells"][9] = 10265.49000000002
+    entry["cells"][11] = "12月21日收到179768.36元\n12-21"
+    entry["cells"][13:15] = ["2026-12-21", "12月21日收到179768.36元"]
+    raw = sales(entry)
+    raw["rows"][0]["cells"][11] = "12月回款进度"
+    raw["rows"].append({"row": 86, "cells": [None] * 11 + [179408.36]})
+    wb.sheets = [raw, older()]
+    db.commit()
+
+    endpoint = f"{BASE}/collections/receipt-review"
+    headers, params = login("admin"), {"period": "2026-12"}
+    result = data(client.get(endpoint, params=params, headers=headers))
+    assert result["pending"] == 0 and result["handled"] == 1
+    [item] = result["items"]
+    assert item["automatic"] == {"count": 1, "bank_count": 0}
+    assert item["decision"] is None and item["actions"] == []
+    assert item["control"]["difference"] == "360.00" and item["cells"] == ["L86"]
+    assert workbook_board.payment(db, wb, today())["amount"] == Decimal("179768.36")
+    assert len(report_service.payments_between(db, date(2026, 12, 21), today())) == 1
+
+    # Adding another independently substantiated receipt moves the total.
+    moved = copy.deepcopy(raw)
+    addition = sales_row(87, "新增回款合同", "甲学校", 1000, received=800)
+    addition["cells"][9], addition["cells"][11] = 200, "12/21 已入账 800 元"
+    addition["cells"][13] = "2026-12-21"
+    moved["rows"][-1] = addition
+    moved["rows"].append({"row": 88, "cells": [None] * 11 + [180208.36]})
+    wb.sheets, wb.revision = [moved, older()], "2"
+    db.commit()
+    page = svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+    assert (page["total"], page["current_receipts"]["amount"], page["sheet"]["warning"]) == (2, "180568.36", None)
+    result = data(client.get(endpoint, params=params, headers=headers))
+    [item] = result["items"]
+    assert result["pending"] == 0 and item["cells"] == ["L88"] and item["automatic"]["count"] == 2
+
+    # A deliberate reopen is sticky for this evidence and can be resolved manually.
+    reopened = data(client.post(f"{endpoint}/{item['key']}", params=params, headers=headers, json={
+        "revision": "2", "action": "reopen", "reason": "复查原表明细",
+    }))
+    assert reopened["pending"] == 1 and "detail" in reopened["items"][0]["actions"]
+    assert "automatic" not in data(client.get(endpoint, params=params, headers=headers))["items"][0]
+
+    # No amount tolerance, row number or earlier decision can override a new conflict.
+    changed = copy.deepcopy(moved)
+    changed["rows"][2]["cells"][13] = "2026-12-20"
+    wb.sheets, wb.revision = [changed, older()], "3"
+    db.commit()
+    page = svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+    assert page["current_receipts"]["amount"] == "800.00"
+    assert page["current_receipts"]["status"] == "partial" and "L26" in page["sheet"]["warning"]
+
+    higher = copy.deepcopy(moved)
+    higher["rows"][-1]["cells"][11] = 180568.37
+    wb.sheets, wb.revision = [higher, older()], "4"
+    db.commit()
+    page = svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+    assert page["receipt_review"]["pending"] == 1 and "相差 0.01 元" in page["sheet"]["warning"]
+
+
+def test_bank_sync_updates_receipt_project_after_posting_without_reposting(db, source_only, monkeypatch):
+    from app.models import FinLedgerEntry, FinLedgerImport, FinLedgerOnlineSource
+    from app.services import finance_ledger_online as online, finance_ledger_sync as ledger_sync
+    from tests.test_finance_ledger_online import BANK_COLUMNS, tab
+
+    wb, principal = source_only
+    monkeypatch.setenv("FAKE_TODAY", "2026-12-22")
+    bank = FinLedgerOnlineSource(kind="bank_receipt", title="收款记录明细表", docid="receipt-project-label",
+                                 legacy_filename="receipt-project-label.xlsx", reader_id=principal.id,
+                                 binding_id="test", config={"first_period": "2026-01"}, enabled=True)
+    db.add(bank)
+    db.flush()
+    contract = sales_row(26, "三方合作智慧食堂", "学校", 190033.85)
+    contract["cells"][11] = "12月21日收到179768.36元\n12-21"
+    sales_sheet = sales(contract)
+    sales_sheet["rows"][0]["cells"][11] = "12月回款进度"
+    sales_sheet["rows"].append({"row": 88, "cells": [None] * 11 + [179408.36]})
+    wb.sheets = [sales_sheet, older()]
+    payment = [1, "2026-12-21", "验收账户", "付款方", 179768.36, "", ""]
+    ledger_sync.publish(db, bank, "10", [tab("2026", [BANK_COLUMNS, payment])])
+    bank.summary = ledger_sync.public_summary(bank)  # pre-upgrade snapshot
+    db.commit()
+    posted = db.scalar(select(FinLedgerEntry).where(FinLedgerEntry.online_source_id == bank.id))
+    original = dict(posted.values)
+
+    def current():
+        return svc.page(db, principal, "collections", basis="current", unpaid_only=True)
+
+    assert current()["receipt_review"]["pending"] == 2
+    version = "10"
+    payment[-1] = "三方合作智慧食堂"
+
+    def read(db, row, *, force=False):
+        if version == row.source_version and not force:
+            return version, None
+        return version, [tab("2026", [BANK_COLUMNS, [None] * 7, payment])]
+
+    monkeypatch.setattr(online, "read", read)
+    assert ledger_sync.refresh(db, bank.id) == {}
+    assert ledger_sync.refresh(db, bank.id) == {}
+    page = current()
+    [receipt] = page["items"]
+    assert receipt["receipt_evidence"] == "bank" and "第 3 行" in receipt["receipt_evidence_label"]
+    assert page["receipt_review"]["pending"] == 0 and page["current_receipts"]["amount"] == "179768.36"
+    assert "bank_projects" not in ledger_sync.source_views(db, "bank_receipt")[0]["summary"]
+    version, payment[-1] = "11", ""
+    assert ledger_sync.refresh(db, bank.id)["counts"]["new"] == 0
+    assert current()["receipt_review"]["pending"] == 2
+    version, payment[-1] = "12", "三方合作智慧食堂"
+    assert ledger_sync.refresh(db, bank.id)["counts"]["new"] == 0
+    assert current()["receipt_review"]["pending"] == 0
+    version, payment[4] = "13", 179408.36
+    assert ledger_sync.refresh(db, bank.id)["counts"]["corrections"] == 1
+    assert current()["total"] == 0 and current()["receipt_review"]["pending"] == 2
+    db.refresh(posted)
+    assert posted.values == original and posted.inflow == Decimal("179768.36")
+    assert db.scalar(select(func.count()).select_from(FinLedgerEntry).where(FinLedgerEntry.online_source_id == bank.id)) == 1
+    db.execute(delete(FinLedgerEntry).where(FinLedgerEntry.online_source_id == bank.id))
+    db.execute(delete(FinLedgerImport).where(FinLedgerImport.id == posted.import_id))
+    db.delete(bank)
+    db.commit()
 
 
 def test_completed_month_notes_reconcile_split_amounts_and_keep_verified_sheet_rows(db, source_only, monkeypatch):
@@ -715,3 +845,16 @@ def test_unfamiliar_completion_needs_unique_bank_confirmation():
     assert parse("12/18 已实收 900") == ([], [(None, None)])
     assert parse("11/18 已入账 200 元") == ([], [])
     assert parse("12月32日收讫 200 元") == ([], [(None, None)])
+
+
+def test_single_payment_requires_consistent_completed_evidence():
+    from app.services.workbook_metrics import _single_payment_matches
+
+    event = ("2026-12-21", Decimal("179768.36"))
+    dated = "12月21日收到179768.36元"
+    assert _single_payment_matches("本月已收款179768.36元", dated, "2026-12", event)
+    assert not _single_payment_matches(dated, "2025年" + dated, "2026-12", event)
+    assert not _single_payment_matches(dated, "12月21日收到10000元", "2026-12", event)
+    assert not _single_payment_matches("预计" + dated, dated, "2026-12", event)
+    assert not _single_payment_matches(dated, "尚未收到", "2026-12", event)
+    assert not _single_payment_matches(dated + "；" + dated, "", "2026-12", event)
