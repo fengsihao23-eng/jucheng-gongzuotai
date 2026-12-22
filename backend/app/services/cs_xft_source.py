@@ -221,8 +221,9 @@ def _refresh(db: Session, checked_at: datetime, force: bool, actor_id: int | Non
     # 并获得 42901 限流自动重试。
     cfg = {"reader_id": binding["reader_id"], "binding_id": binding["binding_id"],
            "format": "workbook", "docid": config["docid"], "arrears_only": True}
-    revision, sheets = fetch_workbook(cfg, None if force else row.revision)
     year = today().year
+    previous = row.revision if not force and row.data_year == year else None
+    revision, sheets = fetch_workbook(cfg, previous)
     changed = sheets is not None
     if changed:
         sheet_name = pick_sheet([s.get("name") or "" for s in sheets], year)

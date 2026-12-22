@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from app.core.response import BizError, bad_request
 from app.core.timeutil import month_range, prev_month, today
 from app.services import (
     business_workbook as source,
@@ -24,8 +25,8 @@ from app.services import (
 ZERO = Decimal("0")
 
 
-def _d(v) -> Decimal:
-    return Decimal(str(v)) if v is not None else ZERO
+def _decimal(v) -> Decimal | None:
+    return Decimal(str(v)) if v is not None else None
 
 
 def _rate(a: Decimal | None, b: Decimal | None) -> float | None:
@@ -60,69 +61,95 @@ def _next_period(period: str) -> str:
     return f"{y + (m == 12)}-{m % 12 + 1:02d}"
 
 
-def _group_sum(rows: list[dict], key_fn, value_field: str = "amount") -> dict[str, tuple[Decimal, int]]:
-    out: dict[str, list] = {}
-    for r in rows:
-        k = key_fn(r)
-        val = _d(r.get(value_field)) if r.get(value_field) is not None else ZERO
-        cur = out.setdefault(k, [ZERO, 0])
-        cur[0] += val
-        cur[1] += 1
-    return {k: (v[0], v[1]) for k, v in out.items()}
+def _group_sum(rows: list[dict], key_fn, value_field: str) -> dict:
+    groups = defaultdict(list)
+    for row in rows:
+        groups[key_fn(row)].append(row)
+    return {key: (metrics.amount(items, value_field), len(items)) for key, items in groups.items()}
+
+
+def _region(row):
+    return (row.get("region") or "").strip() or "未注明"
+
+
+def _paid(metric):
+    return metric["amount"] if metric["available"] else None
+
+
+def _receipts(wb, end, months):
+    # Reconcile once so monthly, YTD, trend, owner and regional figures share a snapshot.
+    periods = metrics.collection_periods(wb)
+    result = {}
+    key = f"{end:%Y-%m}"
+    for _ in range(months):
+        result[key] = metrics.collection_metrics(wb, key, end, data=periods.get(key, {}))
+        key = prev_month(key)
+    return result
+
+
+def _year_receipts(receipts, end):
+    months = sorted(k for k, value in receipts.items() if k.startswith(f"{end.year}-") and value["available"])
+    rows = [row for key in months for row in receipts[key]["rows"]]
+    note = (f"截至 {end} 按核实到账月份累计，含往年合同。已覆盖 {len(months)}/{end.month} 个月。"
+            "未提供或待核对的月份不计入。")
+    return {"rows": rows, "amount": metrics.amount(rows) if months else None, "count": len(rows) if months else None,
+            "available": bool(months), "complete": len(months) == end.month, "months": months, "note": note,
+            "label": "年内已核实回款", "last_year": None, "yoy": None, "target": None, "rate": None}
 
 
 def by_owner(db: Session, wb, period: str | None = None) -> list[dict]:
     period, ms, end, ys = _period_window(period)
-    perf_rows = source.performance_rows(wb)
-    m_rows = metrics.between(perf_rows, ms, end)
-    y_rows = metrics.between(perf_rows, ys, end)
-    pay_m = metrics.collection_metrics(wb, period, end)
-    m_pay_rows = pay_m["rows"] if pay_m["available"] else []
+    receipts = _receipts(wb, end, end.month)
+    return _owners(metrics.contract_metrics(wb, ms, end), metrics.contract_metrics(wb, ys, end),
+                   receipts[period], _year_receipts(receipts, end))
 
+
+def _owners(month, year, pay_m, pay_y):
+    m_rows, y_rows, m_pay_rows = month["rows"], year["rows"], pay_m["rows"]
     owner_key = lambda r: (r.get("owner") or "").strip() or "未注明"  # noqa: E731
     m_sign = _group_sum(m_rows, owner_key, "amount")
     y_sign = _group_sum(y_rows, owner_key, "amount")
-    y_rec = _group_sum(y_rows, owner_key, "received")
+    y_rec = _group_sum(pay_y["rows"], owner_key, "received")
     m_pay = _group_sum(m_pay_rows, owner_key, "received")
 
-    names = sorted(set(m_sign) | set(y_sign) | set(m_pay))
+    names = sorted(set(y_sign) | set(m_pay) | set(y_rec))
     rows = []
     for idx, name in enumerate(names, start=1):
         rows.append({
             "owner_id": idx,
             "owner_name": name,
             "dept_code": None,
-            "month_sign": m_sign.get(name, (ZERO, 0))[0],
-            "month_sign_count": m_sign.get(name, (ZERO, 0))[1],
-            "year_sign": y_sign.get(name, (ZERO, 0))[0],
-            "year_sign_count": y_sign.get(name, (ZERO, 0))[1],
-            "month_pay": m_pay.get(name, (ZERO, 0))[0],
-            "year_pay": y_rec.get(name, (ZERO, 0))[0],
+            "month_sign": m_sign.get(name, (ZERO, 0))[0] if month.get("available", True) else None,
+            "month_sign_count": m_sign.get(name, (ZERO, 0))[1] if month.get("available", True) else None,
+            "year_sign": y_sign.get(name, (ZERO, 0))[0] if year.get("available", True) else None,
+            "year_sign_count": y_sign.get(name, (ZERO, 0))[1] if year.get("available", True) else None,
+            "month_pay": m_pay.get(name, (ZERO, 0))[0] if pay_m["available"] else None,
+            "year_pay": y_rec.get(name, (ZERO, 0))[0] if pay_y["available"] else None,
         })
-    rows.sort(key=lambda r: (r["year_sign"], r["month_sign"]), reverse=True)
+    rows.sort(key=lambda r: (r["year_sign"] or ZERO, r["month_sign"] or ZERO), reverse=True)
     for n, r in enumerate(rows, start=1):
         r["rank"] = n
     return rows
 
 
 def trend(db: Session, wb, period: str | None = None, months: int = 12) -> list[dict]:
-    period, _, end, _ = _period_window(period)
-    periods = [period]
-    for _ in range(months - 1):
-        periods.insert(0, prev_month(periods[0]))
+    _, _, end, _ = _period_window(period)
+    return _trend(db, wb, end, _receipts(wb, end, months))
+
+
+def _trend(db, wb, end, receipts):
     out = []
-    for p in periods:
+    for p, pay in sorted(receipts.items()):
         ms, me = month_range(p)
-        finish = min(me, end) if p == period else me
+        finish = min(me, end)
         s = metrics.contract_metrics(wb, ms, finish)
-        pay = metrics.collection_metrics(wb, p, finish if p == period else None)
         plan = collection_plans.safe_plan(wb, p)
         tgt = workbook_board.targets(db, p)
-        pay_amt = pay["amount"] if pay["available"] and pay["amount"] is not None else ZERO
+        pay_amt = _paid(pay)
         out.append({
             "period": p,
-            "sign": s["amount"] if s["amount"] is not None else ZERO,
-            "sign_count": s["count"],
+            "sign": s["amount"],
+            "sign_count": s["count"], "sign_available": s.get("available", True), "sign_note": s.get("note"),
             "pay": pay_amt,
             "pay_available": pay["available"],
             "planned_pay": plan["amount"],
@@ -145,50 +172,43 @@ def overview(db: Session, wb, period: str | None = None) -> dict:
     ly_sign = metrics.contract_metrics(wb, ly_ys, ly_end)
     p_sign = metrics.contract_metrics(wb, pms, pme)
 
-    m_pay = metrics.collection_metrics(wb, period, end)
-    p_pay = metrics.collection_metrics(wb, pm)
+    receipts = _receipts(wb, end, 12)
+    m_pay, p_pay = receipts[period], receipts[pm]
+    y_pay = _year_receipts(receipts, end)
     plan_cur = collection_plans.safe_plan(wb, period)
     plan_next = collection_plans.safe_plan(wb, next_p)
     tgt_m = workbook_board.targets(db, period)
 
-    # 当年已签合同原表累计已收（如 2026年销售合同 I75 合计 10,310,858.60）
     y_rows = y_sign["rows"]
-    y_received_vals = [Decimal(r["received"]) for r in y_rows if r.get("received") is not None]
-    y_received = sum(y_received_vals, ZERO)
+    m_sign_amt, y_sign_amt = m_sign["amount"], y_sign["amount"]
+    lm_sign_amt, ly_sign_amt, p_sign_amt = lm_sign["amount"], ly_sign["amount"], p_sign["amount"]
+    m_pay_amt, p_pay_amt = _paid(m_pay), _paid(p_pay)
 
-    m_sign_amt = m_sign["amount"] or ZERO
-    y_sign_amt = y_sign["amount"] or ZERO
-    lm_sign_amt = lm_sign["amount"] or ZERO
-    ly_sign_amt = ly_sign["amount"] or ZERO
-    p_sign_amt = p_sign["amount"] or ZERO
-    m_pay_amt = m_pay["amount"] if m_pay["available"] and m_pay["amount"] is not None else ZERO
-    p_pay_amt = p_pay["amount"] if p_pay["available"] and p_pay["amount"] is not None else None
-
-    # 按所属区域统计（原表无业务线列，按真实所属区域汇总）
-    reg_key = lambda r: (r.get("region") or "").strip() or "未注明"  # noqa: E731
-    m_by_reg = _group_sum(m_sign["rows"], reg_key, "amount")
-    y_by_reg = _group_sum(y_rows, reg_key, "amount")
-    ly_by_reg = _group_sum(ly_sign["rows"], reg_key, "amount")
-    y_rec_by_reg = _group_sum(y_rows, reg_key, "received")
-    m_pay_by_reg = _group_sum(m_pay["rows"] if m_pay["available"] else [], reg_key, "received")
-    regions = sorted(set(y_by_reg) | set(m_by_reg), key=lambda k: (k == "未注明", -y_by_reg.get(k, (ZERO, 0))[0]))
+    m_by_reg = _group_sum(m_sign["rows"], _region, "amount")
+    y_by_reg = _group_sum(y_rows, _region, "amount")
+    ly_by_reg = _group_sum(ly_sign["rows"], _region, "amount")
+    y_rec_by_reg = _group_sum(y_pay["rows"], _region, "received")
+    m_pay_by_reg = _group_sum(m_pay["rows"] if m_pay["available"] else [], _region, "received")
+    # A receipt may belong to a contract signed in an earlier year.
+    regions = sorted(set(y_by_reg) | set(y_rec_by_reg) | set(m_pay_by_reg),
+                     key=lambda k: (k == "未注明", -(y_by_reg.get(k, (ZERO, 0))[0] or ZERO), k))
     by_line = []
     for k in regions:
-        ys_amt = y_by_reg.get(k, (ZERO, 0))[0]
-        lys_amt = ly_by_reg.get(k, (ZERO, 0))[0]
+        ys_amt = y_by_reg.get(k, (ZERO, 0))[0] if y_sign.get("available", True) else None
+        lys_amt = ly_by_reg.get(k, (ZERO, 0))[0] if ly_sign.get("available", True) else None
         by_line.append({
             "business_line": k,
             "name": k,
-            "month_sign": m_by_reg.get(k, (ZERO, 0))[0],
+            "month_sign": m_by_reg.get(k, (ZERO, 0))[0] if m_sign.get("available", True) else None,
             "month_sign_target": None,
             "month_sign_rate": None,
             "year_sign": ys_amt,
             "year_sign_target": None,
             "year_sign_rate": None,
-            "month_pay": m_pay_by_reg.get(k, (ZERO, 0))[0],
+            "month_pay": m_pay_by_reg.get(k, (ZERO, 0))[0] if m_pay["available"] else None,
             "month_pay_target": None,
             "month_pay_rate": None,
-            "year_pay": y_rec_by_reg.get(k, (ZERO, 0))[0],
+            "year_pay": y_rec_by_reg.get(k, (ZERO, 0))[0] if y_pay["available"] else None,
             "year_pay_target": None,
             "year_pay_rate": None,
             "year_sign_last": lys_amt,
@@ -208,18 +228,21 @@ def overview(db: Session, wb, period: str | None = None) -> dict:
         "year_start": ys,
         "compare": {"month": [ly_ms, ly_end], "year": [ly_ys, ly_end], "prev_month": pm},
         "month_sign": {
+            "available": m_sign.get("available", True), "note": m_sign.get("note"),
             "amount": m_sign_amt, "count": m_sign["count"],
             "last_year": lm_sign_amt, "yoy": _yoy(m_sign_amt, lm_sign_amt),
             "prev": p_sign_amt, "mom": _yoy(m_sign_amt, p_sign_amt),
             "target": None, "rate": None,
         },
         "year_sign": {
+            "available": y_sign.get("available", True), "note": y_sign.get("note"),
             "amount": y_sign_amt, "count": y_sign["count"],
             "last_year": ly_sign_amt, "yoy": _yoy(y_sign_amt, ly_sign_amt),
             "target": None, "rate": None,
         },
         "month_pay": {
-            "amount": m_pay_amt, "count": m_pay["count"] or 0, "available": m_pay["available"],
+            "amount": m_pay_amt, "count": m_pay["count"], "available": m_pay["available"],
+            "note": m_pay["note"],
             "last_year": None, "yoy": None,
             "prev": p_pay_amt, "mom": _yoy(m_pay_amt, p_pay_amt) if p_pay_amt is not None else None,
             "target": tgt_m, "rate": _rate(m_pay_amt, tgt_m) if tgt_m else None,
@@ -230,140 +253,111 @@ def overview(db: Session, wb, period: str | None = None) -> dict:
             "period": period,
             "amount": plan_cur["amount"],
             "count": plan_cur["count"],
-            "available": plan_cur["available"],
+            "available": plan_cur["available"], "note": plan_cur["note"],
+            "next_available": plan_next["available"], "next_note": plan_next["note"],
             "next_title": "次月预估回款金额",
             "next_period": next_p,
             "next_amount": plan_next["amount"],
             "next_count": plan_next["count"],
         },
-        "year_pay": {
-            "amount": y_received, "count": len(y_received_vals),
-            "last_year": None, "yoy": None, "target": None, "rate": None,
-        },
+        "year_pay": {k: v for k, v in y_pay.items() if k != "rows"},
         "by_line": by_line,
-        "by_owner": by_owner(db, wb, period),
-        "trend": trend(db, wb, period),
+        "by_owner": _owners(m_sign, y_sign, m_pay, y_pay),
+        "trend": _trend(db, wb, end, receipts),
     }
+
+
+def _plan_index(wb, period):
+    """Validate the full control totals before filtering; only count the original numeric cells."""
+    try:
+        plan = collection_plans.bucket(wb, period)
+    except BizError as exc:
+        return None, str(exc)
+    if not plan["available"]:
+        return None, plan["note"]
+    return {(r["sheet_id"], r["row"]): _decimal(r["plan_amount"]) for r in plan["items"]}, plan["note"]
+
+
+def _summary(rows, plans):
+    # An amount under review must not be reintroduced by summing its other parties.
+    amount = None if any(r["amount_state"] == "review" for r in rows) else metrics.amount(rows, "contract_amount")
+    received = metrics.amount(rows, "received")
+    result = {
+        "projects": len(rows), "contract_amount": amount, "received": received,
+        "receivable": metrics.amount(rows, "receivable"), "pay_rate": _rate(received, amount),
+        "overdue": None, "cost": None, "gross_profit": None, "gross_margin": None,
+        "delayed_projects": None, "overdue_projects": None,
+    }
+    for key, index in plans.items():
+        result[key] = (sum((r[key] for r in rows if r[key] is not None), ZERO) if index is not None else None)
+        result[key + "_count"] = (sum((r["sheet_id"], r["row"]) in index for r in rows)
+                                  if index is not None else None)
+    return result
 
 
 def board(db: Session, wb, region: str = "", ref: date | None = None) -> dict:
     T = ref or today()
     period = f"{T:%Y-%m}"
-    next_p = _next_period(period)
     sheets = source.collection_sheets(wb)
-    all_rows = source.module_rows(wb, "collections") if sheets else source.performance_rows(wb)
-    if region:
-        wanted = {x.strip() for x in region.split(",") if x.strip()}
-        all_rows = [r for r in all_rows if ((r.get("region") or "").strip() or "未注明") in wanted]
-
-    overall = collection_amounts.summary(sheets[0], all_rows) if sheets else None
-    plan_cur = collection_plans.safe_plan(wb, period)
-    plan_next = collection_plans.safe_plan(wb, next_p)
-
-    rows = []
-    cust: dict[str, dict] = {}
+    if not sheets:
+        raise bad_request("回款情况的固定来源未完整同步，暂时无法汇总运营看板")
+    all_rows = source.module_rows(wb, "collections")
+    regions = sorted({_region(r) for r in all_rows}, key=lambda k: (k == "未注明", k))
+    wanted = {region} if region in regions else {x.strip() for x in region.split(",") if x.strip()}
+    if wanted:
+        all_rows = [r for r in all_rows if _region(r) in wanted]
+    current, current_note = _plan_index(wb, period)
+    following, next_note = _plan_index(wb, _next_period(period))
+    plans = {"planned_month": current, "planned_next": following}
+    rows, by_region, customers = [], defaultdict(list), defaultdict(list)
     for r in all_rows:
-        amt = _d(r.get("amount")) if r.get("amount") is not None else ZERO
-        rec = _d(r.get("received")) if r.get("received") is not None else ZERO
-        out_val = _d(r.get("outstanding")) if r.get("outstanding") is not None else ZERO
-        sheet_label = "2026年销售合同" if r.get("profile") == "sales" else "2026年前合同"
-        reg_name = (r.get("region") or "").strip() or sheet_label
-        state_name = "未收未填写" if r.get("outstanding") is None else ("待回款" if out_val > 0 else "已结清")
-        rows.append({
-            "project_code": f"{r['sheet_id']}:{r['row']}",
-            "sheet_id": r["sheet_id"],
-            "row": r["row"],
+        amt, rec, balance = (_decimal(r.get(key)) for key in ("amount", "received", "outstanding"))
+        name = _region(r)
+        if balance is None:
+            status, label = None, "未收未填写"
+        elif balance < 0:
+            status, label = None, "待核对"
+        else:
+            status, label = (2, "待回款") if balance else (5, "已结清")
+        identity = (r["sheet_id"], r["row"])
+        row = {
+            "project_code": f"{r['sheet_id']}:{r['row']}", "sheet_id": r["sheet_id"], "row": r["row"],
             "detail_path": f"/collections/items/{r['sheet_id']}/{r['row']}/report",
-            "name": r.get("name") or "—",
-            "business_line": reg_name,
-            "line_name": reg_name,
-            "customer_name": r.get("customer") or "未注明",
-            "status": 2 if out_val > 0 else 5,
-            "status_name": state_name,
-            "is_key": False,
-            "owner_name": r.get("owner") or "—",
-            "contract_count": 1,
-            "contract_amount": amt,
-            "received": rec,
-            "receivable": out_val,
-            "pay_rate": _rate(rec, amt),
-            "overdue": ZERO,
-            "cost": ZERO,
-            "gross_profit": ZERO,
-            "gross_margin": None,
-            "milestone_total": 0,
-            "milestone_done": 0,
-            "progress": None,
-            "current_node": r.get("date") or "—",
-            "delayed_count": 0,
-            "delayed_nodes": [],
-            "alert": False,
-        })
-        cname = r.get("customer") or "未注明"
-        c = cust.setdefault(cname, {"customer_name": cname, "projects": 0, "contract_amount": ZERO, "received": ZERO, "receivable": ZERO, "overdue": ZERO})
-        c["projects"] += 1
-        c["contract_amount"] += amt
-        c["received"] += rec
-        c["receivable"] += out_val
+            "name": r.get("name") or "—", "business_line": name, "line_name": name,
+            "customer_name": r.get("customer") or "未注明", "status": status, "status_name": label,
+            "is_key": False, "owner_name": r.get("owner") or "—", "contract_count": 1,
+            "contract_amount": amt, "amount_state": r.get("collection_amount_state"),
+            "received": rec, "receivable": balance, "pay_rate": _rate(rec, amt),
+            **{k: index.get(identity) if index is not None else None for k, index in plans.items()},
+            "overdue": None, "cost": None, "gross_profit": None, "gross_margin": None,
+            "milestone_total": None, "milestone_done": None, "progress": None, "current_node": None,
+            "delayed_count": None, "delayed_nodes": [], "alert": None,
+        }
+        rows.append(row)
+        by_region[name].append(row)
+        customers[row["customer_name"]].append(row)
 
-    total_amt = _d(overall["amount"]["value"]) if overall and overall["amount"].get("value") is not None else sum((r["contract_amount"] for r in rows), ZERO)
-    total_rec = _d(overall["received"]["value"]) if overall and overall["received"].get("value") is not None else sum((r["received"] for r in rows), ZERO)
-    total_out = _d(overall["outstanding"]["value"]) if overall and overall["outstanding"].get("value") is not None else sum((r["receivable"] for r in rows), ZERO)
-    unpaid_count = sum(1 for r in all_rows if r.get("outstanding") is None or _d(r.get("outstanding")) != 0)
+    summary = _summary(rows, plans)
+    summary.update(unpaid_projects=sum(r["receivable"] != 0 for r in rows),
+                   unspecified_projects=sum(r["receivable"] is None for r in rows),
+                   planned_month_note=current_note, planned_next_note=next_note)
+    overall = collection_amounts.summary(sheets[0], all_rows)
+    summary["missing"] = {k: overall[k]["missing_count"] for k in ("amount", "received", "outstanding")}
+    summary["review_count"] = overall["amount"]["review_count"]
+    by_line = [{"business_line": k, "name": k, **_summary(group, plans)} for k, group in by_region.items()]
+    top = [{"customer_name": k, **_summary(group, {})} for k, group in customers.items()]
 
-    summary = {
-        "projects": len(rows),
-        "unpaid_projects": unpaid_count,
-        "contract_amount": total_amt,
-        "received": total_rec,
-        "receivable": total_out,
-        "pay_rate": _rate(total_rec, total_amt),
-        "planned_month": plan_cur["amount"],
-        "planned_month_count": plan_cur["count"],
-        "planned_next": plan_next["amount"],
-        "planned_next_count": plan_next["count"],
-        "overdue": ZERO,
-        "cost": ZERO,
-        "gross_profit": ZERO,
-        "gross_margin": None,
-        "delayed_projects": 0,
-        "overdue_projects": 0,
-    }
-
-    by_reg_map: dict[str, list[dict]] = defaultdict(list)
-    for r in rows:
-        by_reg_map[r["line_name"]].append(r)
-    by_line = []
-    for k, rs in sorted(by_reg_map.items(), key=lambda item: sum((x["contract_amount"] for x in item[1]), ZERO), reverse=True):
-        a = sum((x["contract_amount"] for x in rs), ZERO)
-        rc = sum((x["received"] for x in rs), ZERO)
-        ou = sum((x["receivable"] for x in rs), ZERO)
-        by_line.append({
-            "business_line": k, "name": k, "projects": len(rs),
-            "contract_amount": a, "received": rc, "receivable": ou,
-            "pay_rate": _rate(rc, a), "overdue": ZERO, "cost": ZERO,
-            "gross_profit": ZERO, "gross_margin": None,
-            "delayed_projects": 0, "overdue_projects": 0,
-        })
-
-    top = sorted(cust.values(), key=lambda x: x["contract_amount"], reverse=True)[:10]
-    for c in top:
-        c["pay_rate"] = _rate(c["received"], c["contract_amount"])
+    def rank(item):
+        return (item["contract_amount"] is not None, item["contract_amount"] or ZERO)
 
     return {
-        "source_mode": "workbook",
-        "source_revision": wb.revision,
-        "dimension_label": "区域 / 来源汇总",
-        "as_of": T,
-        "summary": summary,
-        "projects": rows,
-        "by_line": by_line,
-        "top_customers": top,
-        "aging": {
-            "buckets": [{"bucket": b, "amount": ZERO, "count": 0, "ratio": None} for b in ("0-30", "31-90", "91-180", "180+")],
-            "total": ZERO,
-            "not_due": total_out,
-            "detail": [],
-        },
-        "caliber": "固定来源口径：合并「2026年销售合同」与「2026年前（已签单个项目+未回款）」，全部合同金额按已核定主体防重口径计，已收/未收及当月/次月预估回款金额直接取企微原表对应列。",
+        "source_mode": "workbook", "source_revision": wb.revision,
+        "dimension_label": "区域汇总", "dimension_col_label": "所属区域", "regions": regions,
+        "selected_regions": sorted(wanted), "as_of": T, "summary": summary, "projects": rows,
+        "by_line": sorted(by_line, key=rank, reverse=True),
+        "top_customers": sorted(top, key=rank, reverse=True)[:10],
+        "aging": {"available": False, "buckets": [], "total": None, "not_due": None, "detail": []},
+        "caliber": "汇总固定来源的销售合同和历史合同。合同额按核定主体防重，已收、未收分别汇总原表已填数值。"
+                   "预估金额按筛选范围汇总已核对的计划列，合并金额只计原单元格。"
+                   "原表未提供成本、毛利、到期日及流程节点，无法统计逾期、账龄和节点进度。",
     }

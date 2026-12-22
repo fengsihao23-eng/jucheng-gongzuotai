@@ -51,6 +51,14 @@ FIELDS = {
     "mobile": dict(name=3, customer=8, party=7, amount=4, note=6),
 }
 METRICS = ("amount", "received", "outstanding")
+FIRST_SALES_YEAR = 2026
+PERFORMANCE_RULE = "2026年起按签订日期取对应年度的销售合同表，2026年以前取「2026年前（已签单个项目+未回款）」。"
+
+
+def sales_year(name):
+    """Only numbered or plain annual tabs qualify, never backups or year-to-date copies."""
+    match = re.fullmatch(r"(?:\d+[、.])?(20\d{2})年销售合同", layout.norm(name))
+    return int(match[1]) if match and int(match[1]) >= FIRST_SALES_YEAR else None
 
 
 def workbook_identity(row):
@@ -95,6 +103,7 @@ class Sheet:
         # Discard every previous ledger match or calculated business record.
         self.source = {**source, "rows": [{"row": r["row"], "cells": r["cells"]} for r in source["rows"]]}
         self.id, self.name, self.profile = source["id"], source["name"], profile
+        self.sales_year = sales_year(self.name) if profile == "sales" else None
         self.warning = layout.project_sheet(self.source, profile)
         self.rows = {r["row"]: r for r in self.source["rows"]}
         self.header = layout.PROFILES.get(profile, (1, {}))[0]
@@ -210,7 +219,7 @@ class Sheet:
                               "numeric_count": len(values), "missing_count": len(items) - len(values),
                               "available": field in self.fields,
                               "label": self.label(self.fields[field]) if field in self.fields else "原表无此字段"}
-        return {"count": len(items), "groups": len({r["group_row"] for r in items}),
+        return {"count": len(items), "groups": len({(r["sheet_id"], r["group_row"]) for r in items}),
                 "review_count": sum(bool(r["issues"]) for r in items), **metrics}
 
     def controls(self):
@@ -256,8 +265,18 @@ class Sheet:
 def sheets_for(sheets, config):
     from app.services.contract_workbook_sync import profile_for
 
-    profiles = config.get("profiles", {})
-    return [Sheet(s, profiles.get(s["id"]) if profiles else profile_for(s["name"])) for s in sheets]
+    profiles = config.get("profiles") or {}
+
+    def projection(tab):
+        if tab["id"] in profiles:
+            return profiles[tab["id"]]
+        # The read-only workbook may have a pinned ID map dating from the
+        # original rollout. New annual tabs still require the full sales header.
+        if sales_year(tab["name"]) is not None:
+            return "sales"
+        return None if profiles else profile_for(tab["name"])
+
+    return [Sheet(s, projection(s)) for s in sheets]
 
 
 def validate_snapshot(sheets, config):
@@ -357,11 +376,11 @@ def projected_sheets(wb):
 def module_sheets(wb, view):
     sheets = [s for s in projected_sheets(wb) if s.profile in VIEWS[view]]
     if view in {"contracts", "collections", "performance"}:
-        sheets = [s for s in sheets if (s.profile == "sales" and re.search(r"(?:^|、|\.)2026年销售合同$", layout.norm(s.name)))
-                  or (s.profile == "older" and "2026年前" in layout.norm(s.name))]
-    if view in {"collections", "performance"}:
-        sheets = [s for s in sheets if s.profile == "sales" or re.fullmatch(
-            r"(?:\d+[、.])?2026年前\(已签单个项目\+未回款\)", layout.norm(s.name))]
+        # Collection columns without a year are anchored to the original pair.
+        # A new sales tab must not change their year or duplicate balances.
+        sheets = [s for s in sheets if (s.sales_year and (view != "collections" or s.sales_year == FIRST_SALES_YEAR))
+                  or (s.profile == "older" and re.fullmatch(
+                      r"(?:\d+[、.])?2026年前\(已签单个项目\+未回款\)", layout.norm(s.name)))]
     if view == "opportunities":
         sheets = [s for s in sheets if layout.norm(s.name) == layout.norm(OPPORTUNITY_SHEET)]
     return sheets
@@ -380,11 +399,29 @@ def collection_sheets(wb):
     return []
 
 
+def performance_sources(wb):
+    """One validated sheet per signing year. None identifies the pre-2026 archive."""
+    sheets = module_sheets(wb, "contracts")
+    counts = Counter(s.sales_year for s in sheets)
+    return {s.sales_year: s for s in sheets if counts[s.sales_year] == 1 and not s.warning}
+
+
+def performance_notice(wb, start_year, end_year):
+    sources = performance_sources(wb)
+    missing = [f"{y}年销售合同" for y in range(max(FIRST_SALES_YEAR, start_year), end_year + 1) if y not in sources]
+    if start_year < FIRST_SALES_YEAR and None not in sources:
+        missing.insert(0, "2026年前（已签单个项目+未回款）")
+    if not missing:
+        return ""
+    labels = "、".join(missing[:3]) + ("等" if len(missing) > 3 else "")
+    return f"「{labels}」尚未接入或未通过校验，请检查企微子表名称、表头和同步状态。"
+
+
 def performance_rows(wb):
     """Year/source routing is enforced before any performance aggregation."""
-    return [r for s in module_sheets(wb, "contracts") for r in s.items if not r["date_value"]
-            or (s.profile == "sales" and r["date_value"].startswith("2026-"))
-            or (s.profile == "older" and r["date_value"] < "2026-01-01")]
+    return [r for year, sheet in performance_sources(wb).items() for r in sheet.items
+            if not r["date_value"] or (r["date_value"].startswith(f"{year}-") if year else
+                                       r["date_value"] < f"{FIRST_SALES_YEAR}-01-01")]
 
 
 def module_rows(wb, view):

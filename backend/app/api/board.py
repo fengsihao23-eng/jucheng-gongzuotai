@@ -23,10 +23,13 @@ def overview(period: str = "", refresh: int = 0, p: Principal = Board, db: Sessi
     ref = None
     if period:
         try:
-            _s, e = month_range(period)
+            start, e = month_range(period)
         except ValueError as exc:
             raise bad_request("period 格式应为 YYYY-MM") from exc
-        ref = min(e, today())
+        current = today()
+        if start > current:
+            raise bad_request("所选月份尚未开始，请选择本月或历史月份")
+        ref = min(e, current)
     data = board_service.overview(db, ref=ref, refresh=bool(refresh), principal=p)
     receivables = None
     if p.has_menu("receivables") and p.data_scope == "all":

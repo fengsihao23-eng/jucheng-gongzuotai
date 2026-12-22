@@ -21,7 +21,6 @@ from app.services import (
     workbook_metrics as metrics,
 )
 
-DEFAULT_YEAR = "2026"
 STOP_WORDS = (
     "请", "帮我", "帮忙", "一下", "生成", "输出", "制作", "导出", "统计", "汇总", "计算", "分析",
     "查询", "查看", "查找", "列出", "展示", "显示", "看看", "所有", "全部", "当前", "目前", "今年",
@@ -96,16 +95,14 @@ def query_performance_report(db, p, question: str, *, year: str = "", start: str
     if wb is None:
         raise not_found("固定来源")
 
-    sheets = source.module_sheets(wb, "contracts")
-    if not sheets:
-        raise bad_request("经营业绩来源子表尚未同步")
     eligible = source.performance_rows(wb)
     q = q_raw.strip()
     q_norm = source.layout.norm(q)
     ref_today = today()
 
     # 1. Determine time scope
-    scope_year = year or DEFAULT_YEAR
+    current_year = str(ref_today.year)
+    scope_year = year or ("all" if start and end else current_year)
     month_filter = ""
     range_start, range_end = start, end
     period_desc = ""
@@ -117,7 +114,7 @@ def query_performance_report(db, p, question: str, *, year: str = "", start: str
     elif any(w in q for w in ("全部年份", "所有年份", "历年", "各年", "按年", "年度对比")):
         scope_year = "all"
         range_start = range_end = ""
-        period_desc = "全部年份（2026年及以前年度未回款）"
+        period_desc = "全部已接入年份"
     elif m_ym := re.search(r"(20\d{2})\s*[-年/.]\s*(1[0-2]|0?[1-9])\s*月?", q):
         scope_year = m_ym.group(1)
         month_filter = f"{scope_year}-{int(m_ym.group(2)):02d}"
@@ -139,22 +136,31 @@ def query_performance_report(db, p, question: str, *, year: str = "", start: str
         period_desc = f"本周（{range_start} 至 {range_end}）"
     elif m_m := re.search(r"(?<!\d)(1[0-2]|0?[1-9])\s*月份?(?!\d)", q):
         if not any(w in q for w in ("各月", "每月", "按月", "月度")):
-            yr = scope_year if re.fullmatch(r"20\d{2}", scope_year) else DEFAULT_YEAR
+            yr = scope_year if re.fullmatch(r"20\d{2}", scope_year) else current_year
             scope_year = yr
             month_filter = f"{yr}-{int(m_m.group(1)):02d}"
             range_start = range_end = ""
             period_desc = f"{yr}年{int(m_m.group(1))}月"
 
+    notice = ""
     if scope_year == "undated":
         rows = [r for r in eligible if not r["date_value"]]
     elif scope_year == "all":
         rows = list(eligible)
+        if range_start and range_end and range_start[:4].isdigit() and range_end[:4].isdigit():
+            notice = source.performance_notice(wb, int(range_start[:4]), int(range_end[:4]))
     else:
-        yr = scope_year if re.fullmatch(r"20\d{2}", str(scope_year)) else DEFAULT_YEAR
-        profile = "sales" if yr == DEFAULT_YEAR else "older"
-        rows = [r for r in eligible if r["date_value"] and r["date_value"].startswith(yr + "-") and r["profile"] == profile]
+        yr = scope_year if re.fullmatch(r"20\d{2}", str(scope_year)) else current_year
+        notice = source.performance_notice(wb, int(yr), int(yr))
+        rows = [r for r in eligible if r["date_value"] and r["date_value"].startswith(yr + "-")]
         if not period_desc:
             period_desc = f"{yr}年全年"
+
+    if notice or not source.performance_sources(wb):
+        return {"question": q_raw, "mode": "list", "title": "经营业绩", "filters": [],
+                "answer": notice or "经营业绩来源子表尚未接入。", "available": False,
+                "summary": {"count": 0, "amount": None, "received": None, "outstanding": None},
+                "columns": [], "rows": [], "total_rows": 0, "truncated": False}
 
     if month_filter:
         rows = [r for r in rows if (r.get("date_value") or "").startswith(month_filter + "-")]

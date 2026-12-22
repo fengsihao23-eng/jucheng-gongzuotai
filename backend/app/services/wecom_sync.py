@@ -367,9 +367,11 @@ def scheduled(db):
     now = utcnow()
     expired = list(db.scalars(select(WecomSyncRun.id).where(
         WecomSyncRun.status == "running", WecomSyncRun.updated_at <= now - LEASE).limit(20)))
+    interrupted = 0
     for ident in expired:
         _, run = _acquire(db, ident)
         if run.status == "running" and run.updated_at <= now - LEASE:
+            interrupted += 1
             run.status, run.finished_at = "error", now
             run.report = {**run.report, "message": "同步任务中断，已保留发布的数据"}
         db.commit()
@@ -387,7 +389,28 @@ def scheduled(db):
     db.commit()
     for ident in queued:
         execute(ident)
-    return {"rows": len(queued), "message": f"检查 {len(queued)} 项企微资料同步"}
+    # execute uses a separate session and persists source errors instead of raising them.
+    # Query scalar columns so the identity map cannot report stale 'queued' objects.
+    results = db.execute(select(WecomSyncRun.status, WecomSyncRun.intent, WecomSyncRun.report)
+                         .where(WecomSyncRun.id.in_(queued))).all() if queued else []
+    failed = interrupted + len(queued) - len(results)
+    successful = pending = review = 0
+    for status, intent, report in results:
+        if status == "error":
+            failed += 1
+        elif status in LIVE:
+            pending += 1
+        elif status == "ready" and intent != "preview":
+            review += 1
+        elif status in {"published", "unchanged", "ready"}:
+            successful += 1
+            review += int(bool(report.get("review")) and intent != "preview")
+        else:
+            failed += 1
+    message = (f"检查 {len(queued) + interrupted} 项企微资料同步，完成 {successful} 项，"
+               f"失败 {failed} 项，执行中 {pending} 项，含待核对 {review} 项")
+    return {"status": "failed" if failed else "partial" if pending or review else "success",
+            "rows": successful, "message": message}
 
 
 def run_view(run):

@@ -278,7 +278,7 @@
 
     <el-drawer v-model="logDlg" title="执行日志" size="640px">
       <el-timeline>
-        <el-timeline-item v-for="l in logs" :key="l.id" :timestamp="datetime(l.run_at)" :type="l.status === 'success' ? 'success' : l.status === 'failed' ? 'danger' : 'info'">
+        <el-timeline-item v-for="l in logs" :key="l.id" :timestamp="datetime(l.run_at)" :type="l.status === 'success' ? 'success' : l.status === 'failed' ? 'danger' : l.status === 'partial' ? 'warning' : 'info'">
           <b>{{ JOB_ST[l.status] }}</b> <span class="jc-muted jc-small">· {{ l.trigger === 'manual' ? '手动' : '定时' }} · 影响 {{ l.rows }} 行</span>
           <div class="jc-small">{{ l.message }}</div>
           <pre v-if="l.error" class="err">{{ l.error }}</pre>
@@ -303,8 +303,8 @@ import { datetime } from '@/utils/format'
 
 const SCOPE = { self: '本人', dept: '本部门', all: '全公司' }
 const DICT_NAMES = { business_line: '业务线', payment_target: '回款目标', opportunity_stage: '商机阶段', approval_template: '企微审批模板映射', expense_category: '费用类别', caliber: '统计口径', report_rule: '汇报提交规则', notify_rule: '推送规则', alert_rule: '预警规则', milestone_template: '项目流程模板', portal_cards: '门户卡片方案', bank_template: '银行流水模板', lemon_template: '柠檬云导出模板', attendance_rule: '考勤规则', attendance_template: '考勤导出模板', clean_template: '清洗模板', sign_target: '签约目标', cs_category: '客服问题分类' }
-const JOB_ST = { success: '成功', failed: '失败', running: '执行中', skipped: '已跳过' }
-const JOB_TONE = { success: 'up', failed: 'down', running: 'info', skipped: '' }
+const JOB_ST = { success: '成功', partial: '待核对', failed: '失败', running: '执行中', skipped: '已跳过' }
+const JOB_TONE = { success: 'up', partial: 'warn', failed: 'down', running: 'info', skipped: '' }
 const DS = { 0: '待处理', 1: '已登记', 2: '待人工', 3: '无需处理' }
 const DS_TONE = { 0: 'info', 1: 'up', 2: 'down', 3: '' }
 const VIA = { callback: '回调', reconcile: '兜底对账', manual: '人工重试', mock: 'Mock' }
@@ -494,7 +494,9 @@ async function runJob(row) {
   running.value = row.name
   try {
     const r = await api.post(`/admin/jobs/${row.name}/run`, { force: true })
-    r.status === 'success' ? ElMessage.success(`${row.title}：${r.message || '完成'}`) : ElMessage.error(`${row.title}：${r.error || r.status}`)
+    if (r.status === 'success') ElMessage.success(`${row.title}：${r.message || '完成'}`)
+    else if (r.status === 'partial') ElMessage.warning(r.message || '部分来源待核对')
+    else ElMessage.error(`${row.title}：${r.error || r.message || JOB_ST[r.status] || r.status}`)
     loadJobs()
   } finally { running.value = '' }
 }

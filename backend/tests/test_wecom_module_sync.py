@@ -134,10 +134,34 @@ def test_preview_guards_change_retry_and_removed_rows(remote, client, login, db)
     config = db.get(WecomSyncSource, source["id"])
     config.due_at = utcnow() - timedelta(seconds=1)
     db.commit()
-    sync.scheduled(db)
+    outcome = sync.scheduled(db)
+    assert outcome["status"] == "success" and outcome["rows"] == 1
     assert published(client, path, headers)["total"] == 1
     assert [row["present"] for row in published(client, path, headers, retained=True)["items"]] == [True, False]
     assert db.scalar(select(func.count()).select_from(WecomSyncRecord).where(WecomSyncRecord.source_id == source["id"])) == 2
+
+
+def test_automatic_sync_does_not_report_success_for_a_failed_reader(remote, client, login, db):
+    replies, _, loc = remote
+    online(replies, [["编号", "内容"], ["01", "原始记录"]])
+    headers = login("admin")
+    source, path = bind(client, login, "operations", f"https://doc.weixin.qq.com/sheet/{loc}", keys=["A"])
+    publish(client, path, headers)
+    data(client.patch(path + "/settings", headers=headers,
+                      json={"revision": source["revision"], "automatic": True, "interval_minutes": 120}))
+    config = db.get(WecomSyncSource, source["id"])
+    config.due_at = utcnow() - timedelta(seconds=1)
+    db.commit()
+    replies["sheet.workbook.get"] = forbidden("需重新确认来源")
+    result = sync.scheduled(db)
+    assert result["status"] == "failed" and "失败 1 项" in result["message"]
+    assert published(client, path, headers)["items"][0]["values"]["B"] == "原始记录"
+    online(replies, [["编号", "内容"], ["01", "原始记录"], ["", "缺少编号"]])
+    config.due_at = utcnow() - timedelta(seconds=1)
+    db.commit()
+    result = sync.scheduled(db)
+    assert result["status"] == "partial" and "待核对 1 项" in result["message"]
+    assert published(client, path, headers)["total"] == 1
 
 
 def test_source_failure_and_column_drift_leave_prior_data(remote, client, login):

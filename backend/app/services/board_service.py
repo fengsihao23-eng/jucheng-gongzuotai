@@ -356,7 +356,16 @@ def _period_bounds(period: str, T: date) -> tuple[date, date, bool]:
     else:
         s, e = month_range(period)
     partial = s <= T <= e
-    return s, min(e, T), partial
+    return s, T if partial else e, partial
+
+
+def _future_metric(metric, period, start, end):
+    from app.core.response import bad_request
+    if metric not in METRICS:
+        raise bad_request("不支持的经营指标")
+    return {"period": period, "start": start, "end": end, "partial": False, "available": False,
+            "value": None, "amount": None, "count": None, "target": None, "rate": None,
+            "note": f"{period} 尚未开始，暂无实际数据。"}
 
 
 def metric_value(db: Session, metric: str, period: str, T: date | None = None, *, principal=None) -> dict:
@@ -366,6 +375,8 @@ def metric_value(db: Session, metric: str, period: str, T: date | None = None, *
         return workbook_board.metric(db, wb, metric, period, T or today(), principal=principal)
     T = T or today()
     s, e, partial = _period_bounds(period, T)
+    if s > T:
+        return _future_metric(metric, period, s, e)
     out = {"period": period, "start": s, "end": e, "partial": partial}
     if metric in ("payment_rate", "payment"):
         amt = payment_sum(db, s, e)
@@ -402,7 +413,9 @@ def compare(db: Session, metric: str, a: str, b: str, *, principal=None) -> dict
     change = _rate(diff, y) if diff is not None and y else None
     name = METRICS[metric]
     if diff is None:
-        conclusion = f"{a} 与 {b} 的{name}数据不完整，请核对来源期间数据和回款目标，暂不计算差额。"
+        reason = va.get("note") or vb.get("note")
+        conclusion = (reason + "暂不计算差额。" if reason else
+                      f"{a} 与 {b} 的{name}数据不完整，请核对来源期间数据和回款目标，暂不计算差额。")
     else:
         up = diff > 0
         if metric == "payment_rate":

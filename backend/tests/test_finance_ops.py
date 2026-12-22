@@ -349,6 +349,10 @@ def test_expense_list_stats_filter(client, fin):
     assert D(k["total_amount"]) > 0 and 0 < float(k["allocated_rate"]) <= 1
     assert D(k["total_amount"]) == sum(D(x["amount"]) for x in st["by_project"])
     assert st["by_dept"] and st["by_category"] and st["trend"]
+    empty = data(client.get(f"{API}/expenses/stats", headers=fin,
+                            params={"start": "1999-01-01", "end": "1999-01-31"}))
+    assert empty["kpi"]["pending_count"] == 0
+    assert D(empty["kpi"]["pending_amount"]) == 0
 
 
 def test_expense_allocate_and_project_rollup(client, fin, db):

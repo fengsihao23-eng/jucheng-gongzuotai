@@ -24,7 +24,7 @@ JS
 "${SSH[@]}" "test -s '$RELEASE_DIR/database.contents' && test -s '$RELEASE_DIR/files.contents' && test -s '$RELEASE_DIR/previous-application.tar.gz' && test -s '$RELEASE_DIR/previous-image.txt' && test -s '$RELEASE_DIR/previous-revision.txt'"
 # Exclude local test data and credentials; installed production configuration remains authoritative.
 rsync -az -e 'ssh -o BatchMode=yes' --exclude '.venv' --exclude 'var' --exclude 'node_modules' --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '*.pyc' --exclude 'samples' "$ROOT/backend/" "$SERVER:/opt/jucheng/backend/"
-rsync -az -e 'ssh -o BatchMode=yes' --exclude '.env' --exclude 'app.env' --exclude 'certs' --exclude 'backups' --exclude 'releases' "$ROOT/deploy/" "$SERVER:/opt/jucheng/deploy/"
+rsync -az -e 'ssh -o BatchMode=yes' --exclude '.env' --exclude 'app.env' --exclude 'certs' --exclude 'nginx.conf' --exclude 'backups' --exclude 'releases' "$ROOT/deploy/" "$SERVER:/opt/jucheng/deploy/"
 chmod -R a+rX "$ROOT/frontend/dist"
 rsync -az -e 'ssh -o BatchMode=yes' --exclude 'index.html' --exclude 'build-info.json' "$ROOT/frontend/dist/" "$SERVER:/opt/jucheng/frontend/dist/"
 scp -q "$ROOT/frontend/dist/index.html" "$ROOT/frontend/dist/build-info.json" "$SERVER:$RELEASE_DIR/"
@@ -32,19 +32,10 @@ scp -q "$ROOT/frontend/dist/index.html" "$ROOT/frontend/dist/build-info.json" "$
 "${SSH[@]}" bash -s -- "$REVISION" <<'REMOTE'
 set -euo pipefail
 cd /opt/jucheng/deploy
-python3 - "$1" <<'PY'
-from pathlib import Path
-import sys
-p = Path('.env')
-lines = [line for line in p.read_text().splitlines() if not line.startswith('APP_REVISION=')]
-p.write_text('\n'.join(lines) + '\nAPP_REVISION=' + sys.argv[1] + '\n')
-p.chmod(0o600)
-PY
+previous=$(docker compose exec -T api python -c 'from app.core.config import settings; print(settings.app_revision)' </dev/null)
 docker compose --profile build build office-preview
 docker compose build api
-docker compose up -d --no-deps api
-docker compose exec -T nginx nginx -t
-docker compose exec -T nginx nginx -s reload
+bash switch-api.sh "$1" "$previous"
 REMOTE
 for attempt in $(seq 1 40); do
   if "${SSH[@]}" "curl -fsS --max-time 8 https://juchengcc.com/health" | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.exit(j.status==="ok" && j.revision===process.argv[1]?0:1)}catch{process.exit(1)}})' "$REVISION"; then

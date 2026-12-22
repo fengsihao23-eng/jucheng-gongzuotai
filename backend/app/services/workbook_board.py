@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from app.core.response import bad_request
-from app.core.timeutil import month_of, month_range, prev_month, week_range
+from app.core.timeutil import month_of, month_range, prev_month, today, week_range
 from app.services import business_record_access as access, business_workbook as source, workbook_metrics as metrics, dict_service
 
 
@@ -32,7 +32,7 @@ def signing(wb, end):
                     for r in out["month"]["rows"]]
     for key in ("today", "week", "month", "year"):
         out[key].pop("rows", None)
-    out["note"] = "经营业绩按年归集：2026年取销售合同，以前年份取2026年前已签单个项目未回款；按原表签订日期统计"
+    out["note"] = out["year"]["note"] or source.PERFORMANCE_RULE
     return out
 
 
@@ -125,14 +125,20 @@ def monthly(wb, year, *, db=None, principal=None):
         raise bad_request("年份不在支持范围内")
     rows = []
     allowed = source.collection_row_scope(db, wb, principal)
+    current = today()
+    sign_notice = source.performance_notice(wb, year, year)
     for month in range(1, 13):
         period = f"{year}-{month:02d}"
-        sign, pay = metrics.contract_metrics(wb, *month_range(period)), metrics.collection_metrics(wb, period, allowed_rows=allowed)
+        start, finish = month_range(period)
+        cutoff = current if start <= current <= finish else None
+        sign = metrics.contract_metrics(wb, start, cutoff or finish)
+        pay = metrics.collection_metrics(wb, period, cutoff, allowed_rows=allowed)
         rows.append({"month": period, "sign_amount": sign["amount"], "sign_count": sign["count"],
                      "pay_amount": pay["amount"], "pay_count": pay["count"]})
     return {"year": year, "months": rows, "source_revision": wb.revision,
-            "note": "签约按经营业绩对应年度来源及原表日期统计。回款按核实后的月度到账明细统计。",
-            "totals": {"sign_amount": sum((r["sign_amount"] or Decimal(0) for r in rows), Decimal(0)),
+            "note": sign_notice or "签约按经营业绩对应年度来源及原表日期统计。回款按核实后的月度到账明细统计。",
+            "sign_available": not sign_notice,
+            "totals": {"sign_amount": None if sign_notice else sum((r["sign_amount"] or Decimal(0) for r in rows), Decimal(0)),
                        "sign_count": sum(r["sign_count"] for r in rows),
                        "pay_amount": sum((r["pay_amount"] for r in rows if r["pay_amount"] is not None), Decimal(0))
                        if any(r["pay_amount"] is not None for r in rows) else None,
@@ -141,12 +147,15 @@ def monthly(wb, year, *, db=None, principal=None):
 
 
 def metric(db, wb, name, period, end, *, principal=None):
-    from app.services.board_service import _period_bounds
+    from app.services.board_service import _period_bounds, _future_metric
     start, finish, partial = _period_bounds(period, end)
+    if start > end:
+        return _future_metric(name, period, start, finish)
     result = {"period": period, "start": start, "end": finish, "partial": partial}
     if name == "sign":
         item = metrics.contract_metrics(wb, start, finish)
-        return {**result, "value": item["amount"], "amount": item["amount"], "count": item["count"]}
+        return {**result, "value": item["amount"], "amount": item["amount"], "count": item["count"],
+                "available": item["available"], "note": item["note"]}
     if name == "opportunity":
         item = metrics.opportunity_metrics(wb, start, finish, rows=access.workbook_rows(
             db, principal, source.module_rows(wb, "opportunities")))

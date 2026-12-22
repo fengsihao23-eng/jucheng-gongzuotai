@@ -25,8 +25,10 @@ def amount(rows, field="amount"):
 
 
 def contract_metrics(wb, start, end):
+    notice = source.performance_notice(wb, start.year, end.year)
     rows = between(source.performance_rows(wb), start, end)
-    return {"amount": amount(rows), "count": len(rows), "missing_amount": sum(r.get("amount") is None for r in rows),
+    return {"amount": None if notice else amount(rows), "available": not notice, "note": notice,
+            "count": len(rows), "missing_amount": sum(r.get("amount") is None for r in rows),
             "drill": {"path": "/contracts", "query": {"sheet": "all", "start": str(start), "end": str(end)}},
             "rows": rows}
 
@@ -64,7 +66,10 @@ CLUE_DATE = re.compile(
     r"(?:(20\d{2})[-/])?(\d{1,2})[-/](\d{1,2}))(?!\d)"
 )
 CLUE_MONEY = re.compile(r"(?<![\d,./+-])(?:" + MONEY + r"|¥[0-9][0-9,]*(?:\.\d+)?)")
-
+DISPUTED_RECEIPT = re.compile(
+    r"退款|退回|退还|原路退|已退[¥￥\d]|冲正|冲销|红冲|(?:收款|回款|入账)(?:已)?作废|"
+    r"撤销(?:收款|回款|入账)|金额(?:有误|录错)|实际未(?:到账|收到|入账)"
+)
 
 
 def _dated_payments(text, period, *, require_year=False, allow_bare_return=False):
@@ -157,7 +162,8 @@ def _progress_evidence(text, period, confirmed, note):
             clues.append((None, None))
         else:
             value = amounts[0] if amounts else None
-            clues.append((when, value if value and value > 0 else None))
+            if value != 0:  # An explicit zero must not match a positive bank receipt by date alone.
+                clues.append((when, value))
 
     if not clue_events:
         if (value := _month_payment(text, period)) is not None:
@@ -170,6 +176,7 @@ def _progress_evidence(text, period, confirmed, note):
         supporting = [row for row in confirmed if Decimal(row["amount"]) == value]
         if len(supporting) == 1:
             clue_events, clues = [(supporting[0]["date"], value)], []
+    clue_events = [event for event in clue_events if event[1] > 0]
     unique = list(dict.fromkeys(clue_events))
     if len(unique) != len(clue_events):
         clues.append((None, None))
@@ -216,7 +223,14 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
     text = sheet.display(number, col)
     numeric = source.number(sheet.value(number, col))
     if numeric is not None:
-        events, clues = [(None, numeric)], []
+        if numeric <= 0:
+            return [], []
+        if len(confirmed) > 1 and numeric == amount(confirmed):
+            # A numeric month total can cover several individually dated instalments.
+            events = [(r["date"], Decimal(r["amount"])) for r in confirmed]
+        else:
+            events = [(None, numeric)]
+        clues = []
     else:
         events, clues = _progress_evidence(text, period, confirmed, sheet.display(number, note_col))
         if not events and len(clues) == 1 and len(confirmed) == 1:
@@ -233,12 +247,26 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
         elif index < len(events):
             payments.append(clue)
     unresolved = [clue for clue, match in zip(clues, matches[len(events):]) if match is None]
-    return list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence)), unresolved
+    progress = list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence))
+    for item in progress:
+        if not item["date"]:
+            proofs = [r for r in confirmed if _matching_receipt(item, r)]
+            if len(proofs) == 1:
+                proof = proofs[0]
+                item["date"] = item["date_value"] = proof["date"]
+                # The original undated row may already be removed. A subtotal
+                # mismatch must not resurrect it via its dated counterpart.
+                if item["deletion_key"] in getattr(wb, "_removed_receipt_keys", ()):
+                    proof["deletion_key"] = item["deletion_key"]
+                else:
+                    item["deletion_key"] = proof["deletion_key"]
+    return progress, unresolved
 
 
 def _single_payment_matches(text, note, period, event):
     """A cumulative received value is usable only when the actual remark identifies that payment."""
-    events, clues = _progress_evidence(text, period, [], note)
+    numeric = source.number(text)
+    events, clues = ([(None, numeric)], []) if numeric is not None else _progress_evidence(text, period, [], note)
     if len(events) + len(clues) != 1:
         return False
     when, value = (events or clues)[0]
@@ -249,7 +277,7 @@ def _single_payment_matches(text, note, period, event):
     noted, extra = _progress_evidence(note, period, [], None)
     if noted or extra:
         return noted + extra == [event]
-    return when == event[0] and not ACTUAL_RECEIPT.search(source.layout.norm(note))
+    return (when == event[0] or numeric is not None) and not ACTUAL_RECEIPT.search(source.layout.norm(note))
 
 
 def _corroborated_receipts(wb, sheet, col, period):
@@ -301,7 +329,31 @@ def _receipt_totals(sheet, col):
     return values
 
 
-def _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions):
+def _receipt_conflict(sheet, row, col, progress, original):
+    """A matching subtotal alone cannot settle conflicting evidence about the same cash."""
+    number = row["row"]
+    value = sheet.value(number, col)
+    if not progress and not original and value in (None, ""):
+        return None
+    if (numeric := source.number(value)) is not None and numeric < 0:
+        return "进度为负数，请核对退款或冲正凭据和实际到账金额"
+    if DISPUTED_RECEIPT.search(source.layout.norm(value)) or (
+            (progress or original) and DISPUTED_RECEIPT.search(source.layout.norm(row.get("note")))):
+        return "进度或备注含退款、冲正或更正信息，请核实实际到账日期和金额"
+    record = sheet.rows[number]["record"]
+    received, paid_on = record.get("received"), record.get("paid_on")
+    if not received or Decimal(received) <= 0 or not progress:
+        return None
+    if (len(progress) == 1 and paid_on and progress[0]["date"] and progress[0]["date"] != paid_on
+            and Decimal(progress[0]["amount"]) == Decimal(received)
+            and record.get("receipt_events") == [{"date": paid_on, "amount": received}]):
+        return f"回款明细日期 {progress[0]['date']} 与已收款时间 {paid_on} 不一致，请核对同一笔到账的日期"
+    if original and amount(progress) + amount(_uncovered(original, progress)) > Decimal(received):
+        return "进度和收款凭据合并后超过合同累计已收，请核对是否重复"
+    return None
+
+
+def _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions, dispute=None):
     number = row["row"]
     letters = source.get_column_letter(col)
     cell = f"{letters}{number}"
@@ -311,6 +363,10 @@ def _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisi
                 [(r["date"], r["amount"]) for r in confirmed]]
     identity = source.workbook_identity(sheet.rows.get(number))
     raw = sheet.rows[number]
+    if dispute:
+        evidence.extend([dispute, raw["record"].get("paid_on"), row.get("note")])
+        if row.get("note"):
+            text = f"{text or ''}\n备注：{row['note']}"
     if raw.get("parent") or not identity:
         # Continuations may share a contract identity with other source cells.
         identity = f"{identity}:{number}"
@@ -320,8 +376,9 @@ def _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisi
     suggestions.extend(clue for clue in unresolved if clue[1] is not None and clue not in covered)
     suggested = [{"date": when, "amount": source.decimal_text(payment)} for when, payment in dict.fromkeys(suggestions)]
     return review.issue("remark", sheet, period, [cell], evidence, decisions, identity=identity, row=number,
-                        name=row["name"], customer=row["customer"], text=text, verified=verified, suggested=suggested,
-                        reason="实际回款备注需要补充依据" if unresolved else "这笔明细缺少可独立核实的到账依据",
+                        name=row["name"], customer=row["customer"], text=text,
+                        verified=[] if dispute else verified, suggested=[] if dispute else suggested,
+                        reason=dispute or ("实际回款备注需要补充依据" if unresolved else "这笔明细缺少可独立核实的到账依据"),
                         actions=["confirm", "exclude"])
 
 
@@ -359,7 +416,7 @@ def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
     totals = _receipt_totals(sheet, col)
     independent = _corroborated_receipts(wb, sheet, col, period)
     note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile)["note"]
-    groups = []
+    groups, disputes = [], {}
     for row in sheet.source_items:
         name = source.layout.norm(row["name"])
         bank = bank_rows.get((period, name), []) if names[name] == 1 else []
@@ -367,15 +424,22 @@ def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
         progress, unresolved = _read_progress(wb, sheet, row, col, period, original, bank, note_col)
         matched = [r for r in progress if r["receipt_evidence"] == "bank"]
         confirmed = matched + _uncovered(original, matched)
+        if dispute := _receipt_conflict(sheet, row, col, progress, original):
+            disputes[row["row"]] = dispute
         groups.append((row, progress, unresolved, confirmed))
 
     prelim = sum((amount(progress) for _, progress, _, _ in groups), Decimal(0))
     uncertain = any(unresolved for _, _, unresolved, _ in groups) or len(totals) != 1 or prelim != totals[0][1]
     rows, issues = [], []
     for row, progress, unresolved, confirmed in groups:
-        if row["row"] not in sheet.removed_rows and (unresolved or (uncertain and _uncovered(progress, confirmed))):
-            item = _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions)
-            issues.append((item, unresolved))
+        dispute = disputes.get(row["row"])
+        needs_review = dispute or unresolved or (uncertain and _uncovered(progress, confirmed))
+        if row["row"] not in sheet.removed_rows and needs_review:
+            item = _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions, dispute)
+            issues.append((item, bool(unresolved or dispute)))
+            if dispute:
+                # The reviewer confirms the actual net receipt(s) in place of the disputed evidence.
+                confirmed = []
             if saved := item["decision"]:
                 progress = _reviewed_progress(wb, sheet, row, col, period, progress, confirmed, saved)
                 manual = [r for r in progress if r["receipt_evidence"] == "manual"]

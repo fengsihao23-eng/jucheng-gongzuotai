@@ -112,12 +112,10 @@ def stats(db: Session, start: date, end: date) -> dict:
         by_dept[depts.get(r.dept_code, r.dept_code or "-")] += r.amount
         by_cat[r.category] += r.amount
         trend[r.expense_date] += r.amount
-    pend_all = db.execute(select(func.count(), func.coalesce(func.sum(BizExpenseReport.amount), 0))
-                          .where(BizExpenseReport.status == 2)).one()
     return {
         "start": start, "end": end, "summary": s,
         "kpi": {"total_amount": s["amount"], "total_count": s["count"], "allocated_rate": s["allocated_rate"],
-                "pending_count": pend_all[0], "pending_amount": D(pend_all[1]), "public_amount": s["public_amount"],
+                "pending_count": s["pending_count"], "pending_amount": s["pending_amount"], "public_amount": s["public_amount"],
                 "project_amount": s["project_amount"]},
         "by_project": sorted([{"key": k, "name": projects.get(k, k), "amount": v, "count": cnt_project[k]}
                               for k, v in by_project.items()], key=lambda x: -x["amount"]),

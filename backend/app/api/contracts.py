@@ -69,7 +69,7 @@ def signing(f: dict = Depends(_filters), p: Principal = Menu, db: Session = Depe
                 {"key": "week", "label": "本周签约", "start": ws, "end": T, "count": w_m["count"], "amount": w_m["amount"]},
                 {"key": "today", "label": "今日签约", "start": T, "end": T, "count": d_m["count"], "amount": d_m["amount"]},
             ],
-            "note": "经营业绩固定来源口径：2026年取「2026年销售合同」，以前年份取「2026年前已签单个项目未回款」，按原表签订日期统计。",
+            "note": y_m["note"] or business_workbook.PERFORMANCE_RULE,
         })
     return ok({"items": cs.signing_board(db, p, **f),
                "note": "按实际签订日统计截至今日的有效合同；周一为一周起点，已终止合同不计入。"})

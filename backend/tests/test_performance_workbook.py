@@ -102,10 +102,10 @@ def test_known_source_missing_or_renamed_does_not_fall_back(db, annual_sources):
     changed[0]["name"] = "1、2027年销售合同"
     wb.sheets = changed
     db.commit()
-    with pytest.raises(BizError, match="尚未同步"):
-        source.page(db, p, "contracts", year="2026")
-    with pytest.raises(BizError, match="以前的数据"):
-        source.page(db, p, "contracts", year="2027")
+    old = source.page(db, p, "contracts", year="2026")
+    assert not old["available"] and not old["items"] and "2026年销售合同" in old["note"]
+    new = source.page(db, p, "contracts", year="2027")
+    assert new["available"] and not new["items"]  # Renaming a tab cannot change signing dates.
 
 
 def test_cross_year_drill_remains_equal_to_metric(db, annual_sources):

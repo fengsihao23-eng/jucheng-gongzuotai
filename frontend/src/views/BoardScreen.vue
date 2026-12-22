@@ -20,7 +20,8 @@
           <div class="pg"><em :style="{ width: Math.min(100, num(pay.rate) * 100) + '%' }" /></div>
           <small>{{ pay.target == null && pay.planned_amount != null ? `本月已回款 · 当月预估 ${wan(pay.planned_amount)}` : `目标 ${wan(pay.target)} · 达成 ${percent(pay.rate)}` }}</small></div>
         <div class="k" :class="{ hl: active === 2 }"><span>今日签约</span><b class="jc-num">{{ wanNum(sign.today.amount) }}<i>万</i></b>
-          <small>{{ sign.today.count }} 份 · 本月 {{ wan(sign.month.amount) }}</small></div>
+          <small v-if="sign.today.available === false">当年签约来源待核对</small>
+          <small v-else>{{ sign.today.count }} 份 · 本月 {{ wan(sign.month.amount) }}</small></div>
         <div class="k" :class="{ hl: active === 2 }"><span>年度累计业绩</span><b class="jc-num">{{ wanNum(sign.year.amount) }}<i>万</i></b>
           <small>同比 {{ percent(sign.year.yoy) }}</small></div>
         <div class="k" :class="{ hl: active === 3 }"><span>本月新增商机</span><b class="jc-num">{{ opp.month.count }}<i>个</i></b>

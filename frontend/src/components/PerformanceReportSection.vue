@@ -80,12 +80,12 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 
 const props = defineProps({
-  year: { type: String, default: '2026' },
+  year: { type: String, default: '' },
   start: { type: String, default: '' },
   end: { type: String, default: '' },
 })
@@ -104,6 +104,7 @@ const loading = ref(false)
 const error = ref('')
 const result = ref(null)
 let reqSeq = 0
+watch(() => [props.year, props.start, props.end], clearResult)
 
 function formatMoney(val, fallbackText) {
   if (val == null || val === '') return fallbackText || '—'

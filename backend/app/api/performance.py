@@ -1,4 +1,5 @@
 """业绩统计（FR-05-07）与项目整体运营看板。菜单 performance。"""
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
@@ -21,7 +22,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _period(period: str | None) -> str | None:
-    if period and (len(period) != 7 or period[4] != "-"):
+    if period and not re.fullmatch(r"20[0-9]{2}-(?:0[1-9]|1[0-2])", period):
         raise bad_request("period 格式应为 yyyy-MM")
     return period or None
 
@@ -69,10 +70,10 @@ def export(request: Request, period: str | None = None, p: Principal = Menu, db:
 
 
 @router.get("/board/export")
-def board_export(request: Request, p: Principal = Menu, db: Session = Depends(get_db)):
+def board_export(request: Request, business_line: str = "", p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    data, _ = svc.board_xlsx(db)
+    data, _ = svc.board_xlsx(db, business_line=business_line)
     log_op(db, p.id, "operation_board.export", "report", str(today()), ip=client_ip(request))
     db.commit()
     return _xlsx(data, f"项目运营看板_{today():%Y%m%d}.xlsx")
@@ -94,6 +95,8 @@ def generate(kind: str = "performance_monthly", period: str | None = None, p: Pr
              db: Session = Depends(get_db)):
     if kind not in ("performance_monthly", "operation_board"):
         raise bad_request("kind 仅支持 performance_monthly / operation_board")
+    from app.services import business_workbook
+    business_workbook.active_source(db, p, "performance")
     period = _period(period) or (f"{today():%Y-%m}" if kind == "performance_monthly" else week_no(today()))
     rpt, f = svc.generate_report(db, kind, period, trigger="manual", user_id=p.id, notify=False)
     db.commit()

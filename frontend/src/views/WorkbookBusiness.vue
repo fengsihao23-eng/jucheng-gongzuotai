@@ -53,7 +53,7 @@
       </template>
 
       <template v-else>
-        <div v-if="view === 'contracts' && data.sheet" class="workbook-kpis mb-16">
+        <div v-if="view === 'contracts' && data.sheet && data.available !== false" class="workbook-kpis mb-16">
           <Kpi label="合同数" :value="data.summary.count" unit="条" hint="附件续行和合计行不重复计数" />
           <Kpi v-for="field in metricFields" :key="field" :label="data.summary[field].label" :value="amount(data.summary[field].value)" unit="元"
                :hint="`${data.summary[field].numeric_count} 条有数值${data.summary[field].missing_count ? '；' + data.summary[field].missing_count + ' 条无独立数值' : ''}`" />
@@ -65,7 +65,7 @@
             :label="key === 'month' ? '当月合同金额' : '本周合同金额'"
             :action="isSigningActive(card) ? '返回全年' : '查看清单'"
             :value="amount(card.amount)"
-            :hint="`${card.count} 份合同 · ${card.drill.query.start} 至 ${card.drill.query.end}`"
+            :hint="card.note || `${card.count} 份合同 · ${card.drill.query.start} 至 ${card.drill.query.end}`"
             :active="isSigningActive(card)"
             :aria-pressed="String(isSigningActive(card))"
             @click="openSigning(card)"
@@ -75,7 +75,7 @@
         <Panel v-if="view === 'contracts'" class="performance-filter-panel mb-16">
           <div class="filters performance-filters">
             <el-select v-model="filters.year" aria-label="业绩年份" placeholder="年份" class="performance-year" @change="changePerformanceYear">
-              <el-option v-for="year in data.years" :key="year" :value="year" :label="year + ' 年'" />
+              <el-option v-for="year in signingYears" :key="year" :value="year" :label="year + ' 年'" />
               <el-option v-if="data.filter_options?.undated_count" value="undated" label="未注明日期" />
             </el-select>
             <el-input v-model="filters.keyword" aria-label="合同搜索" placeholder="合同名称 / 客户 / 项目 / 备注" clearable class="performance-keyword" @keyup.enter="refresh" @clear="refresh" />
@@ -86,7 +86,7 @@
             <el-select v-model="filters.owner" aria-label="负责人" placeholder="负责人" clearable filterable class="performance-owner" @change="refresh">
               <el-option v-for="owner in data.filter_options?.owners" :key="owner" :label="owner" :value="owner" />
             </el-select>
-            <el-date-picker v-model="filters.sign_month" aria-label="业绩月份" type="month" value-format="YYYY-MM" placeholder="签订月份" class="performance-month" :disabled="filters.year === 'undated'" :disabled-date="d => d.getFullYear() > 2026" @change="changePerformanceMonth" />
+            <el-date-picker v-model="filters.sign_month" aria-label="业绩月份" type="month" value-format="YYYY-MM" placeholder="签订月份" class="performance-month" :disabled="filters.year === 'undated'" :disabled-date="d => d.getFullYear() < 2000 || d.getFullYear() > 2099" @change="changePerformanceMonth" />
             <el-select v-model="filters.source_type" aria-label="来源" placeholder="来源" clearable class="performance-source" @change="refresh">
               <el-option v-for="source in data.filter_options?.sources" :key="source.value" :label="source.label" :value="source.value" />
             </el-select>
@@ -108,7 +108,7 @@
         </Panel>
         <PerformanceReportSection
           v-if="view === 'contracts'"
-          :year="filters.year || '2026'"
+          :year="filters.year"
           :start="filters.start"
           :end="filters.end"
           @open-row="openRow"
@@ -135,6 +135,7 @@
             <el-button link type="primary" @click="clearDrill">清除筛选</el-button>
           </div>
         </Panel>
+        <el-alert v-if="view === 'contracts' && data.sheet && data.note" :title="data.note" type="warning" :closable="false" />
         <template v-if="data.sheet">
           <el-alert v-if="data.sheet.warning" :title="data.sheet.warning" type="warning" :closable="false" class="mt-16" />
           <div v-if="view !== 'contracts' && !filters.raw" class="workbook-kpis mt-16">
@@ -197,9 +198,9 @@
               {{ control.cell }} 原表合计 {{ amount(control.source) }} 元 · {{ control.matches ? '明细合计一致' : '差额 ' + amount(control.difference) + ' 元' }}
             </span>
           </div>
-          <p class="jc-muted jc-small source-note">{{ view === 'contracts' ? '2026年业绩只取2026年销售合同；以前年份只取2026年前已签单个项目未回款，按原表签订日期归入年月。合计与当前筛选明细一致。' : '所有子表原文均保留；缺日期、框架合同和文字金额也会显示。合计仅包含当前筛选中有独立数值的明细。' }}新增、修改、移行和删除在下一次完整同步后反映。</p>
+          <p class="jc-muted jc-small source-note">{{ view === 'contracts' ? data.period?.source_rule : '所有子表原文均保留；缺日期、框架合同和文字金额也会显示。合计仅包含当前筛选中有独立数值的明细。' }}新增、修改、移行和删除在下一次完整同步后反映。</p>
         </template>
-        <el-empty v-else description="原表当前没有此类子表" />
+        <el-empty v-else :description="data.note || '原表当前没有此类子表'" />
       </template>
     </template>
     <el-skeleton v-else-if="loading" :rows="8" animated />
@@ -260,7 +261,15 @@ const filters = reactive({ sheet: '', keyword: '', year: '', raw: false, start: 
   region: '', customer: '', owner: '', business_line: '', sign_month: '', source_type: '' })
 const drawer = ref(false), detail = ref(null), detailLoading = ref(false)
 let requestId = 0, detailId = 0
+let followCurrentYear = true
 const sales = computed(() => data.value?.sheets?.find(s => s.profile === 'sales'))
+const signingYears = computed(() => {
+  const years = new Set(data.value?.years || [])
+  const current = Number(data.value?.current_year)
+  // Allow checking the next year's source before its first contract arrives.
+  if (current >= 2000 && current < 2099) years.add(String(current + 1))
+  return [...years].sort().reverse()
+})
 const metricFields = computed(() => ['amount', 'received', 'outstanding'].filter(f => data.value?.summary?.[f]?.available))
 const dateLabel = computed(() => ({ tender: '开标时间', opportunity: '发起时间', monthly_receipts: '回款日期' }[data.value?.sheet?.profile] || '签订时间'))
 function amount(value) {
@@ -271,7 +280,10 @@ async function load(quiet = false) {
   const id = ++requestId, mode = view.value
   if (!quiet) loading.value = true
   try {
-    const result = await api.get('/business-workbook/' + mode, { ...filters, page: page.value, size: 30 }, { silent: true })
+    const params = { ...filters, page: page.value, size: 30 }
+    // Keep the server's business year on automatic refresh across New Year's Day.
+    if (mode === 'contracts' && followCurrentYear) params.year = ''
+    const result = await api.get('/business-workbook/' + mode, params, { silent: true })
     if (id !== requestId) return
     if (drawer.value && data.value?.source?.revision !== result.source?.revision) {
       drawer.value = false; detailId++; detail.value = null
@@ -291,27 +303,33 @@ function isSigningActive(card) {
 }
 function openSigning(card) {
   if (isSigningActive(card)) return clearDrill()
+  followCurrentYear = false
   Object.assign(filters, { sheet: '', keyword: '', year: '', start: '', end: '', sign_month: '',
     customer: '', region: '', owner: '', status: '', business_line: '', source_type: '', ...card.drill.query })
   return refresh()
 }
 function clearDrill() {
-  if (view.value === 'contracts' && !filters.year) filters.year = '2026'
+  if (!filters.year) followCurrentYear = true
   Object.assign(filters, { start: '', end: '', basis: '', period: '', status: '' })
   return refresh()
 }
 function changePerformanceYear() {
+  followCurrentYear = false
   Object.assign(filters, { sheet: '', raw: false, sign_month: '', start: '', end: '', region: '', owner: '', status: '', business_line: '' })
   return refresh()
 }
 function changePerformanceMonth(value) {
+  followCurrentYear = false
   filters.sign_month = value || ''
-  if (value) filters.year = value.slice(0, 4)
+  if (value && filters.year !== value.slice(0, 4)) {
+    Object.assign(filters, { year: value.slice(0, 4), region: '', owner: '', status: '', business_line: '' })
+  }
   Object.assign(filters, { sheet: '', start: '', end: '' })
   return refresh()
 }
 function resetPerformance() {
-  Object.assign(filters, { sheet: '', keyword: '', year: '2026', raw: false, start: '', end: '', basis: '', period: '', status: '',
+  followCurrentYear = true
+  Object.assign(filters, { sheet: '', keyword: '', year: '', raw: false, start: '', end: '', basis: '', period: '', status: '',
     region: '', customer: '', owner: '', business_line: '', sign_month: '', source_type: '' })
   return refresh()
 }
@@ -352,10 +370,10 @@ async function openRow(row) {
 function reset() {
   requestId++; detailId++; drawer.value = false; detail.value = null; data.value = null; error.value = ''; page.value = 1
   const query = key => typeof route.query[key] === 'string' ? route.query[key] : ''
+  followCurrentYear = !['year', 'start', 'end', 'sign_month'].some(query)
   if (view.value === 'contracts' && /^[1-9]\d*$/.test(query('page'))) page.value = Number(query('page'))
-  const crossYear = query('start') && query('end') && query('start').slice(0, 4) !== query('end').slice(0, 4)
   Object.assign(filters, { sheet: view.value === 'contracts' ? '' : query('sheet'), keyword: query('keyword'),
-    year: view.value === 'contracts' ? query('year') || (crossYear ? '' : (query('start') || query('end')).slice(0, 4) || '2026') : '',
+    year: view.value === 'contracts' ? query('year') : '',
     raw: view.value !== 'contracts' && query('raw') === '1',
     start: query('start'), end: query('end'), basis: query('basis'), period: query('period'), status: view.value === 'contracts' ? '' : query('status'),
     region: query('region'), customer: query('customer'), owner: query('owner'), business_line: view.value === 'contracts' ? '' : query('business_line'), sign_month: query('sign_month'), source_type: query('source_type') })

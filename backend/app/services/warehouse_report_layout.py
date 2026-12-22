@@ -149,6 +149,15 @@ def _parse_sheet(name, rows, period):
         if values[0] is None and all(v is None for v in values[2:]) and values[1]:
             notes.append(values[1])
             continue
+        # An otherwise empty footer can contain a stray letter in a quantity column.
+        # Retain it as a note only after the total. Never discard numbers or item rows.
+        if totals is not None and items:
+            cells = [(i, _key(v)) for i, v in enumerate(raw) if _key(v)]
+            if not cells:
+                continue
+            if len(cells) == 1 and begin <= cells[0][0] < width and re.fullmatch(r"[a-zA-Z]", cells[0][1]):
+                notes.append(f"原表第 {row_num} 行合计后标记 {cells[0][1]}")
+                continue
         if totals is not None or not values[1] or not values[0] or not _key(values[0]).isdigit():
             raise bad_request(f"「{name}」第 {row_num} 行的序号或商品名称待核对")
         for v in values[begin:]:

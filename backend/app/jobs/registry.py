@@ -69,7 +69,7 @@ def run_job(name: str, params: dict | None = None, trigger: str = "schedule", fo
         key = f"{name}:sync:{sync_window(utcnow()).isoformat(timespec='minutes')}" if scheduled_sync else (
             jd.idempotency(params) if jd.idempotency else None)
         if key and not force:
-            states = ("running", "success", "failed") if scheduled_sync else ("success",)
+            states = ("running", "success", "partial", "failed") if scheduled_sync else ("success",)
             done = db.scalar(select(SyncJobLog).where(SyncJobLog.idempotency_key == key,
                                                      SyncJobLog.status.in_(states)).limit(1))
             if done:
@@ -77,7 +77,7 @@ def run_job(name: str, params: dict | None = None, trigger: str = "schedule", fo
         entry = _write(db, name, trigger, "running", key=key)
         try:
             result = jd.func(db, params) or {}
-            entry.status = "failed" if result.get("status") == "failed" else "success"
+            entry.status = result.get("status") if result.get("status") in ("failed", "partial") else "success"
             entry.rows_affected = int(result.get("rows", 0))
             entry.message = result.get("message")
         except Exception as exc:  # noqa: BLE001

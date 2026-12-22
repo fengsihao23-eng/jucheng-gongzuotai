@@ -340,10 +340,14 @@ def _sheet(wb: Workbook, title: str, headers: list[str], rows: list[list], width
     return ws
 
 
-def _caliber_sheet(wb: Workbook, lines: list[tuple[str, str]]):
-    _sheet(wb, "口径说明", ["口径项", "说明"], [list(x) for x in lines] +
-           [["生成时间", datetime.now(TZ).strftime("%Y-%m-%d %H:%M")], ["数据来源", "聚成数智统一工作台 · 合同台账/回款/回款计划/项目流程"]],
-           [16, 90])
+def _caliber_sheet(wb: Workbook, lines: list[tuple[str, str]], source="聚成数智统一工作台 · 合同台账/回款/回款计划/项目流程"):
+    ws = _sheet(wb, "口径说明", ["口径项", "说明"], [list(x) for x in lines] +
+           [["生成时间", datetime.now(TZ).strftime("%Y-%m-%d %H:%M")], ["数据来源", source]],
+                [24, 90])
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.row_dimensions[row[0].row].height = max(30, 17 * (len(str(row[1].value)) // 40 + 1))
 
 
 def _bytes(wb: Workbook) -> bytes:
@@ -366,35 +370,48 @@ PERF_CALIBER = [
 def performance_xlsx(db: Session, period: str | None = None) -> tuple[bytes, dict]:
     ov = overview(db, period)
     wb = Workbook()
+    fixed = ov.get("source_mode") == "workbook"
+    paid_label = ov["year_pay"].get("label", "年度累计回款")
     k = [("当月签约", ov["month_sign"]), ("年度累计业绩", ov["year_sign"]), ("当月已回款", ov["month_pay"]),
-         ("年度累计回款", ov["year_pay"])]
+         (paid_label, ov["year_pay"])]
     kpi_rows = [[n, v["amount"], v.get("target"), v.get("rate"), v["last_year"], v["yoy"]] for n, v in k]
-    if ov.get("planned_pay"):
-        pp = ov["planned_pay"]
+    pp = ov.get("planned_pay")
+    if pp:
         kpi_rows.append([pp.get("title", "当月预估回款金额"), pp.get("amount"), None, None, None, None])
         kpi_rows.append([pp.get("next_title", "次月预估回款金额"), pp.get("next_amount"), None, None, None, None])
     dim_title = ov.get("dimension_label") or "按业务线"
     dim_col = ov.get("dimension_col_label") or "业务线"
     _sheet(wb, "业绩总览", ["指标", "金额(元)", "目标(元)", "达成率", "上年同期(元)", "同比"],
            kpi_rows,
-           [18, 18, 18, 10, 18, 10], money_cols=(2, 3, 5), pct_cols=(4, 6), first=True)
+           [26, 18, 18, 10, 18, 10], money_cols=(2, 3, 5), pct_cols=(4, 6), first=True)
     _sheet(wb, dim_title, [dim_col, "当月签约", "月签约目标", "达成率", "年度签约", "年签约目标", "达成率",
-                         "当月回款", "月回款目标", "达成率", "年度回款", "年回款目标", "达成率", "年签约同比"],
+                         "当月回款", "月回款目标", "达成率", paid_label if fixed else "年度回款", "年回款目标", "达成率", "年签约同比"],
            [[r["name"], r["month_sign"], r["month_sign_target"], r["month_sign_rate"], r["year_sign"],
              r["year_sign_target"], r["year_sign_rate"], r["month_pay"], r["month_pay_target"], r["month_pay_rate"],
              r["year_pay"], r["year_pay_target"], r["year_pay_rate"], r["year_sign_yoy"]] for r in ov["by_line"]],
-           [14] + [14] * 13, money_cols=(2, 3, 5, 6, 8, 9, 11, 12), pct_cols=(4, 7, 10, 13, 14))
-    _sheet(wb, "按销售负责人", ["排名", "负责人", "当月签约", "当月单数", "年度签约", "年度单数", "当月回款", "年度回款"],
+           [14] * 10 + [26, 14, 14, 14], money_cols=(2, 3, 5, 6, 8, 9, 11, 12), pct_cols=(4, 7, 10, 13, 14))
+    _sheet(wb, "按销售负责人", ["排名", "负责人", "当月签约", "当月单数", "年度签约", "年度单数", "当月回款", paid_label if fixed else "年度回款"],
            [[r["rank"], r["owner_name"], r["month_sign"], r["month_sign_count"], r["year_sign"], r["year_sign_count"],
              r["month_pay"], r["year_pay"]] for r in ov["by_owner"]],
-           [8, 12, 16, 10, 16, 10, 16, 16], money_cols=(3, 5, 7, 8))
+           [8, 12, 16, 10, 16, 10, 16, 26], money_cols=(3, 5, 7, 8))
     _sheet(wb, "近12月趋势", ["月份", "签约额", "回款额", "回款目标", "回款达成率"],
            [[t["period"], t["sign"], t["pay"], t["pay_target"], t["pay_rate"]] for t in ov["trend"]],
            [10, 16, 16, 16, 12], money_cols=(2, 3, 4), pct_cols=(5,))
-    _caliber_sheet(wb, PERF_CALIBER + [("统计区间", f"{ov['start']} ~ {ov['end']}（年度自 {ov['year_start']}）")])
+    window = ("统计区间", f"{ov['start']} ~ {ov['end']}（年度自 {ov['year_start']}）")
+    if fixed:
+        _caliber_sheet(wb, [window, ("签约业绩", "按经营业绩原表签订日期统计，区域取所属区域。"),
+                            (paid_label, ov["year_pay"]["note"]), ("当月已回款", ov["month_pay"]["note"]),
+                            ("当月预估", pp["note"]), ("次月预估", pp["next_note"]),
+                            ("空白", "原表未提供、待核对或不适用。实际值为零时显示数字 0。")],
+                       f"企业微信固定工作簿 · 版本 {ov['source_revision']}")
+    else:
+        _caliber_sheet(wb, PERF_CALIBER + [window])
     metrics = {"period": ov["period"], "month_sign": ov["month_sign"]["amount"], "year_sign": ov["year_sign"]["amount"],
                "month_pay": ov["month_pay"]["amount"], "year_pay": ov["year_pay"]["amount"],
                "month_pay_rate": ov["month_pay"].get("rate"), "year_sign_rate": ov["year_sign"].get("rate")}
+    if fixed:
+        metrics.update(source_mode="workbook", source_revision=ov["source_revision"],
+                       year_pay_months=ov["year_pay"]["months"], year_pay_complete=ov["year_pay"]["complete"])
     return _bytes(wb), metrics
 
 
@@ -409,8 +426,38 @@ BOARD_CALIBER = [
 ]
 
 
-def board_xlsx(db: Session, ref: date | None = None) -> tuple[bytes, dict]:
-    b = board(db, ref=ref)
+def _workbook_board_xlsx(b):
+    wb = Workbook()
+    headers = ["合同额", "累计已收", "回款率", "未收余额", "当月预估", "次月预估"]
+    keys = ("contract_amount", "received", "pay_rate", "receivable", "planned_month", "planned_next")
+    _sheet(wb, "运营项目", ["来源行", "项目名称", "所属区域", "客户", "状态", "负责人", *headers],
+           [[r["project_code"], r["name"], r["line_name"], r["customer_name"], r["status_name"], r["owner_name"],
+             *(r[k] for k in keys)] for r in b["projects"]],
+           [20, 36, 16, 28, 16, 16] + [18] * 6, money_cols=(7, 8, 10, 11, 12), pct_cols=(9,), first=True)
+    s = b["summary"]
+    _sheet(wb, "区域汇总", ["所属区域", "项目数", *headers, "当月预估项目数", "次月预估项目数"],
+           [[r.get("name", "合计"), r["projects"], *(r[k] for k in keys),
+             r["planned_month_count"], r["planned_next_count"]] for r in [*b["by_line"], s]],
+           [18, 12] + [18] * 8, money_cols=(3, 4, 6, 7, 8), pct_cols=(5,))
+    _sheet(wb, "客户Top10", ["排名", "客户", "项目数", *headers[:4]],
+           [[i, c["customer_name"], c["projects"], *(c[k] for k in keys[:4])]
+            for i, c in enumerate(b["top_customers"], start=1)],
+           [8, 30, 12] + [18] * 4, money_cols=(4, 5, 7), pct_cols=(6,))
+    _caliber_sheet(wb, [("统计日", str(b["as_of"])), ("所属区域", "、".join(b["selected_regions"]) or "全部区域"),
+                        ("统计范围", b["caliber"]), ("当月预估", s["planned_month_note"]),
+                        ("次月预估", s["planned_next_note"]), ("空白", "原表未单列、已排除、待核对或不适用。"),
+                        ("合同金额待核对", f"{s['review_count']} 项"),
+                        ("未单列的数值", f"合同额 {s['missing']['amount']} 项，已收 {s['missing']['received']} 项，"
+                                     f"未收 {s['missing']['outstanding']} 项")],
+                   f"企业微信固定工作簿 · 版本 {b['source_revision']}")
+    return _bytes(wb), {"source_mode": "workbook", "source_revision": b["source_revision"],
+                        "as_of": b["as_of"], **s, "aging": None}
+
+
+def board_xlsx(db: Session, ref: date | None = None, *, business_line: str = "") -> tuple[bytes, dict]:
+    b = board(db, business_line, ref)
+    if b.get("source_mode") == "workbook":
+        return _workbook_board_xlsx(b)
     wb = Workbook()
     _sheet(wb, "运营项目", ["项目编码", "项目名称", "业务线", "客户", "状态", "项目经理", "合同额", "累计回款", "回款率",
                          "应收余额", "逾期应收", "成本", "毛利", "毛利率", "节点进度", "当前节点", "延期节点"],
@@ -482,14 +529,22 @@ def generate_report(db: Session, kind: str, period: str, *, trigger: str = "manu
     db.add(rpt)
     db.flush()
     if notify:
+        def currency(value):
+            return "暂无数据" if value is None else f"¥{value:,.0f}"
+
+        def percentage(value):
+            return "暂无数据" if value is None else f"{value:.1%}"
+
         if kind == "performance_monthly":
-            content = (f"当月签约 ¥{_d(metrics['month_sign']):,.0f}，年度累计 ¥{_d(metrics['year_sign']):,.0f}\n"
-                       f"当月回款 ¥{_d(metrics['month_pay']):,.0f}，达成率 "
-                       f"{(metrics['month_pay_rate'] or 0) * 100:.1f}%")
+            content = (f"当月签约 {currency(metrics['month_sign'])}，年度累计 {currency(metrics['year_sign'])}\n"
+                       f"当月回款 {currency(metrics['month_pay'])}，达成率 {percentage(metrics['month_pay_rate'])}")
         else:
-            content = (f"运营项目 {metrics['projects']} 个，合同额 ¥{_d(metrics['contract_amount']):,.0f}，"
-                       f"回款率 {(metrics['pay_rate'] or 0) * 100:.1f}%\n逾期应收 ¥{_d(metrics['overdue']):,.0f}，"
-                       f"节点延期项目 {metrics['delayed_projects']} 个")
+            content = (f"运营项目 {metrics['projects']} 个，合同额 {currency(metrics['contract_amount'])}，"
+                       f"回款率 {percentage(metrics['pay_rate'])}\n")
+            if metrics.get("source_mode") == "workbook":
+                content += f"当月预估 {currency(metrics['planned_month'])}，次月预估 {currency(metrics['planned_next'])}"
+            else:
+                content += f"逾期应收 {currency(metrics['overdue'])}，节点延期项目 {metrics['delayed_projects']} 个"
         notify_service.send(db, notify_service.users_by_roles(db, ["YX-01", "ZB-01"]), "report", title, content,
                             link=link, ref_type="report", ref_id=str(rpt.id))
     return rpt, f

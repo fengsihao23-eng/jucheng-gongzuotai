@@ -20,12 +20,12 @@
                :hint="ov.source ? `${pay.amount == null ? '原表未提供可核验的本月回款' : (pay.planned_amount != null ? '本月已回款 · 当月预估 ' + wan(pay.planned_amount) : '回款情况 · 原表明确月度回款')} · ${pay.target_note || '目标 ' + wan(pay.target)}` : `目标 ${wan(pay.target)} · 达成 ${percent(pay.rate)} · 时间进度 ${percent(pay.time_progress, 0)}`"
                :to="pay.drill" />
           <Kpi :label="isCurrentMonth ? '今日签约' : '当月签约'" :value="wanNum(signPoint.amount)" unit="万"
-               :hint="isCurrentMonth
+               :hint="signPoint.note || (isCurrentMonth
                  ? `${signPoint.count} 份 · 本周 ${wan(sign.week.amount)} · 本月 ${wan(sign.month.amount)}`
-                 : `${signPoint.count} 份 · 当月 ${wan(sign.month.amount)} · 全年 ${wan(sign.year.amount)}`"
+                 : `${signPoint.count} 份 · 当月 ${wan(sign.month.amount)} · 全年 ${wan(sign.year.amount)}`)"
                :to="signPoint.drill" />
           <Kpi label="年度累计业绩" :value="wanNum(sign.year.amount)" unit="万" :delta="sign.year.yoy"
-               :hint="ov.source ? `合同台账 · ${sign.year.count} 条，${sign.year.missing_amount} 条金额未注明` : `去年同期 ${wan(sign.year.last_year_same_period)}`" :to="sign.year.drill" />
+               :hint="sign.year.note || (ov.source ? `合同台账 · ${sign.year.count} 条，${sign.year.missing_amount} 条金额未注明` : `去年同期 ${wan(sign.year.last_year_same_period)}`)" :to="sign.year.drill" />
           <Kpi label="本月新增商机" :value="opp.month.count" unit="个" :to="opp.month.drill"
                :hint="ov.source ? `按原表发起时间 · 本周 ${opp.week.count} 个 · 金额未提供` : `${wan(opp.month.amount)} · 本周 ${opp.week.count} 个 ${wan(opp.week.amount)}`" />
           <Kpi :label="ov.source ? '招标 / 已建设中标待签' : '招标 / 在建'" :value="`${tender.bidding_count} / ${tender.building_count}`" unit="个"
@@ -263,6 +263,7 @@ const monthlyChart = computed(() => monthlyOption(monthly.value))
 const monthlySub = computed(() => {
   const t = monthly.value?.totals
   if (!t) return '加载中…'
+  if (monthly.value.sign_available === false) return `${monthly.value.note} · ${t.pay_months} 个月有明确回款`
   if (monthly.value.source_revision) return `${monthly.value.year} 年 · 新签 ${wan(t.sign_amount)}（${t.sign_count} 条） · ${t.pay_months} 个月有明确回款 · ${monthly.value.note}`
   return `${monthly.value.year} 年 · 全年新签 ${wan(t.sign_amount)}（${t.sign_count} 份） · 回款 ${wan(t.pay_amount)}（${t.pay_count} 笔）`
 })

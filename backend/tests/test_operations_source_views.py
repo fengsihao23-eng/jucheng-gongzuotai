@@ -1,6 +1,6 @@
 from io import BytesIO
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 import pytest
 
 from app.core.response import BizError
@@ -39,6 +39,28 @@ def test_inventory_source_folder_and_month_are_checked():
     wrong_month = dict(source(month=11), path=source(month=11)["path"].replace("11月份", "10月份"))
     candidates = tuple(warehouse.catalog(lambda *_: {"files": [old, latest, other, wrong_month]}))
     assert len(candidates) == 2 and warehouse._newest(candidates, "其他")["period"] == "2026-10"
+
+
+def test_inventory_preserves_isolated_footer_marker_without_hiding_invalid_data():
+    def with_footer(value, *, before_total=False):
+        book = load_workbook(BytesIO(inventory()))
+        sheet = book.active
+        if before_total:
+            sheet.insert_rows(7)
+        sheet.cell(7 if before_total else 8, 9, value)
+        out = BytesIO()
+        book.save(out)
+        return parse_report(out.getvalue(), ".xlsx", "2026-10")
+
+    [original] = parse_report(inventory(), ".xlsx", "2026-10")
+    [parsed] = with_footer("s")
+    assert parsed["notes"] == ["原表第 8 行合计后标记 s"]
+    assert parsed["rows"] == original["rows"] and parsed["groups"] == original["groups"]
+    for value in (0, 7, "1.5", "补录数量"):
+        with pytest.raises(BizError, match="序号"):
+            with_footer(value)
+    with pytest.raises(BizError, match="序号"):
+        with_footer("s", before_total=True)
 
 
 def test_inventory_keeps_units_and_zero_values_and_scopes_shared_group():

@@ -8,11 +8,11 @@
         :clearable="false" aria-label="报销统计年份" style="width: 130px" @change="changeStatsPeriod" />
       <el-date-picker v-else v-model="month" type="month" value-format="YYYY-MM" :clearable="false"
         aria-label="报销统计月份" style="width: 130px" @change="changeStatsPeriod" />
-      <el-button @click="exportXlsx">导出 xlsx</el-button>
+      <el-button :disabled="loading" @click="exportXlsx">导出 xlsx</el-button>
       <el-button type="primary" @click="approvalOpen = true">发起企微报销</el-button>
     </PageHeader>
 
-    <div class="jc-grid c4">
+    <div v-if="stats.kpi" class="jc-grid c4">
       <Kpi :label="statsMode === 'year' ? '全年报销额' : '当月报销额'" :value="wanNum(kpi.total_amount, 2)" unit="万元" :hint="`${kpi.total_count || 0} 笔已审批`" />
       <Kpi label="已归集率" :value="kpi.allocated_rate == null ? '—' : (kpi.allocated_rate * 100).toFixed(1)" unit="%" :progress="kpi.allocated_rate" hint="按金额，含公共费用" />
       <Kpi label="待归集" :value="kpi.pending_count ?? '—'" unit="笔" :hint="money(kpi.pending_amount)" @click="quick('pending')" class="clickable" />
@@ -213,39 +213,55 @@ const dimTab = ref('dept')
 const opts = ref({ projects: [], depts: [], categories: [] })
 
 const route = useRoute()
-const f = reactive({ status: 'approved', project: '', dept: '', category: '', range: null, applicant: '', keyword: '' })
+const f = reactive({ status: 'approved', project: '', dept: '', category: '', range: statsRange(), applicant: '', keyword: '' })
 const rows = ref([]); const total = ref(0); const page = ref(1); const pageSize = ref(20); const loading = ref(false)
 const summary = ref({}); const selected = ref([])
+let listRequest = 0
+let statsRequest = 0
 
 function params() {
   return { status: f.status, project: f.project || '', dept: f.dept || '', category: f.category || '', applicant: f.applicant, keyword: f.keyword,
     start: f.range?.[0], end: f.range?.[1] }
 }
 async function load(p = page.value) {
+  const request = ++listRequest
   page.value = p; loading.value = true
+  selected.value = []
   try {
     const r = await api.get('/expenses', { ...params(), page: p, page_size: pageSize.value })
+    if (request !== listRequest) return
     rows.value = r.items; total.value = r.total; summary.value = r.summary
-  } finally { loading.value = false }
+  } catch {
+    if (request === listRequest) {
+      rows.value = []; total.value = 0; summary.value = {}
+    }
+  } finally { if (request === listRequest) loading.value = false }
 }
 function statsRange() {
   if (statsMode.value === 'year') return [`${year.value}-01-01`, `${year.value}-12-31`]
   return [`${month.value}-01`, dayjs(`${month.value}-01`).endOf('month').format('YYYY-MM-DD')]
 }
 async function loadStats() {
+  const request = ++statsRequest
   statsLoading.value = true
   const [start, end] = statsRange()
-  try { stats.value = await api.get('/expenses/stats', { start, end }) } finally { statsLoading.value = false }
+  try {
+    const r = await api.get('/expenses/stats', { start, end })
+    if (request === statsRequest) stats.value = r
+  } catch {
+    if (request === statsRequest) stats.value = {}
+  } finally { if (request === statsRequest) statsLoading.value = false }
 }
 function changeStatsPeriod() {
+  stats.value = {}
   f.range = statsRange()
   load(1)
   loadStats()
 }
-function quick(status) { f.status = status; load(1) }
+function quick(status) { f.status = status; f.range = statsRange(); load(1) }
 function rowClass({ row }) { return row.status === 2 ? 'is-alert' : '' }
 function onProjectClick(p) {
-  const item = stats.value.by_project?.[p.dataIndex]
+  const item = projectBars.value[p.dataIndex]
   if (!item) return
   f.project = item.key === '公共费用' ? '__public__' : item.key === '待归集' ? '' : item.key
   if (item.key === '待归集') f.status = 'pending'
@@ -253,8 +269,9 @@ function onProjectClick(p) {
   f.range = [s, e]; load(1)
 }
 
+const projectBars = computed(() => (stats.value.by_project || []).slice(0, 14).reverse())
 const projectOption = computed(() => {
-  const list = (stats.value.by_project || []).slice(0, 14).reverse()
+  const list = projectBars.value
   return {
     grid: baseGrid({ left: 4, top: 8 }),
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: wanTooltip },
