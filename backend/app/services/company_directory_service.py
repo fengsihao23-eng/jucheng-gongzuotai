@@ -41,11 +41,11 @@ def _actor(p):
 
 
 def _before(db):
-    from app.services.wecom_cli_service import binding
+    from app.services.wecom_cli_service import saved_binding
     users = [{"id": u.id, "userid": u.wecom_userid, "name": u.name, "dept": u.department_id, "position": u.position,
               "email": u.email, "mobile": u.mobile, "status": u.status, "deleted": u.is_deleted,
               "roles": sorted(r.role_code for r in u.roles), "directory": (u.preferences or {}).get(MARKER),
-              "password": password_version(u.password_hash), "personal_connection": bool(binding(u.id))} for u in db.scalars(select(SysUser).order_by(SysUser.id))]
+              "password": password_version(u.password_hash), "personal_connection": bool(saved_binding(u.id))} for u in db.scalars(select(SysUser).order_by(SysUser.id))]
     depts = [{"id": d.id, "code": d.dept_code, "name": d.name, "parent": d.parent_id, "wecom_id": d.wecom_dept_id} for d in db.scalars(select(SysDepartment).order_by(SysDepartment.id))]
     return _hash({"users": users, "departments": depts, "binding": _binding(db)[1]})
 
@@ -87,13 +87,13 @@ def _view(record):
 
 def _demo_accounts(db):
     from scripts.roster import ROSTER
-    from app.services.wecom_cli_service import _demo_password_hash, binding
+    from app.services.wecom_cli_service import _demo_password_hash, saved_binding
     roster = {r["userid"]: r for r in ROSTER}
     result = []
     for u in db.scalars(select(SysUser)):
         sample = roster.get(u.wecom_userid)
         if not sample or u.wecom_userid == "admin" or any(r.role_code == "ADMIN-01" for r in u.roles): continue
-        if (u.preferences or {}).get(MARKER) or binding(u.id): continue
+        if (u.preferences or {}).get(MARKER) or saved_binding(u.id): continue
         if u.name == sample["name"] and u.mobile == sample.get("mobile") and _demo_password_hash(u.password_hash, settings.demo_password):
             result.append({"id": u.id, "userid": u.wecom_userid, "name": u.name})
     return result

@@ -7,6 +7,7 @@ import time
 import uuid
 import copy
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlsplit
 
@@ -50,10 +51,30 @@ def principal(user_id):
         return p
 
 
+def _personal(op):
+    """仅覆盖个人 CLI 和个人快照。企业自建应用及经审核发布的业务数据另按模块权限处理。"""
+    return (op.source == "wecom_cli" or op.module == "wecom_personal"
+            or op.id.startswith("imports.wecom_"))
+
+
 def current_operation(operation_id, user_id):
     p = principal(user_id)
     with SessionLocal() as db:
-        return catalog.get(operation_id, p, db)
+        op = catalog.get(operation_id, p, db)
+    if _personal(op) and op.source != "wecom_cli":
+        from app.services import wecom_cli_service as cli
+        # 允许尚未绑定的用户查询状态。其他个人接口须在已验证的同一连接下读取和确认。
+        if op.id in {"wecom_personal.sync_status", "imports.wecom_status"}:
+            doc = cli.binding(user_id)
+        else:
+            doc = cli._owned(user_id)
+        return replace(op, connection_id=doc["binding_id"] if doc else "")
+    return op
+
+
+def _check_connection(op, record):
+    if _personal(op) and record.get("connection_id") != op.connection_id:
+        raise conflict("企业微信个人连接已变化，请重新准备业务操作")
 
 
 def digest(value):
@@ -274,7 +295,8 @@ async def _http(op, request, user_id, *, confirmed=False):
 
 
 def invoke(op, request, user_id, *, confirmed=False):
-    current_operation(op.id, user_id)
+    current = current_operation(op.id, user_id)
+    _check_connection(current, {"connection_id": op.connection_id})
     if op.source == "wecom_cli":
         from app.services.wecom_cli_service import execute
         return execute(op, request, user_id)
@@ -287,7 +309,10 @@ def invoke(op, request, user_id, *, confirmed=False):
         body = json.loads(server._run(op.mcp_code, context, args, op.impl))
         if not body.get("ok"): raise bad_request(redact(body.get("message", "业务工具未完成")))
         return body, body.get("summary") or "业务工具执行完成"
-    return asyncio.run(_http(op, request, user_id, confirmed=confirmed))
+    response = asyncio.run(_http(op, request, user_id, confirmed=confirmed))
+    if _personal(op) and op.id != "wecom_personal.unbind":
+        _check_connection(current_operation(op.id, user_id), {"connection_id": op.connection_id})
+    return response
 
 
 def preview_file(file_id, user_id, page=1, sheet=0):
@@ -524,7 +549,7 @@ def operation_data_mode(op):
     return settings.data_source_mode
 
 
-def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None, *, changed=None, action=None):
+def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None, *, changed=None, action=None, request=None):
     failed = isinstance(data, dict) and (data.get("ok") is False or (data.get("status") in ("failed", "error") and bool(data.get("error"))))
     error = (data.get("error") or data.get("errmsg") or data.get("message") or "业务操作未完成") if failed else None
     page = op.page
@@ -544,6 +569,15 @@ def save_result(op, user_id, task_id, workflow_id, data, message, result_id=None
               "data": encode(safe_value(data)), "actor_signature": actor_signature(user_id),
               "data_mode": operation_data_mode(op),
               "data_source": op.source, "created_at": time.time()}
+    if _personal(op):
+        record["connection_id"] = op.connection_id
+    source = request or (action or {}).get("request") or {}
+    references = [item for group in (source.get("files") or {}).values()
+                  for item in (group if isinstance(group, list) else [group])]
+    if op.source == "attachment":
+        references.append(source["body"]["file_id"])
+    if references:
+        record["source_attachments"] = references
     if op.id == "technical_orders.monthly_orders" and isinstance(data, dict) and data.get("source_mode") in ("mock", "live"):
         record["data_mode"] = data["source_mode"]
     if op.id == "notify.my_approvals" and isinstance(data, dict) and data.get("items"):
@@ -576,7 +610,7 @@ def action_view(record):
     view["continue_workflow"] = bool(view["next_action"])
     if view.get("targets") and view["targets"].get("任务入口"):
         view["page"] = view["targets"]["任务入口"]
-    view["attachments"] = [state.file_view(state.read("files", file_id, record["user_id"]))
+    view["attachments"] = [state.file_view(state.attachment(file_id, record["user_id"])[0])
                            for values in record.get("request", {}).get("files", {}).values()
                            for file_id in (values if isinstance(values, list) else [values])]
     return view
@@ -584,6 +618,7 @@ def action_view(record):
 
 def _check_action_access(record, user_id):
     op = current_operation(record["operation_id"], user_id)
+    _check_connection(op, record)
     # 对话归档、密码或个人连接变更后不能再提交旧卡片，不能等业务写入后才发现会话失效。
     signature = None
     if re.fullmatch("[0-9a-f]{32}", record.get("task_id") or ""):
@@ -675,7 +710,10 @@ def check_documents(user_id, ids, batch_ids=()):
 def read_result(result_id, user_id, full=False):
     record = state.read("results", result_id, user_id)
     op = current_operation(record["operation_id"], user_id)
+    _check_connection(op, record)
     if record.get("actor_signature") != actor_signature(user_id): raise forbidden("账号权限已变化，请重新查询业务数据")
+    for attachment_id in record.get("source_attachments", []):
+        state.attachment(attachment_id, user_id)
     check_documents(user_id, kb_receipts.reference_ids(op.id, record["data"]),
                     kb_receipts.batch_ids(op.id, record["data"]))
     if op.module == "operations" and isinstance(record["data"], dict):
@@ -1020,7 +1058,8 @@ class BusinessExecutor:
             except BizError:
                 if reserved_id: state.path("receipts", fingerprint).unlink(missing_ok=True)
                 raise
-            receipt = save_result(op, self.user_id, self.task_id, self.workflow_id, data, message, reserved_id, changed=effect != "query")
+            receipt = save_result(op, self.user_id, self.task_id, self.workflow_id, data, message, reserved_id,
+                                  changed=effect != "query", request=request)
             if effect != "query": state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": receipt["id"]})
             result = result_view(receipt)
             self.results.append(result)

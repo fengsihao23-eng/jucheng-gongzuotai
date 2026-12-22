@@ -115,3 +115,27 @@ def test_global_binding_mirrors_authorization_required_and_stale(db):
     g = svc.global_binding(db)
     assert g["authorization_required"] is True
     assert g["stale"] is True  # checked_at 为空时只读快照判为过期
+
+
+def test_global_source_requires_the_configured_binding_version(db, monkeypatch):
+    from app.core.response import forbidden
+    from app.core.timeutil import utcnow
+    from app.services import wecom_cli_service as cli
+
+    row = _install_global(db, "qa-global-binding-verified")
+    row.checked_at = utcnow()
+    attempts = []
+
+    def owned(uid, version):
+        attempts.append((uid, version))
+        if version != BINDING_ID:
+            raise forbidden("换绑")
+        return {"binding_id": version}
+
+    monkeypatch.setattr(cli, "_owned", owned)
+    status = svc.global_binding(db)
+    assert status["connection_available"] and not status["stale"]
+    row.config = {**row.config, "binding_id": "b" * 32}
+    stale = svc.global_binding(db)
+    assert stale["configured"] and stale["stale"] and not stale["connection_available"]
+    assert attempts == [(READER_ID, BINDING_ID), (READER_ID, "b" * 32)]

@@ -33,13 +33,17 @@ def launcher():
     return Path(settings.wecom_cli_bin) if settings.wecom_cli_bin else BASE_DIR / "agent_runtime/node_modules/.bin/wecom-cli"
 
 
-def binding(user_id):
+def saved_binding(user_id):
+    """仅用于判断配置是否存在、撤销和重新核验，不代表可使用。"""
     folder = home(user_id)
     try:
         document = json.loads((folder / "binding.json").read_text())
         if (not isinstance(document, dict) or document.get("user_id") != user_id
                 or not re.fullmatch(r"[a-f0-9]{32}", document.get("binding_id", ""))
-                or not isinstance(document.get("services"), list)):
+                or not isinstance(document.get("services"), list)
+                or any(not isinstance(s, dict) or not isinstance(s.get("methods", []), list)
+                       or any(not isinstance(m, dict) for m in s.get("methods", []))
+                       for s in document["services"])):
             return None
         names = ("credentials.enc",) if document.get("keyring") else ("credentials.enc", ".encryption_key")
         if not all((folder / "config" / name).is_file() for name in names):
@@ -87,6 +91,8 @@ MESSAGES = {
     "unbound": "当前账号没有可用的企业微信 CLI 个人连接，请使用本人企业微信扫码",
     "unavailable": "暂时无法核实企业微信连接，请检查网络或稍后重试。已有绑定已保留。",
     "expired": "企业微信个人连接已失效，请使用本人的企业微信重新扫码。",
+    "directory_unavailable": "本站尚未启用企业通讯录身份核验，暂不能使用个人企微连接。工作台登录不受影响。",
+    "identity_unverified": "无法核实扫码者与工作台为同一名在职员工，个人连接已暂停。请重新核验或联系管理员核对企业通讯录。",
     "identity_mismatch": "扫码授权的企业或员工与当前账号不一致，请使用本人的公司企业微信。",
     "ready": "已连接本账号的企业微信，实际可用功能由企业微信授权决定。",
 }
@@ -132,51 +138,132 @@ def account_stamp(user):
     return hashlib.sha256(json.dumps([user.id, user.wecom_userid, corp_id, employee], ensure_ascii=False).encode()).hexdigest()
 
 
-def account_matches(user_id, document):
-    if not document or not document.get("account_stamp"):
-        return True
-    from app.core.db import SessionLocal
-    from app.models import SysUser
-    with SessionLocal() as db:
-        user = db.get(SysUser, user_id)
-        return bool(user and not user.is_deleted and user.status == 1 and user.workbench_enabled
-                    and account_stamp(user) == document["account_stamp"])
+IDENTITY_VERSION = 2
 
 
-def check_identity(config, services, user_id):
-    """只认明确标注的授权人 UserID 与 CorpID，不从机器人 ID、昵称或聊天 ID 猜测身份。"""
-    if not any(m.get("name") == "identity.whoami" for s in services if s.get("name") == "identity"
-               for m in s.get("methods", [])):
-        return False
-    result = _probe(config, ["identity", "whoami"])
-    text = result.get("extra_identity_context")
-    if not isinstance(text, str):
-        return False
-    # 官方版本只承诺自然语言说明。仅接受完整单行且唯一的明确字段，原文不保存、不记录。
-    def field(label):
-        values = set(re.findall(r"^[ \t]*(?:[-*][ \t]*)?" + label + r"[ \t]*[:：][ \t]*([a-z0-9_@.-]{1,128})[ \t]*$",
-                                text[:32000], re.M | re.I))
-        return next(iter(values)) if len(values) == 1 else None
+def identity_key(user):
+    # 只保存本地账号与公司目录的归属摘要，绝不保存机器人上下文和通讯录原始回包。
+    return hashlib.sha256(json.dumps([IDENTITY_VERSION, settings.wecom_corp_id, user.id, user.wecom_userid,
+                                      settings.source_mode("wecom"), settings.wecom_agent_id, settings.wecom_api_base,
+                                      bool(settings.wecom_secret)], ensure_ascii=False).encode()).hexdigest()
 
-    corp = field(r"(?:当前企业|企业)?[ \t]*corp_?id")
-    employee = field(r"(?:授权真人用户|授权用户|授权人|授权员工)[ \t]*(?:企业通讯录|通讯录)?[ \t]*user_?id")
+
+def _expected(user_id):
     from app.core.db import SessionLocal
     from app.models import SysUser
     with SessionLocal() as db:
         user = db.get(SysUser, user_id)
         if not user or user.is_deleted or user.status != 1 or not user.workbench_enabled:
             raise connection_error("identity_mismatch")
-        directory = (user.preferences or {}).get("company_directory") or {}
-        expected = directory.get("corp_id") if isinstance(directory, dict) else None
-        company = expected or settings.wecom_corp_id
-        if corp and company and corp != company:
+        directory = (user.preferences or {}).get("company_directory")
+        if not isinstance(directory, dict):
+            raise connection_error("identity_unverified")
+        company, employee = directory.get("corp_id"), directory.get("userid")
+        if not all(type(s) is str and s and s == s.strip() for s in (company, employee, settings.wecom_corp_id)):
+            raise connection_error("identity_unverified")
+        if company != settings.wecom_corp_id or employee != user.wecom_userid:
             raise connection_error("identity_mismatch")
-        if not expected:
-            return False
-        if ((employee and employee != (directory.get("userid") or user.wecom_userid))
-                or (settings.wecom_corp_id and expected != settings.wecom_corp_id)):
-            raise connection_error("identity_mismatch")
-        return bool(corp and employee)
+        return company, employee, account_stamp(user), identity_key(user)
+
+
+def account_matches(user_id, document):
+    if not document or document.get("user_id") != user_id or not document.get("account_stamp"):
+        return False
+    try:
+        _, _, stamp, _ = _expected(user_id)
+        return document["account_stamp"] == stamp
+    except BizError:
+        return False
+
+
+def _author_id(result):
+    # 仅接受官方 CLI 的独立授权人段，拒绝重名、歧义、截断和注入的第二个身份段。
+    context = result.get("extra_identity_context") if isinstance(result, dict) else None
+    if not isinstance(context, str) or len(context) > 16000:
+        raise connection_error("identity_unverified")
+    lines = context.strip().splitlines()
+    if not (8 <= len(lines) <= 40 and lines[0] == "<extra_identity_context>"
+            and lines[-1] == "</extra_identity_context>" and lines[1] == "机器人身份："
+            and lines[2].startswith("名字：") and re.fullmatch(r"ID：[a-zA-Z0-9_-]{1,128}", lines[3])
+            and lines[4] == "授权真人用户身份：" and lines[5].startswith("名字：")
+            and context.count("授权真人用户身份") == 1 and context.count("机器人身份：") == 1
+            and context.count("<extra_identity_context>") == 1 and context.count("</extra_identity_context>") == 1):
+        raise connection_error("identity_unverified")
+    matched = re.fullmatch(r"ID：(wo[A-Za-z0-9_-]{30})", lines[6])
+    if (not matched or lines[6] == lines[3]
+            or any(re.search(r"(?i)(?:^|\s)(?:user_?|corp_?)?id\s*[:：]", line) for line in lines[7:-1])):
+        raise connection_error("identity_unverified")
+    return matched[1]
+
+
+def directory_ready():
+    from app.integration.wecom.credentials import Gateway
+    return (settings.source_mode("wecom") == "live" and Gateway.configured("app")
+            and settings.wecom_api_base.rstrip("/") == "https://qyapi.weixin.qq.com")
+
+
+def _directory_lookup(opaque_id):
+    """使用当前企业自建应用核实成员。模拟服务、应用未配置或无通讯录范围均不提供身份结论。"""
+    from app.integration.wecom.credentials import Gateway, WeComApiError
+    if not directory_ready():
+        raise connection_error("identity_unverified")
+    try:
+        return Gateway.call("app", "GET", "/cgi-bin/user/get", params={"userid": opaque_id}, timeout=8)
+    except WeComApiError as exc:
+        # 通讯录无可见性时，不能推断是否同名、离职或不属于本企业。
+        raise connection_error("unavailable" if exc.errcode in {-1, 45009, 45033} else "identity_unverified") from None
+    except (BizError, OSError, ValueError, KeyError, TypeError):
+        raise connection_error("unavailable") from None
+
+
+def check_identity(config, services, user_id):
+    expected = _expected(user_id)
+    if not any(m.get("name") == "identity.whoami" for s in services if s.get("name") == "identity"
+               for m in s.get("methods", [])):
+        raise connection_error("identity_unverified")
+    opaque = _author_id(_probe(config, ["identity", "whoami"]))
+    data = _directory_lookup(opaque)
+    if (not isinstance(data, dict) or data.get("errcode", 0) != 0 or not data.get("userid")
+            or type(data.get("status")) is not int or type(data.get("enable")) is not int):
+        raise connection_error("identity_unverified")
+    company, employee, stamp, key = expected
+    if (data["userid"] != employee or data["status"] != 1 or data["enable"] != 1
+            or data.get("corp_id", company) != company or data.get("corpid", company) != company
+            or _expected(user_id) != expected):
+        raise connection_error("identity_mismatch")
+    return True
+
+
+def verified_fields(user_id, stamp):
+    _, _, current, key = _expected(user_id)
+    if not stamp or stamp != current:
+        raise connection_error("identity_mismatch")
+    return {"identity_version": IDENTITY_VERSION, "identity_verified": True,
+            "account_stamp": current, "identity_key": key}
+
+
+def _local_state(user_id, document):
+    if not document:
+        return "expired" if (home(user_id) / "binding.json").is_file() else "unbound"
+    state = _health(user_id, document).get("state")
+    if state in {"expired", "identity_mismatch", "identity_unverified", "unavailable"}:
+        return state
+    if (document.get("identity_version") != IDENTITY_VERSION or document.get("identity_verified") is not True
+            or not document.get("identity_key") or not document.get("account_stamp")):
+        return "identity_unverified"
+    try:
+        _, _, stamp, key = _expected(user_id)
+    except BizError as exc:
+        return exc.data["binding_state"]
+    if document["identity_key"] != key or document["account_stamp"] != stamp:
+        return "identity_mismatch"
+    return "ready"
+
+
+def binding(user_id):
+    """供业务调用、历史资料和后台同步使用。旧配置、过期或不匹配的连接不提供权限。"""
+    document = saved_binding(user_id)
+    return document if document and _local_state(user_id, document) == "ready" else None
 
 
 def _health(user_id, document):
@@ -199,52 +286,55 @@ def _mark(user_id, document, state, verified=False):
 
 def status(user_id):
     """高频入口只读本地状态。不会因临时断网清除授权，也不调用外部 CLI。"""
-    document = binding(user_id)
-    health = _health(user_id, document)
-    state = health.get("state", "ready") if document else "unbound"
-    if not document and (home(user_id) / "binding.json").is_file():
-        state = "expired"
+    document = saved_binding(user_id)
+    state = _local_state(user_id, document)
     if not launcher().is_file():
         state = "unavailable"
-    if not account_matches(user_id, document):
-        state = "identity_mismatch"
     needs_password = bool(document and requires_password_change(user_id))
     if needs_password:
         state = "password_required"
-    return {"available": state == "ready", "configured": bool(document), "binding_state": state,
-            "identity_verified": bool(state == "ready" and health.get("verified", (document or {}).get("identity_verified"))),
-            "requires_password_change": needs_password, "scope": "personal", "provider": "wecom-cli",
-            "services": len(document["services"]) if document else 0,
-            "operations": len(eligible_methods(document)) if document else 0, "message": MESSAGES[state]}
+    ready = state == "ready"
+    return {"available": ready, "configured": bool(document), "binding_state": state,
+            "identity_verified": ready, "requires_password_change": needs_password,
+            "scope": "personal", "provider": "wecom-cli",
+            "services": len(document["services"]) if ready else 0,
+            "operations": len(eligible_methods(document)) if ready else 0, "message": MESSAGES[state]}
 
 
 def checked_status(user_id):
-    """调用方持有账号锁。明确失效只由新扫码解除，不能让本地缓存掩盖远端拒绝。"""
+    """持有当前账号独占锁。旧连接也要重新向企业核身，不能只刷新旧标记。"""
+    from app.services.xiaoju_tools import private_write
     info = status(user_id)
-    if info["binding_state"] != "ready":
-        if not info["configured"] and requires_password_change(user_id):
+    document = saved_binding(user_id)
+    if not document or info["binding_state"] in {"password_required", "expired", "identity_mismatch"}:
+        if not document and requires_password_change(user_id):
             return {**info, "binding_state": "password_required", "requires_password_change": True,
                     "message": MESSAGES["password_required"]}
         return info
-    document = binding(user_id)
-    if not document:
-        return status(user_id)
     config = home(user_id) / "config"
     try:
+        _, _, stamp, _ = _expected(user_id)
+        if document.get("account_stamp") and document["account_stamp"] != stamp:
+            raise connection_error("identity_mismatch")
         _probe(config, ["auth", "show", "--status"])
-        verified = check_identity(config, document["services"], user_id)
+        if check_identity(config, document["services"], user_id) is not True:
+            raise connection_error("identity_unverified")
+        updated = {**document, **verified_fields(user_id, stamp)}
+        if updated != document:
+            private_write(home(user_id) / "binding.json", updated)
+        _mark(user_id, updated, "ready", True)
     except BizError as error:
-        state = error.data["binding_state"]
-        if state in ("expired", "identity_mismatch"):
-            _mark(user_id, document, state)
-        return {**info, "available": False, "identity_verified": False,
-                "binding_state": state, "message": MESSAGES[state]}
-    if info["identity_verified"] != verified:
-        _mark(user_id, document, "ready", verified)
-    return {**info, "identity_verified": verified}
+        state = (error.data or {}).get("binding_state", "identity_unverified")
+        _mark(user_id, document, state)
+    return status(user_id)
 
 
 def connection_status(user_id):
+    if not directory_ready():
+        return {"available": False, "configured": bool(saved_binding(user_id)), "identity_verified": False,
+                "binding_state": "directory_unavailable", "message": MESSAGES["directory_unavailable"],
+                "requires_password_change": False, "scope": "personal", "provider": "wecom-cli",
+                "services": 0, "operations": 0}
     with connection_lock(user_id):
         return checked_status(user_id)
 
@@ -265,25 +355,30 @@ def _demo_password_hash(encoded, configured_demo_password):
 
 
 def _owned(user_id, binding_id=None):
-    document = binding(user_id)
-    if not document:
-        raise connection_error("expired" if (home(user_id) / "binding.json").is_file() else "unbound")
+    document = saved_binding(user_id)
+    state = _local_state(user_id, document)
+    if state != "ready":
+        raise connection_error(state)
     if not launcher().is_file():
         raise connection_error("unavailable")
     if requires_password_change(user_id):
         raise connection_error("password_required")
-    if not account_matches(user_id, document):
-        raise connection_error("identity_mismatch")
-    state = _health(user_id, document).get("state")
-    if state in ("expired", "identity_mismatch"):
-        raise connection_error(state)
-    if binding_id and document["binding_id"] != binding_id: raise forbidden("企业微信连接已变化，请重新准备业务操作")
+    if binding_id and document["binding_id"] != binding_id:
+        raise forbidden("企业微信连接已变化，请重新准备业务操作")
     return document
 
 
 def _run(user_id, args, *, workspace_id=None, binding_id=None):
     with connection_lock(user_id, shared=True):
         document = _owned(user_id, binding_id)
+        if args[0] != "schema":
+            try:
+                if check_identity(home(user_id) / "config", document["services"], user_id) is not True:
+                    raise connection_error("identity_unverified")
+                _owned(user_id, document["binding_id"])
+            except BizError as exc:
+                _mark(user_id, document, (exc.data or {}).get("binding_state", "identity_unverified"))
+                raise
         return _invoke(user_id, args, document, workspace_id)
 
 

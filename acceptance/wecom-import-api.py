@@ -20,7 +20,7 @@ def owned(uid, binding_id=None):
     if uid != owner or binding_id not in (None, manifest["binding_id"]): raise forbidden("本合成测试账号没有企微连接")
     return manifest
 cli._owned = owned
-cli.status = lambda uid: {"available": uid == owner, "binding_state": "ready" if uid == owner else "unbound", "configured": uid == owner, "scope": "personal", "requires_password_change": False,
+cli.status = lambda uid: {"available": uid == owner, "identity_verified": uid == owner, "binding_state": "ready" if uid == owner else "unbound", "configured": uid == owner, "scope": "personal", "requires_password_change": False,
                           "message": "企微合成测试连接" if uid == owner else "尚未绑定本人企业微信"}
 
 

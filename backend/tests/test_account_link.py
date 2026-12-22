@@ -161,3 +161,16 @@ def test_file_failure_rolls_back_database_and_original_file(linked_setup):
     db.refresh(source); db.refresh(target)
     assert source.status == 1 and LINK_KEY not in (source.preferences or {})
     assert not build_principal(target).is_admin
+
+
+def test_account_link_does_not_reassign_old_wecom_previews(linked_setup):
+    from app.services import wecom_import_service as imports
+    from app.services.xiaoju_tools import private_write
+    db, source, target, root, *_ = linked_setup
+    ident = uuid.uuid4().hex
+    original = imports._path(source.id, ident)
+    private_write(original, {"id": ident, "user_id": source.id, "binding_id": uuid.uuid4().hex,
+                             "state": "ready", "expires_at": 9999999999})
+    service.apply(db, source.id, target.id, target.wecom_userid, root / "backup", source.id)
+    db.commit()
+    assert original.exists() and not imports._path(target.id, ident).exists()

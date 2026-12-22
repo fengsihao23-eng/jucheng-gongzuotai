@@ -151,8 +151,8 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
         if payload["pwdv"] != password_version(user.password_hash): raise BizError(40102, "账号密码已更新，请重新登录")
     else:
         # Legacy demo sessions cannot access a newly connected personal account.
-        from app.services.wecom_cli_service import binding
-        if binding(user.id) or (user.preferences or {}).get("company_directory"):
+        from app.services.wecom_cli_service import saved_binding
+        if saved_binding(user.id) or (user.preferences or {}).get("company_directory"):
             raise BizError(40102, "账号连接已更新，请重新登录")
     p = build_principal(user)
     if not p.workbench_enabled and request.url.path not in {"/api/v1/auth/me", "/api/v1/auth/logout"}:

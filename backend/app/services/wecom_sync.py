@@ -71,6 +71,8 @@ def _check_audience(db, ids):
 
 def _check_binding(p, source=None):
     catalog.require_manager(p)
+    if source is not None and not source.binding_id:
+        raise forbidden("同步来源缺少有效绑定，请由读取人重新确认来源")
     binding = cli._owned(p.id, source.binding_id if source is not None else None)
     scope = imports._scope(p)
     if source is not None and (source.reader_id != p.id or scope != source.scope):
@@ -422,24 +424,34 @@ def run_view(run):
 
 def source_view(db, p, source):
     manage = p.id == source.reader_id and catalog.can_manage(p)
-    current = _current(db, source.id)
+    current = None
+    connected = False
+    if manage:
+        try:
+            _check_binding(p, source)
+            current = _current(db, source.id, config_revision=source.revision)
+            connected = True
+        except BizError:
+            # 保留来源配置供本人修复，未发布预览与原件仅在原授权有效时可见。
+            pass
     fields = source.mapping["fields"]
     output = {
         "id": source.id, "module": source.module, "title": source.title, "kind": source.location["kind"],
         "mode": source.mapping["mode"], "fields": fields, "sheet_name": source.mapping["sheet_name"],
         "published_at": source.published_at, "can_manage": manage,
     }
-    if source.location["kind"] != "file":
+    if source.location["kind"] != "file" and (not manage or connected):
         output["original_url"] = reader.original_url(source.location.get("url"))
     if manage:
         output.update(revision=source.revision, audience=source.audience, automatic=source.automatic,
                       interval_minutes=SYNC_MINUTES,
                       due_at=source.due_at if source.interval_minutes == SYNC_MINUTES else _next_run(utcnow()) if source.automatic else None,
                       current_run=run_view(current),
-                      url=source.location.get("url", ""), file_id=source.location.get("file_id", ""),
+                      url=source.location.get("url", "") if connected else "",
+                      file_id=source.location.get("file_id", "") if connected else "",
                       sheet_id=source.sheet_id, mapping={key: source.mapping[key] for key in
                                                         ("header_row", "columns", "keys", "links", "fixed", "structure")})
-        if source.location["kind"] == "file":
+        if connected and source.location["kind"] == "file":
             output.update(original_url=reader.original_url(source.location.get("original_url")),
                           can_download_original=True)
     return output

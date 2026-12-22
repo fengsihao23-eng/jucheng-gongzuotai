@@ -22,17 +22,17 @@ def _workbuddy(p, tools, setup):
 def _personal(p, tools, identity=False):
     from app.services import wecom_cli_service as cli
     info = cli.status(p.id)
-    if not info["configured"]:
-        return "waiting_input", "尚未绑定个人企业微信。请在小聚侧栏点「绑定我的企业微信」并由本人扫码。"
-    if not info["available"]:
-        return "waiting_input", info["message"] if info.get("requires_password_change") else "个人连接已配置，当前暂时不可用。"
+    if not info["available"] or not info.get("identity_verified"):
+        if info.get("binding_state") == "unbound":
+            return "waiting_input", "尚未绑定个人企业微信。请在小聚侧栏点「绑定我的企业微信」并由本人扫码。"
+        return "waiting_input", info.get("message") or "尚未核验本人的企业微信连接，请重新扫码。"
     tools.links.append({"label": "查看个人同步情况", "path": "/account"})
     status = tools.business.execute("wecom_personal.sync_status", {})["data"]
     if not status.get("bound"):
         return "waiting_input", "还没有可用的个人企业微信绑定，请先在小聚侧栏完成本人扫码。"
     lines = [f"当前工作台账号为 **{p.user.name}**，已配置个人企业微信连接。"]
     if identity:
-        lines.append("这里只能核实工作台绑定关系，无法仅凭绑定状态确认企业微信当前登录人的身份。请在企业微信客户端核对。")
+        lines.append("已核验授权人与当前工作台账号一致。无法仅凭已保存的授权判断手机端此刻登录的账号。")
     rows = status.get("counts") or []
     for row in rows:
         recent = row.get("last_result")

@@ -45,12 +45,12 @@
         <p v-if="!groups.length" class="none">{{ keyword ? '没有匹配的对话' : '还没有对话' }}</p>
       </nav>
       <div class="side-ft">
-        <div v-if="catalog.wecom_cli?.available" class="cli on">
+        <div v-if="verifiedConnection(catalog.wecom_cli)" class="cli on">
           <i class="ok" />企业微信个人连接 · {{ catalog.wecom_cli.operations }} 项
           <button type="button" class="link" @click="unbindCli">解除</button>
         </div>
-        <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom">
-          <button type="button" class="cli" @click="open"><i />绑定我的企业微信<span>读取本人待办、日程、文档</span></button>
+        <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom" @blocked="x.connectedWecom">
+          <button type="button" class="cli" @click="open"><i />核对企业微信<span>{{ personalStatus }}</span></button>
         </WecomImport>
         <button type="button" class="back" aria-label="关闭小聚" @click="router.push(backTo)">
           <svg viewBox="0 0 20 20" width="14" height="14"><path d="M11.5 5.5L7 10l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -110,11 +110,11 @@
                   </button>
                 </div>
                 <div v-if="!attachments.length" class="conn">
-                  <button v-for="c in catalog.connectors" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="ask(c.can_configure ? `帮我接入 ${c.name}` : `查看 ${c.name} 接入说明`)">
+                  <button v-for="c in connectorCards" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="ask(c.can_configure ? `帮我接入 ${c.name}` : `查看 ${c.name} 接入说明`)">
                     <i />{{ c.name }}<span>{{ c.can_configure ? c.state_label : '查看说明' }}</span>
                   </button>
                 </div>
-                <p v-if="catalog.wecom_cli?.requires_password_change" class="notice">企业微信个人授权已保存。请先在个人中心更换演示密码，再使用真实数据。<a @click="navigate('/account')">去修改密码</a></p>
+                <p v-if="catalog.wecom_cli?.requires_password_change" class="notice">请先在个人中心修改密码，再连接本人企业微信。<a @click="navigate('/account')">去修改密码</a></p>
               </section>
 
               <!-- 消息流 -->
@@ -147,12 +147,12 @@
                   <div class="reply-hd"><XiaojuMark :size="20" /><b>小聚</b></div>
                   <ProcessBlock v-if="execution" :task="execution" :live="executing" :poll-error="pollError" :labels="STATE_LABELS">
                     <ThinkingBlock v-if="execution.partial_thinking" :thinking="execution.partial_thinking" :active="executing && !execution.partial_text" />
-                    <TaskExtras :task="execution" part="outcomes" />
+                    <TaskExtras :task="x.visibleTask(execution)" part="outcomes" />
                   </ProcessBlock>
                   <ReplyContent v-if="execution?.partial_text" :text="execution.partial_text" streaming />
                   <div v-else-if="chatting && !execution" class="typing" role="status" aria-label="正在思考"><i /></div>
                   <WebSources :sources="execution?.web_sources" />
-                  <TaskExtras v-if="execution" :task="execution" />
+                  <TaskExtras v-if="execution" :task="x.visibleTask(execution)" />
                 </div>
               </article>
               <span class="sr-only" role="status">{{ executing || chatting ? '小聚正在回复' : messages.length ? '小聚回复已完成' : '' }}</span>
@@ -228,6 +228,7 @@
 
 <script setup>
 import WecomImport from '@/components/WecomImport.vue'
+import { verifiedConnection, connectionState } from '@/composables/useWecomAuthorization'
 import { deleteRecord } from '@/composables/useRecordDeletion'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -287,6 +288,14 @@ const firstName = computed(() => auth.profile?.name || '同事')
 const greeting = computed(() => { const h = new Date().getHours(); return h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好' })
 const currentTitle = computed(() => conversations.value.find((c) => c.id === sessionId.value)?.title || (messages.value.length ? '对话' : '新对话'))
 
+const personalStatus = computed(() => ({
+  unbound: '绑定我的企业微信', expired: '授权已过期', identity_mismatch: '企业或员工不一致',
+  password_required: '请先修改密码', identity_unverified: '身份未核实', unavailable: '连接暂不可用',
+})[connectionState(catalog.value.wecom_cli)])
+const connectorCards = computed(() => (catalog.value.connectors || []).map(item => {
+  if (item.key !== 'wecom' || !/个人连接|CLI/.test(item.state_label || '') || verifiedConnection(catalog.value.wecom_cli)) return item
+  return { ...item, state: 'unverified', state_label: '个人连接待核验' }
+}))
 const currentModelMeta = computed(() => {
   const list = catalog.value.runtime?.model_catalog || []
   const id = selectedModel.value || catalog.value.runtime?.model || ''

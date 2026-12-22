@@ -54,7 +54,7 @@ def import_read(user_id, method, payload, binding_id, workspace_id):
 
 cli._owned = owned
 cli.import_read = import_read
-cli.status = lambda uid_: {"configured": uid == uid_, "available": uid == uid_, "message": "模拟企微接入"}
+cli.status = lambda uid_: {"configured": uid == uid_, "available": uid == uid_, "identity_verified": uid == uid_, "binding_state": "ready" if uid == uid_ else "unbound", "message": "模拟企微接入"}
 llm.enabled = lambda: True
 llm.complete = lambda *args, **kwargs: '{"key":"A","links":{"contract":"B"}}'
 pi_bridge.available = lambda: True

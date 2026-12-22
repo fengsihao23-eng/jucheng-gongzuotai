@@ -198,29 +198,15 @@ def apply(db, source_id, target_id, expected_userid, backup, operator_id):
         for original in (xiaoju_sessions.root() / str(source.id)).glob("*/meta.json"):
             record = json.loads(original.read_text())
             destination = xiaoju_sessions.folder(target.id, record["id"])
+            if (record.get("scope") or {}).get("connection"):
+                # 不给使用过个人连接的原会话和工作区补发目标账号的授权。
+                continue
             files.copy_tree(original.parent, destination)
             value = {**record, "user_id": target.id, "scope": scope, "active_task_id": None, "account_migration": migrated}
             private_write(destination / "meta.json", value)
             files.copy_tree(xiaoju_workspace.folder(source.id, record["id"]), xiaoju_workspace.folder(target.id, record["id"]))
-        from app.services import wecom_import_service as imports
-        new_binding = cli.binding(target.id)
-        for original in imports._folder(source.id).glob("*.json"):
-            record = json.loads(original.read_text())
-            if record.get("user_id") != source.id:
-                continue
-            destination = imports._path(target.id, record["id"])
-            if destination.exists():
-                raise conflict("目标已有同 ID 企微来源记录，停止自动覆盖")
-            value = {**record, "user_id": target.id, "account_migration": migrated}
-            if new_binding:
-                value.update(binding_id=new_binding["binding_id"], scope=imports._scope(build_principal(target)))
-            if value.get("state") != "imported":
-                value["expires_at"] = 0
-            files.write(destination, value)
-            for suffix in (".payload", ".raw"):
-                data_file = original.with_suffix(suffix)
-                if data_file.exists():
-                    files.copy_file(data_file, destination.with_suffix(suffix))
+        # 企微读取预览和临时原文只归原授权，不能在归并工作台账号时改挂到目标连接。
+        # 已确认导入的业务记录仍由上方的业务归属规则处理。
         # Re-encrypt a saved personal WorkBuddy token with the target account AAD.
         from app.services import xiaoju_personal
         stored, token = xiaoju_personal._read(source.id)

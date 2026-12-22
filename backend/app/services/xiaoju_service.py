@@ -587,7 +587,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                          else "\n企业接入只调用 connect_enterprise 查询和复用公司授权，不读取或索取企业密钥。")
         from app.core.timeutil import today, week_no, last_week, month_of
         from app.services import xiaoju_business_state as business_state
-        file_context = [business_state.file_view(business_state.read("files", file_id, user_id)) for file_id in attachment_ids or []]
+        file_context = [business_state.file_view(business_state.attachment(file_id, user_id)[0]) for file_id in attachment_ids or []]
         workspace_enabled = workspace.available() and (mode == "business" or not initial.get("explicit_sources"))
         if workspace_enabled:
             for item in file_context:

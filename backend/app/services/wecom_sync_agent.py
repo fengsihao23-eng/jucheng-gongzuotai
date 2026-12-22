@@ -106,7 +106,7 @@ def _view(state):
 def _check(p, state):
     catalog.module_for(p, state["module"])
     catalog.require_manager(p)
-    if state["user_id"] != p.id or imports._scope(p) != state["scope"]:
+    if state["user_id"] != p.id or not state.get("binding_id") or imports._scope(p) != state["scope"]:
         raise forbidden("账号权限或密码已变化，请重新分析资料")
     cli._owned(p.id, state["binding_id"])
     if not p.workbench_enabled:

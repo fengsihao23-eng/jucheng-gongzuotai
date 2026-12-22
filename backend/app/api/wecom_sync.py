@@ -192,7 +192,9 @@ def start(module: str, source_id: int, body: Run, background: BackgroundTasks, p
 def runs(module: str, source_id: int, before: int | None = None, size: Size = 10,
          p=Depends(get_principal), db=Depends(get_db)):
     source = sync.get_source(db, p, module, source_id, manage=True)
-    stmt = select(WecomSyncRun).where(WecomSyncRun.source_id == source.id)
+    sync._check_binding(p, source)
+    stmt = select(WecomSyncRun).where(WecomSyncRun.source_id == source.id,
+                                      WecomSyncRun.config_revision == source.revision)
     if before:
         stmt = stmt.where(WecomSyncRun.id < before)
     entries = list(db.scalars(stmt.order_by(WecomSyncRun.id.desc()).limit(size + 1)))
@@ -204,7 +206,8 @@ def runs(module: str, source_id: int, before: int | None = None, size: Size = 10
 def run(module: str, source_id: int, run_id: int, page: Page = 1, size: Size = 20, review: bool = False,
         p=Depends(get_principal), db=Depends(get_db)):
     source = sync.get_source(db, p, module, source_id, manage=True)
-    row = sync.get_run(db, source, run_id)
+    sync._check_binding(p, source)
+    row = sync.get_run(db, source, run_id, current_config=True)
     rows = [item for item in row.rows if not review or item["status"] == "review"]
     selected = rows[(page - 1) * size:page * size]
     return ok({**sync.run_view(row), **page_data(

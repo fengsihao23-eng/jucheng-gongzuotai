@@ -38,11 +38,12 @@ def _write_stamp(user_id: int, result: dict, binding_id: str) -> None:
     private_write(_stamp_path(user_id), {"at": time.time(), "result": result, "binding_id": binding_id})
 
 
-def _active_binding(user_id):
-    doc = cli.binding(user_id)
-    if not doc or not cli.status(user_id)["available"]:
+def _active_binding(user_id, info=None):
+    info = info or cli.status(user_id)
+    if not info.get("available") or not info.get("identity_verified"):
         return None
-    return doc["binding_id"]
+    doc = cli.binding(user_id)
+    return doc["binding_id"] if doc and doc.get("user_id") == user_id else None
 
 
 def _current_items(user_id, binding_id):
@@ -131,7 +132,7 @@ def sync_user(db: Session, user_id: int) -> dict:
         try:
             items = pull(user_id, binding_id)
         except BizError as error:
-            if isinstance(error.data, dict) and error.data.get("binding_state") in ("expired", "identity_mismatch"):
+            if isinstance(error.data, dict) and error.data.get("binding_state") in ("expired", "identity_mismatch", "identity_unverified", "unbound"):
                 db.rollback()
                 raise
             result[service] = {"error": error.message}
@@ -148,6 +149,9 @@ def sync_user(db: Session, user_id: int) -> dict:
             if row is None:
                 row = SysWecomItem(user_id=user_id, service=service, external_id=item["external_id"])
                 db.add(row)
+                created += 1
+            elif (row.payload or {}).get("_binding_id") != binding_id:
+                # 外部编号在不同授权里可以重复。不能用更新计数透露旧授权曾见过哪些资料。
                 created += 1
             else:
                 updated += 1
@@ -170,14 +174,17 @@ def sync_user(db: Session, user_id: int) -> dict:
 
 
 def sync_all(db: Session) -> dict:
-    users = db.scalars(select(SysUser.id).where(SysUser.status == 1, SysUser.is_deleted.is_(False))).all()
+    users = db.scalars(select(SysUser.id).where(SysUser.status == 1, SysUser.is_deleted.is_(False),
+                                                SysUser.workbench_enabled.is_(True))).all()
     synced = rows = 0
     errors = []
     for user_id in users:
-        if not cli.binding(user_id):
-            continue
         try:
+            if not cli.binding(user_id):
+                continue
             result = sync_user(db, user_id)
+            if result.get("skipped"):
+                continue
         except Exception as error:  # noqa: BLE001 单个账号失败不影响其他人
             db.rollback()
             errors.append({"user_id": user_id, "error": str(error)[:120]})
@@ -189,12 +196,17 @@ def sync_all(db: Session) -> dict:
 
 
 def status(db: Session, user_id: int) -> dict:
-    binding_id = _active_binding(user_id)
+    info = cli.status(user_id)
+    binding_id = _active_binding(user_id, info)
     current = _current_items(user_id, binding_id)
     counts = dict(db.execute(select(SysWecomItem.service, func.count()).where(
         current, SysWecomItem.status != "removed").group_by(SysWecomItem.service)).all())
     last = db.scalar(select(func.max(SysWecomItem.synced_at)).where(current))
     stamp = _read_stamp(user_id)
+    # 读取期间发生撤销或换绑时，不能把旧快照统计展示为当前连接的信息。
+    if binding_id and _active_binding(user_id) != binding_id:
+        counts, last, binding_id = {}, None, None
+        info = cli.status(user_id)
     if not binding_id or stamp.get("binding_id") != binding_id:
         stamp = {}
     stamped = datetime.fromtimestamp(stamp["at"], TZ) if isinstance(stamp.get("at"), (int, float)) else None
@@ -209,7 +221,9 @@ def status(db: Session, user_id: int) -> dict:
 
     success = stamped if any(outcome(key) == "ok" for key in SERVICES) else None
     last_sync = max([value for value in (last, success) if value], default=None)
-    return {"bound": bool(binding_id), "last_sync_at": last_sync, "last_attempt_at": stamped,
+    return {"bound": bool(binding_id), "available": bool(binding_id),
+            "identity_verified": bool(binding_id), "binding_state": info.get("binding_state"),
+            "message": info.get("message"), "last_sync_at": last_sync, "last_attempt_at": stamped,
             "counts": [{"service": key, "name": SERVICES[key], "items": counts.get(key, 0),
                         "last_result": outcome(key)} for key in SERVICES],
             "note": "绑定后立即同步，此后每 2 小时增量刷新"}

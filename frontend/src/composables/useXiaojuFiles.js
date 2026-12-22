@@ -26,7 +26,7 @@ export function taskFiles(task) {
   return [...files.values()]
 }
 
-export function useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing }) {
+export function useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing, canUsePersonal }) {
   const panelOpen = ref(false)
   const forkFiles = shallowRef([])
   const reference = shallowRef(null)
@@ -37,7 +37,16 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
   }
   const selectedFile = shallowRef(null)
   const expanded = ref(false)
-  const taskFor = (m) => m.task_id && (execution.value?.id === m.task_id ? execution.value : taskCache[m.task_id])
+  function visibleTask(task) {
+    if (!task || canUsePersonal()) return task
+    const privateRow = row => row?.data_source === 'wecom_cli' || row?.operation_id?.startsWith('wecom_cli.')
+    const keys = ['business_actions', 'business_results', 'business_errors']
+    if (!keys.some(key => task[key]?.some(privateRow))) return task
+    const filtered = { ...task, message: '请先核验本人的企业微信连接，再重新查询。', artifacts: [], workspace_files: [] }
+    for (const key of keys) filtered[key] = task[key]?.filter(row => !privateRow)
+    return filtered
+  }
+  const taskFor = m => m.task_id && visibleTask(execution.value?.id === m.task_id ? execution.value : taskCache[m.task_id])
   const collection = computed(() => {
     const files = new Map(), outputs = new Map(), charts = new Map()
     function addTask(task) {
@@ -60,7 +69,7 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
       }
       if (m.role === 'assistant') addTask(taskFor(m))
     }
-    addTask(execution.value)
+    addTask(visibleTask(execution.value))
     for (const file of forkFiles.value) {
       if (!files.has(file.key)) files.set(file.key, file)
     }
@@ -118,6 +127,6 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
     input.value = [input.value.trim(), '针对' + name + location + '，' + prompt].filter(Boolean).join('\n')
     expanded.value = false
   }
-  return { forkFiles, reference, removeAttachment, panelOpen, selectedFile, expanded, sessionFiles, sessionArtifacts, taskFor, outputFiles,
+  return { visibleTask, forkFiles, reference, removeAttachment, panelOpen, selectedFile, expanded, sessionFiles, sessionArtifacts, taskFor, outputFiles,
     openPreview, closePreview, downloadFile, downloadReport, previewReply, referenceFile }
 }

@@ -20,7 +20,16 @@ def connection(db, tmp_path, monkeypatch):
     binary = tmp_path / "wecom-cli"; binary.write_text("test launcher")
     monkeypatch.setattr(settings, "wecom_cli_bin", str(binary))
     uid = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "admin"))
+    user = db.get(SysUser, uid)
+    original_preferences = user.preferences
+    monkeypatch.setattr(settings, "wecom_corp_id", "synthetic-corp")
+    user.preferences = {**(user.preferences or {}), "company_directory": {
+        "corp_id": settings.wecom_corp_id, "userid": user.wecom_userid}}
+    db.commit()
+    monkeypatch.setattr(cli, "check_identity", lambda *args: True)
+    monkeypatch.setattr(cli, "directory_ready", lambda: True)
     manifest = {"user_id": uid, "binding_id": uuid.uuid4().hex,
+                **cli.verified_fields(uid, cli.account_stamp(user)),
                 "services": [{"name": "doc", "methods": [{"name": "doc.search", "description": "检索文档"}, {"name": "doc.create", "description": "创建文档"},
                                 {"name": "doc.import", "description": "导入文档"}, {"name": "doc.search;evil", "description": "invalid"}]}]}
     private_write(cli.home(uid) / "binding.json", manifest)
@@ -35,7 +44,12 @@ def connection(db, tmp_path, monkeypatch):
         else: result = {"docs": [{"docid": "doc-1", "doc_name": "真实企业微信文档"}], "has_more": False}
         return SimpleNamespace(returncode=0, stdout=json.dumps(result, ensure_ascii=False), stderr="")
     monkeypatch.setattr(cli.subprocess, "run", run)
-    return uid, manifest, calls
+    try:
+        yield uid, manifest, calls
+    finally:
+        db.rollback()
+        db.get(SysUser, uid).preferences = original_preferences
+        db.commit()
 
 
 def test_only_binding_owner_gets_cli_operations(connection, db):
@@ -242,7 +256,11 @@ def test_transient_failure_and_per_feature_expiry_do_not_unbind(connection, monk
 
     monkeypatch.setattr(cli.subprocess, "run", timeout)
     assert cli.connection_status(uid)["binding_state"] == "unavailable"
-    assert cli.binding(uid)["binding_id"] == manifest["binding_id"]
+    assert cli.saved_binding(uid)["binding_id"] == manifest["binding_id"]
+    assert not cli.binding(uid)
+    with monkeypatch.context() as restored:
+        restored.setattr(cli, "_probe", lambda *args: {})
+        assert cli.connection_status(uid)["identity_verified"] is True
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(
         returncode=1, stdout=json.dumps({"errcode": 850003}), stderr=""))
     with pytest.raises(BizError):

@@ -26,15 +26,17 @@
         <el-button type="primary" plain @click="qa = true">开始提问</el-button>
       </Panel>
     </div>
-    <Panel class="mt-16" title="我的企业微信数据" sub="待办与日程按本人授权同步，只有你能看到">
-      <div class="jc-row between">
-        <p class="jc-muted jc-small">{{ syncNote }}</p>
-        <div class="jc-row">
-          <el-button size="small" :loading="syncing" :disabled="!sync.bound" @click="runSync">立即同步</el-button>
-          <el-button v-if="!sync.bound && assistant.available" size="small" type="primary" @click="assistant.open()">去绑定</el-button>
+    <Panel class="mt-16" title="我的企业微信数据" sub="企业与员工身份核验通过后，可同步本人待办与日程。">
+      <div class="jc-row between wrap">
+        <p class="jc-muted jc-small" role="status">{{ syncNote }}</p>
+        <div class="jc-row wrap">
+          <el-button size="small" :loading="syncing" :disabled="!syncAllowed" @click="runSync">立即同步</el-button>
+          <WecomImport v-if="!syncAllowed && assistant.available" v-slot="{ open }" destination="connect" @connected="loadSync" @blocked="clearSync">
+            <el-button size="small" type="primary" :disabled="checking" @click="open">核对个人连接</el-button>
+          </WecomImport>
         </div>
       </div>
-      <el-table :data="syncItems" size="small" empty-text="暂无同步数据（绑定后会自动拉取）">
+      <el-table v-if="syncAllowed" :data="syncItems" size="small" empty-text="暂无同步数据">
         <el-table-column label="类型" width="80"><template #default="{ row }">{{ row.service === 'todo' ? '待办' : '日程' }}</template></el-table-column>
         <el-table-column label="标题" min-width="220" prop="title" />
         <el-table-column label="时间" width="170"><template #default="{ row }">{{ datetime(row.starts_at || row.ends_at) }}</template></el-table-column>
@@ -57,12 +59,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { datetime, money } from '@/utils/format'
+import WecomImport from '@/components/WecomImport.vue'
+import { connectionMessage, verifiedConnection } from '@/composables/useWecomAuthorization'
 
 const auth = useAuth()
 const assistant = useAssistant()
@@ -71,11 +75,14 @@ const pw = reactive({ old_password: '', new_password: '' })
 const approvals = ref([])
 const qa = ref(false)
 const HrQa = shallowRef(null)
-const sync = ref({ bound: false, counts: [], last_sync_at: null, note: '' })
+const sync = ref({})
+const checking = ref(true)
+const syncAllowed = computed(() => !checking.value && sync.value.bound === true && verifiedConnection(sync.value))
 const syncItems = ref([])
 const syncing = ref(false)
 const syncNote = computed(() => {
-  if (!sync.value.bound) return '尚未绑定企业微信个人连接，绑定后才能读取你自己的待办和日程'
+  if (checking.value) return '正在核对企业与员工身份…'
+  if (!syncAllowed.value) return connectionMessage(sync.value) || '请核对企业微信个人连接后重试。'
   const total = (sync.value.counts || []).reduce((sum, item) => sum + item.items, 0)
   const failures = (sync.value.counts || []).filter(item => item.last_result === 'failed')
   if (failures.length) return `已绑定 · ${failures.map(item => item.name).join('、')}最近同步失败，当前仅显示已保存记录。请核对个人连接的授权后重试。`
@@ -84,23 +91,39 @@ const syncNote = computed(() => {
   return `已同步 ${total} 条${last && last !== '—' ? ' · 上次 ' + last : ''} · 每 2 小时自动刷新`
 })
 
-async function loadSync() {
+let version = 0
+function clearSync(info = {}) {
+  sync.value = { ...info, bound: false }
+  syncItems.value = []
+}
+async function loadSync(run = false) {
+  const request = ++version
+  checking.value = true
+  clearSync()
   try {
+    const info = await api.get('/imports/wecom/status', null, { silent: true })
+    if (request !== version) return
+    if (!verifiedConnection(info)) return clearSync(info)
+    if (run === true) {
+      const result = await api.post('/wecom-personal/sync/run', null, { silent: true })
+      if (request !== version) return
+      if (result.skipped) return clearSync(result)
+    }
     const data = await api.get('/wecom-personal/sync/items', null, { silent: true })
-    syncItems.value = data.items
+    if (request !== version) return
+    if (!verifiedConnection(data.status) || !data.status.bound) return clearSync(data.status)
     sync.value = data.status
-  } catch { /* 未登录或接口暂不可用时保持空状态 */ }
+    syncItems.value = data.items || []
+    if (run === true) ElMessage.success('已同步本人的企业微信数据')
+  } catch (e) { if (request === version) clearSync(e.data) }
+  finally { if (request === version) checking.value = false }
 }
 async function runSync() {
+  if (!syncAllowed.value || syncing.value) return
   syncing.value = true
-  try {
-    await api.post('/wecom-personal/sync/run')
-    ElMessage.success('已同步本人的企业微信数据')
-    await loadSync()
-  } finally {
-    syncing.value = false
-  }
+  try { await loadSync(true) } finally { syncing.value = false }
 }
+onBeforeUnmount(() => { version++; clearSync() })
 
 async function changePw() {
   await api.post('/auth/password', pw)

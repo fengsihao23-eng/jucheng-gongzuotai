@@ -34,7 +34,7 @@ try {
   await page.getByRole('button', { name: '小聚', exact: true }).click()
   await page.getByText(/企业微信个人连接 · \d+ 项操作可用/).waitFor()
   const catalog = await call('/assistant/catalog', token)
-  check('CLI 个人连接按当前登录账号显示', catalog.wecom_cli.available && catalog.wecom_cli.operations > 100)
+  check('CLI 个人连接按当前登录账号显示', catalog.wecom_cli.available && catalog.wecom_cli.identity_verified === true && catalog.wecom_cli.operations > 100)
   async function ask(message) {
     const pending = page.waitForResponse((response) => response.url().endsWith('/assistant/tasks') && response.request().method() === 'POST')
     await page.getByRole('textbox', { name: '向小聚描述需求' }).fill(message)

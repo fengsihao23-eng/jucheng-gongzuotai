@@ -17,8 +17,13 @@ SCHEDULE = {"schedule_list": [{"schedule_id": "sch-1", "subject": "项目周会"
 
 
 def _bind(uid: int) -> None:
+    from app.core.db import SessionLocal
+    with SessionLocal() as local:
+        user = local.get(SysUser, uid)
+        marker = {"account_stamp": cli.account_stamp(user), "identity_verified": True,
+                  "identity_version": 2, "identity_key": cli.identity_key(user)}
     private_write(cli.home(uid) / "binding.json",
-                  {"user_id": uid, "binding_id": uuid.uuid4().hex, "services": []})
+                  {"user_id": uid, "binding_id": uuid.uuid4().hex, "services": [], **marker})
     private_bytes(cli.home(uid) / "config/credentials.enc", b"enc")
     private_bytes(cli.home(uid) / "config/.encryption_key", b"key")
 
@@ -31,9 +36,13 @@ def synced(db, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "wecom_cli_bin", str(binary))
     uid = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
     other = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "zhaoli"))
+    monkeypatch.setattr(settings, "wecom_corp_id", "test-personal-sync")
+    person = db.get(SysUser, uid)
+    original = person.preferences
+    person.preferences = {**(original or {}), "company_directory": {
+        "corp_id": settings.wecom_corp_id, "userid": person.wecom_userid}}
     db.execute(delete(SysWecomItem).where(SysWecomItem.user_id.in_([uid, other])))
     db.commit()
-    _bind(uid)
     calls = []
 
     def fake_run(user_id, args, **kwargs):
@@ -41,7 +50,14 @@ def synced(db, tmp_path, monkeypatch):
         return TODO if args[0] == "todo" else SCHEDULE
 
     monkeypatch.setattr(cli, "_run", fake_run)
-    return uid, other, calls
+    try:
+        _bind(uid)
+        yield uid, other, calls
+    finally:
+        db.rollback()
+        db.get(SysUser, uid).preferences = original
+        db.execute(delete(SysWecomItem).where(SysWecomItem.user_id == uid))
+        db.commit()
 
 
 def test_sync_writes_then_updates_without_duplicates(synced, db):
@@ -59,6 +75,7 @@ def test_sync_writes_then_updates_without_duplicates(synced, db):
 
     status = sync.status(db, uid)
     assert status["bound"] is True and status["last_sync_at"] is not None
+    assert status["available"] and status["identity_verified"] and status["binding_state"] == "ready"
     assert {item["service"]: item["items"] for item in status["counts"]} == {"todo": 1, "calendar": 1}
     assert calls and calls[0][0] == "todo"  # 确实通过 CLI 拉取过
 
@@ -131,3 +148,56 @@ def test_switch_during_sync_rolls_back_old_binding(synced, db, monkeypatch):
         sync.sync_user(db, uid)
     assert not sync.items(db, uid)
     assert not list(db.scalars(select(SysWecomItem).where(SysWecomItem.user_id == uid)))
+
+
+def test_unverified_user_cannot_access_stored_snapshots(synced, db, monkeypatch):
+    uid, _, calls = synced
+    sync.sync_user(db, uid)
+    calls.clear()
+    monkeypatch.setattr(cli, "status", lambda _: {"available": False, "identity_verified": False,
+                                                  "binding_state": "identity_unverified", "message": "未核验身份"})
+    info = sync.status(db, uid)
+    assert not info["bound"] and not info["available"] and not info["identity_verified"]
+    assert info["binding_state"] == "identity_unverified"
+    assert not info["last_attempt_at"] and not info["last_sync_at"]
+    assert not any(row["items"] for row in info["counts"])
+    assert not sync.items(db, uid)
+    assert sync.sync_user(db, uid)["skipped"] and not calls
+
+
+def test_receipts_cannot_survive_binding_change(synced, db):
+    from app.core.response import BizError
+    from app.services import xiaoju_business as business
+    uid, _, _ = synced
+    sync.sync_user(db, uid)
+    runner = business.BusinessExecutor(uid)
+    result = runner.execute("wecom_personal.sync_items", {})
+    assert business.read_result(result["result_id"], uid)["data"]["items"]
+    _bind(uid)
+    with pytest.raises(BizError, match="连接已变化"):
+        business.read_result(result["result_id"], uid)
+
+
+def test_legacy_binding_and_replaced_account_cannot_inherit_snapshots(synced, db, client, login):
+    from tests.conftest import data
+    uid, _, calls = synced
+    headers = login("chenjing")
+    sync.sync_user(db, uid)
+    api = "/api/v1/wecom-personal/sync"
+    assert len(data(client.get(api + "/items", headers=headers))["items"]) == 2
+    calls.clear()
+    manifest = cli.saved_binding(uid)
+    for key in ("identity_version", "identity_key"):
+        manifest.pop(key)
+    private_write(cli.home(uid) / "binding.json", manifest)
+    assert not cli.binding(uid)
+    info = data(client.get(api, headers=headers))
+    assert not info["available"] and not info["identity_verified"] and info["binding_state"] == "identity_unverified"
+    assert not data(client.get(api + "/items", headers=headers))["items"]
+    _bind(uid)
+    user = db.get(SysUser, uid)
+    user.preferences = {"company_directory": {"corp_id": settings.wecom_corp_id, "userid": "other-directory-user"}}
+    db.commit()
+    assert not cli.binding(uid)
+    assert not sync.items(db, uid)
+    assert sync.sync_user(db, uid)["skipped"] and not calls

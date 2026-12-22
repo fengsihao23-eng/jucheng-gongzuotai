@@ -13,9 +13,9 @@
     :show-close="!saving">
     <div v-if="!active" class="authorization">
       <template v-if="phase === 'pending'">
-        <strong>请用本人的企业微信扫码</strong>
+        <strong>请用当前工作台账号对应的企业微信扫码</strong>
         <div class="code"><img v-if="qr" :src="qr" alt="用本人企业微信扫描授权" /></div>
-        <p role="status">请在手机上确认授权，完成后会自动继续。<br />二维码剩余 {{ countdown }} 秒</p>
+        <p role="status">请在手机上确认授权。企业和员工身份均核验通过后会自动继续。<br />二维码剩余 {{ countdown }} 秒</p>
         <p class="mobile">在手机上，可用另一台设备显示二维码，再用企业微信扫一扫。</p>
         <a v-if="href" :href="href" target="_blank" rel="noopener noreferrer" @click="checkLater">在手机上打开企业微信授权入口 ↗</a>
         <p v-if="message" class="warning">{{ message }}</p>
@@ -25,9 +25,12 @@
         <el-icon :class="{ 'is-loading': phase === 'checking' }"><Loading v-if="phase === 'checking'" /><Connection v-else /></el-icon>
         <p role="status">{{ message }}</p>
         <el-button v-if="phase === 'password'" type="primary" @click="account">先修改本人密码</el-button>
-        <el-button v-if="phase === 'expired' || phase === 'error'" type="primary" :loading="authorizing" @click="check">
-          {{ phase === 'expired' ? '重新获取二维码' : '重试连接' }}
-        </el-button>
+        <div v-if="phase === 'error' || phase === 'rejected' || phase === 'expired'" class="controls">
+          <el-button v-if="phase === 'error' || rejection === 'identity_unverified'" type="primary"
+            :loading="authorizing" @click="check(false, true)">重新核验</el-button>
+          <el-button v-if="phase !== 'error'" :type="rejection === 'identity_unverified' ? 'default' : 'primary'"
+            :loading="authorizing" @click="check(true)">{{ phase === 'expired' ? '重新获取二维码' : '重新扫码' }}</el-button>
+        </div>
       </template>
     </div>
     <div v-else class="source-picker">
@@ -140,7 +143,7 @@ const props = defineProps({
   disabled: Boolean,
   limit: { type: Number, default: 20 },
 })
-const emit = defineEmits(['connected', 'imported', 'attached', 'roster'])
+const emit = defineEmits(['connected', 'blocked', 'imported', 'attached', 'roster'])
 const router = useRouter(), auth = useAuth()
 const destinationLabel = computed(() => ({ assistant: '添加到小聚对话', roster: '核对员工档案', imports: '保存到资料导入' })[props.destination])
 const confirmLabel = computed(() => ({ assistant: '添加到对话', roster: '预览档案变更', imports: '保存所选资料' })[props.destination])
@@ -160,8 +163,8 @@ const selection = computed(() => available.value.filter(item => picked.value.inc
 const allChecked = computed(() => selection.value.length >= Math.min(available.value.length, props.limit))
 const locked = computed(() => props.disabled || saving.value || busy.value || polling.value)
 const reading = item => ['queued','reading'].includes(item.state)
-const { visible, phase, active, qr, href, countdown, message, authorizing, open, check, checkNow } =
-  useWecomAuthorization({ onReady: ready, onClose: close })
+const { visible, phase, rejection, active, qr, href, countdown, message, authorizing, open, check, checkNow, deny } =
+  useWecomAuthorization({ onReady: ready, onClose: close, onBlocked: info => emit('blocked', info) })
 const endpoint = '/imports/wecom'
 let transfer, timer, signalOwner, retry, waiting
 function valid(signal) {
@@ -207,10 +210,10 @@ function ready(info) {
   })
 }
 function fail(e, resume) {
-  if (['expired','unbound','identity_mismatch','password_required'].includes(e.data?.binding_state)) {
+  if (e.data?.binding_state && e.data.binding_state !== 'ready') {
     reset()
-    retry = resume
-    check()
+    retry = e.data.binding_state === 'expired' ? resume : null
+    deny(e.data)
     return true
   }
   error.value = e.message || '暂时无法读取，请稍后重试'
@@ -246,7 +249,7 @@ async function poll() {
       if (!valid(signal)) break
       const result = await api.get(endpoint + '/sources/' + encodeURIComponent(item.id), null, { silent: true, signal })
       if (!valid(signal)) return
-      if (result.binding_state && ['expired', 'unbound', 'identity_mismatch'].includes(result.binding_state)) {
+      if (result.binding_state && result.binding_state !== 'ready') {
         return fail({ data: result }, () => restart([item]))
       }
       Object.assign(item, result)

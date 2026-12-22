@@ -31,12 +31,12 @@ await ctx.route('**/api/v1/**', async r => {
   if (path === '/hr/employees' || path === '/assistant/sessions') return reply([])
   if (path === '/assistant/sessions/'+sid) return reply({id:sid,last_task_id:tid,messages:[{ role:'user',text:'上一轮' }, {role:'assistant',text:task.message,task_id:tid}]})
   if (path === '/assistant/tasks/'+tid) return reply(task)
-  if (path === '/assistant/catalog') return reply({connectors:[], runtime:{available:true,model:'本地测试模型'},wecom_cli:{ available:state === 'ready', operations:5 }})
+  if (path === '/assistant/catalog') return reply({connectors:[], runtime:{available:true,model:'本地测试模型'},wecom_cli:{ available:state === 'ready', identity_verified:state === 'ready', binding_state:state, operations:5 }})
   if (path === '/assistant/tasks' && method === 'POST') { prompts.push(request.postDataJSON()); return reply(task) }
   if (path === '/assistant/tasks') return reply([])
   if (path === '/imports/wecom/status') {
     if (retryStatus) { retryStatus = false; return r.abort() }
-    return reply({binding_state:state,available:state === 'ready',configured:state !== 'unbound',
+    return reply({binding_state:state,available:state === 'ready',identity_verified:state === 'ready',configured:state !== 'unbound',
       operations:5,requires_password_change:state === 'password_required',message:state === 'unavailable' ? '连接暂时不可用' : ''})
   }
   if (path === '/wecom-personal/bind') {
@@ -47,7 +47,7 @@ await ctx.route('**/api/v1/**', async r => {
   if (path.startsWith('/wecom-personal/bind/')) {
     if (method === 'DELETE') return reply({state:'cancelled'})
     if (phase === 'ready') state = 'ready'
-    return reply({state:phase})
+    return reply({state:phase,binding_state:phase,identity_verified:phase === 'ready'})
   }
   if (path === '/imports/wecom/sources') return reply(sources)
   if (path === '/imports/wecom/search') {
@@ -129,6 +129,9 @@ try {
   await dialog.getByLabel('企微资料关键词').fill('巡检')
   expireSearch = true
   await button('搜索',dialog).click()
+  await button('重新扫码',dialog).waitFor()
+  check('读取授权过期后先暂停，等待本人手动重新扫码', ticket === 3 && !await code.count())
+  await button('重新扫码',dialog).click()
   await code.waitFor()
   await dialog.getByText('巡检资料甲').waitFor()
   check('实际过期才重新授权，恢复此前搜索',ticket === 4 && await dialog.getByLabel('企微资料关键词').inputValue() === '巡检')
@@ -144,10 +147,10 @@ try {
   await close()
   state = 'unavailable'
   await open()
-  await button('重试连接',dialog).waitFor()
+  await button('重新核验',dialog).waitFor()
   check('服务不可用不重绑', ticket===4)
   retryStatus = true
-  await button('重试连接',dialog).click()
+  await button('重新核验',dialog).click()
   await dialog.getByText(/网络异常/).waitFor()
   check('网络故障不重绑', ticket===4)
   await close()
@@ -188,6 +191,9 @@ try {
   state='identity_mismatch'
   phase='pending'
   await open()
+  await button('重新扫码',dialog).waitFor()
+  check('企业或员工不一致时不自动扫码', !await code.count())
+  await button('重新扫码',dialog).click()
   await code.waitFor()
   revision++
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')))

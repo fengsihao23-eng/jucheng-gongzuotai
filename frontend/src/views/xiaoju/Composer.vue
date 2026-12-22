@@ -157,7 +157,7 @@
       <WecomImport ref="wecomPicker" destination="assistant" :context="x.sessionId"
         :limit="Math.max(0, 20 - attachments.length - x.uploads.length)"
         :disabled="disabled || !canAttach || uploading || x.restoring || attachments.length + x.uploads.length >= 20"
-        @connected="x.connectedWecom" @attached="x.attachWecom" />
+        @connected="x.connectedWecom" @blocked="x.connectedWecom" @attached="x.attachWecom" />
     </div>
     <div v-if="drag" class="drop">松开即可添加文件</div>
   </form>

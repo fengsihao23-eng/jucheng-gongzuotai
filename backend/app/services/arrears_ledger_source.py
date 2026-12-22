@@ -362,6 +362,9 @@ def refresh(db: Session, *, force: bool = False, file_id: str | None = None) -> 
     reader_id = g["reader_id"] or 0
     request_id = uuid.uuid4().hex
     try:
+        # 不允许把未固定授权版本的公司来源回退到该员工当前的个人连接。
+        if not reader_id or not g.get("binding_id"):
+            raise cli.connection_error("unbound")
         binding = cli._owned(reader_id, g["binding_id"])
         fetch = _cli_fetch(reader_id, binding["binding_id"], request_id)
         files = discover_files(fetch, cfg)

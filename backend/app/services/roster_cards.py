@@ -57,6 +57,8 @@ def _read(db, p, ident):
         if row.get("wecom_sources"):
             from app.services import wecom_cli_service
             for ref in row["wecom_sources"]:
+                if not ref.get("binding_id") or ref.get("user_id", p.id) != p.id:
+                    raise forbidden("企微来源授权已变化，请重新选择本人的原件")
                 wecom_cli_service._owned(p.id, ref["binding_id"])
         # 提交已完成但客户端断开或进程重启，也不再次写入。
         receipt = db.scalar(select(LogOperation).where(LogOperation.user_id == p.id,

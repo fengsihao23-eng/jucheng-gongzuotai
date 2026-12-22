@@ -81,7 +81,9 @@ def _view(record):
             "expires_at": record["started_at"] + SESSION_TTL if pending else 0,
             "link": record.get("link", "") if pending else "", "message": record.get("message", ""),
             "operations": record.get("operations", 0), "services": record.get("services", 0),
-            "identity_verified": bool(record.get("identity_verified")), "reused": bool(record.get("reused"))}
+            "binding_state": record.get("binding_state", record["state"]),
+            "identity_verified": record["state"] == "ready" and record.get("identity_verified") is True,
+            "reused": bool(record.get("reused"))}
 
 
 def _finish(user_id, record, state, message, **extra):
@@ -142,6 +144,8 @@ def _finalize(user_id, record):
     cli._probe(config, ["auth", "show", "--status"])
     services = _services(config)
     verified = cli.check_identity(config, services, user_id)
+    if verified is not True:
+        raise cli.connection_error("identity_unverified")
     if _expired(record):
         return _expire(user_id, record)
     if cli.requires_password_change(user_id):
@@ -150,9 +154,8 @@ def _finalize(user_id, record):
         raise cli.connection_error("identity_mismatch")
     target, prior = cli.home(user_id) / "config", stage / "previous"
     document = {"user_id": user_id, "binding_id": uuid.uuid4().hex, "services": services,
-                "identity_verified": verified, "keyring": not (config / ".encryption_key").is_file(),
-                "created_at": time.time(), "source": "self-service", "session_id": record["id"],
-                "account_stamp": record.get("account_stamp")}
+                **cli.verified_fields(user_id, record["account_stamp"]), "keyring": not (config / ".encryption_key").is_file(),
+                "created_at": time.time(), "source": "self-service", "session_id": record["id"]}
     # 所有验证完成再换位；持锁至清单原子写入完成。失败时还原原连接，绝不主动解绑。
     if target.exists():
         target.rename(prior)
@@ -165,7 +168,8 @@ def _finalize(user_id, record):
         if prior.exists():
             prior.rename(target)
         raise cli.connection_error("unavailable") from None
-    return _finish(user_id, record, "ready", "企业微信个人连接已绑定", identity_verified=verified,
+    return _finish(user_id, record, "ready", "已核实本人身份并绑定企业微信", identity_verified=True,
+                   binding_id=document["binding_id"],
                    operations=len(cli.eligible_methods(document)), services=len(services))
 
 
@@ -173,14 +177,15 @@ def _poll(user_id, record):
     if _expired(record):
         return _expire(user_id, record)
     if not cli.account_matches(user_id, record):
-        return _finish(user_id, record, "failed", cli.MESSAGES["identity_mismatch"])
+        return _finish(user_id, record, "failed", cli.MESSAGES["identity_mismatch"], binding_state="identity_mismatch")
     if (_root(user_id) / "config" / "credentials.enc").is_file():
         try:
             return _finalize(user_id, record)
         except BizError as error:
             if error.data and error.data.get("binding_state") == "unavailable":
                 return _view({**record, "message": "企业微信暂时不可达，正在重试授权核验。"})
-            return _finish(user_id, record, "failed", error.message)
+            reason = (error.data or {}).get("binding_state", "identity_unverified")
+            return _finish(user_id, record, "failed", cli.MESSAGES[reason], binding_state=reason)
     if not _alive(record):
         return _finish(user_id, record, "failed", "扫码已取消或授权未完成，请重新获取二维码。")
     return _view(record)
@@ -192,17 +197,24 @@ def start(user_id: int, *, replace=False, account_stamp=None) -> dict:
             raise cli.connection_error("password_required")
         if not cli.launcher().is_file():
             raise bad_request("服务器未安装企业微信 CLI，请联系管理员")
+        if not cli.directory_ready():
+            raise cli.connection_error("directory_unavailable")
+        _, _, stamp, _ = cli._expected(user_id)
+        if account_stamp is not None and account_stamp != stamp:
+            raise cli.connection_error("identity_mismatch")
+        account_stamp = stamp
         current = _read(user_id)
         if current:
             found = _poll(user_id, current)
             if found["state"] in ("pending", "ready"):
                 return found
-        if not replace and cli.binding(user_id):
+        if not replace and cli.saved_binding(user_id):
             info = cli.checked_status(user_id)
             if info["available"]:
                 session = cli.binding(user_id).get("session_id") or uuid.uuid4().hex
                 return _finish(user_id, {"id": session}, "ready", "已复用当前账号的企业微信连接",
-                               reused=True, operations=info["operations"], services=info["services"],
+                               reused=True, binding_id=cli.binding(user_id)["binding_id"],
+                               operations=info["operations"], services=info["services"],
                                identity_verified=info["identity_verified"])
             if info["binding_state"] not in ("expired", "identity_mismatch"):
                 raise cli.connection_error(info["binding_state"])
@@ -248,6 +260,18 @@ def start(user_id: int, *, replace=False, account_stamp=None) -> dict:
         return _view(record)
 
 
+def _completed(user_id, done):
+    if done["state"] == "ready":
+        info = cli.status(user_id)
+        document = cli.binding(user_id)
+        if (not info["available"] or not info["identity_verified"] or not document
+                or done.get("identity_verified") is not True or done.get("binding_id") != document["binding_id"]):
+            reason = info["binding_state"] if not info["available"] else "identity_unverified"
+            return _view({"id": done["id"], "state": "failed", "binding_state": reason,
+                          "message": cli.MESSAGES[reason]})
+    return _view(done)
+
+
 def status(user_id: int, session_id: str) -> dict:
     with cli.connection_lock(user_id):
         record = _read(user_id)
@@ -255,11 +279,7 @@ def status(user_id: int, session_id: str) -> dict:
             return _poll(user_id, record)
         done = _read(user_id, terminal=True)
         if done and done["id"] == session_id:
-            if done["state"] == "ready":
-                info = cli.status(user_id)
-                if not info["available"]:
-                    return _view({**done, "state": "failed", "message": info["message"], "identity_verified": False})
-            return _view(done)
+            return _completed(user_id, done)
         raise not_found("企业微信绑定会话")
 
 
@@ -294,7 +314,7 @@ def cancel(user_id: int, session_id: str) -> dict:
             return _finish(user_id, record, "cancelled", "已取消本次扫码。")
         done = _read(user_id, terminal=True)
         if done and done["id"] == session_id:
-            return _view(done)
+            return _completed(user_id, done)
         raise not_found("企业微信绑定会话")
 
 

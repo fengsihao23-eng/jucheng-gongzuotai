@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.data_sync import SYNC_MINUTES
+from app.core.response import BizError
 from app.core.timeutil import utcnow
 from app.models import ContractWorkbook
 from app.services import business_workbook, dict_service
@@ -39,13 +40,13 @@ _EMPTY: dict[str, Any] = {
 }
 
 
-def _connection_available(reader_id: Any) -> bool:
-    """只判断 binding.json 与凭证文件是否存在；不发起业务调用、不抛「请授权」。"""
-    if reader_id is None:
+def _connection_available(reader_id: Any, binding_id: Any) -> bool:
+    """只复核固定来源指定的读取人及授权版本，不借用访问者个人连接，也不触发联网。"""
+    if type(reader_id) is not int or reader_id <= 0 or not isinstance(binding_id, str) or not binding_id:
         return False
     try:
-        return bool(cli.binding(int(reader_id)))
-    except (TypeError, ValueError, OSError):
+        return cli._owned(reader_id, binding_id)["binding_id"] == binding_id
+    except (BizError, OSError):
         return False
 
 
@@ -74,15 +75,16 @@ def global_binding(db: Session) -> dict[str, Any]:
         return dict(_EMPTY)
     cfg = wb.config if isinstance(wb.config, dict) else {}
     result = dict(_EMPTY)
+    available = _connection_available(cfg.get("reader_id"), cfg.get("binding_id"))
     result.update(
         configured=True,
         source_key=source_key,
         reader_id=cfg.get("reader_id"),
         binding_id=cfg.get("binding_id"),
-        connection_available=_connection_available(cfg.get("reader_id")),
+        connection_available=available,
         authorization_required=bool(wb.authorization_required),
         authorization_label=wb.authorization_label,
         last_error=wb.last_error,
-        stale=_stale(wb, cfg),
+        stale=not available or _stale(wb, cfg),
     )
     return result

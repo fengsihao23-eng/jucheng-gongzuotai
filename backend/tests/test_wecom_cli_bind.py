@@ -40,7 +40,45 @@ def cli_env(tmp_path, monkeypatch):
     binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(settings, "wecom_cli_bin", str(binary))
     monkeypatch.setenv("JC_FAKE_COMPLETE", "0")
+    monkeypatch.setattr(cli, "directory_ready", lambda: True)
     return binary
+
+
+LOOKUP = cli._directory_lookup
+READY = cli.directory_ready
+OPAQUE = "wo" + "a" * 30
+WHO = ("<extra_identity_context>\n机器人身份：\n名字：测试机器人\nID：bot\n"
+       f"授权真人用户身份：\n名字：同名员工\nID：{OPAQUE}\n</extra_identity_context>")
+IDENTITY = {"name": "identity", "methods": [{"name": "identity.whoami"}]}
+
+
+@pytest.fixture(autouse=True)
+def directory(db, monkeypatch):
+    corp = "test-corp"
+    monkeypatch.setattr(settings, "wecom_corp_id", corp)
+    people = list(db.scalars(select(SysUser).where(SysUser.wecom_userid.in_(["sunyan","chenjing","zhaoli"]))))
+    original = {u.id: u.preferences for u in people}
+    for u in people:
+        u.preferences = {**(u.preferences or {}), "company_directory": {"corp_id": corp, "userid": u.wecom_userid}}
+    db.commit()
+    current, probe, services = {}, cli._probe, bind._services
+    def reply(config, args):
+        if args != ["identity", "whoami"]:
+            return probe(config, args)
+        uid = int(config.parent.parent.name if config.parent.name == ".bind" else config.parent.name)
+        current["userid"] = next(u.wecom_userid for u in people if u.id == uid)
+        return {"extra_identity_context": WHO}
+
+    monkeypatch.setattr(cli, "_probe", reply)
+    monkeypatch.setattr(bind, "_services", lambda config: services(config) + [IDENTITY])
+    monkeypatch.setattr(cli, "_directory_lookup", lambda opaque: {"userid":current["userid"],"status":1,"enable":1})
+    try:
+        yield next(u for u in people if u.wecom_userid == "sunyan")
+    finally:
+        db.rollback()
+        for uid, prefs in original.items():
+            db.get(SysUser, uid).preferences = prefs
+        db.commit()
 
 
 def test_scan_session_turns_into_binding(cli_env, db):
@@ -89,7 +127,7 @@ def test_api_reuses_existing_binding_for_bound_account(cli_env, db, client, logi
     (config / "credentials.enc").write_bytes(b"enc")
     (config / ".encryption_key").write_bytes(b"key")
     (cli.home(uid) / "binding.json").write_text(
-        '{"user_id": %d, "binding_id": "%s", "services": []}' % (uid, "a" * 32))
+        '{"user_id": %d, "binding_id": "%s", "services": [{"name":"identity","methods":[{"name":"identity.whoami"}]}]}' % (uid, "a" * 32))
     response = client.post("/api/v1/wecom-personal/bind", headers=login("sunyan"))
     assert response.json()["data"]["reused"] and response.json()["data"]["state"] == "ready"
 
@@ -101,8 +139,8 @@ def test_unauthorized_is_not_authorized(cli_env):
     assert bind._authorized(cli_env.parent)
 
 
-def test_only_exact_session_completes_and_concurrent_poll_is_idempotent(cli_env, monkeypatch):
-    uid = 98701
+def test_only_exact_session_completes_and_concurrent_poll_is_idempotent(cli_env, monkeypatch, directory):
+    uid = directory.id
     monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
     sid = bind.start(uid)["session_id"]
     with ThreadPoolExecutor(2) as pool:
@@ -116,8 +154,8 @@ def test_only_exact_session_completes_and_concurrent_poll_is_idempotent(cli_env,
     assert bind.start(uid)["reused"]
 
 
-def test_multi_tab_cancel_and_expire_keep_existing_connection(cli_env, monkeypatch):
-    uid = 98702
+def test_multi_tab_cancel_and_expire_keep_existing_connection(cli_env, monkeypatch, directory):
+    uid = directory.id
     monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
     first = bind.start(uid)
     bind.status(uid, first["session_id"])
@@ -137,15 +175,15 @@ def test_multi_tab_cancel_and_expire_keep_existing_connection(cli_env, monkeypat
     assert cli.binding(uid)["binding_id"] == active
 
 
-def test_expired_connection_can_replace_without_early_unbind(cli_env, monkeypatch):
-    uid = 98703
+def test_expired_connection_can_replace_without_early_unbind(cli_env, monkeypatch, directory):
+    uid = directory.id
     monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
     bind.status(uid, bind.start(uid)["session_id"])
     old_id = cli.binding(uid)["binding_id"]
     cli_env.write_text(FAKE.replace("Status: authorized", "unauthorized"))
     assert cli.connection_status(uid)["binding_state"] == "expired"
     sid = bind.start(uid)["session_id"]
-    assert cli.binding(uid)["binding_id"] == old_id
+    assert not cli.binding(uid) and cli.saved_binding(uid)["binding_id"] == old_id
     cli_env.write_text(FAKE)
     assert bind.status(uid, sid)["state"] == "ready"
     assert cli.binding(uid)["binding_id"] != old_id
@@ -153,8 +191,8 @@ def test_expired_connection_can_replace_without_early_unbind(cli_env, monkeypatc
         cli._owned(uid, old_id)
 
 
-def test_manifest_failure_restores_original_binding(cli_env, monkeypatch):
-    uid = 98704
+def test_manifest_failure_restores_original_binding(cli_env, monkeypatch, directory):
+    uid = directory.id
     monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
     bind.status(uid, bind.start(uid)["session_id"])
     old_id = cli.binding(uid)["binding_id"]
@@ -172,27 +210,18 @@ def test_manifest_failure_restores_original_binding(cli_env, monkeypatch):
     bind.cancel(uid, sid)
 
 
-def test_identity_check_needs_employee_and_company(cli_env, monkeypatch):
-    from types import SimpleNamespace
-    from contextlib import nullcontext
-    from app.core import db as core_db
-    account = SimpleNamespace(wecom_userid="test-employee", is_deleted=False, status=1, workbench_enabled=True,
-                              preferences={"company_directory": {"corp_id": "test-corp", "userid": "test-employee"}})
-    monkeypatch.setattr(core_db, "SessionLocal", lambda: nullcontext(SimpleNamespace(get=lambda *args: account)))
-    monkeypatch.setattr(settings, "wecom_corp_id", "test-corp")
-    services = [{"name": "identity", "methods": [{"name": "identity.whoami"}]}]
-
-    def check(text):
-        monkeypatch.setattr(cli, "_probe", lambda *a: {"extra_identity_context": text})
-        return cli.check_identity(cli_env.parent, services, 1)
-
-    assert not check("机器人 UserID: test-employee\n昵称：张三\nCorpID: test-corp")
-    assert check("授权真人用户 UserID: test-employee\nCorpID: test-corp")
-    for context in ["授权人 UserID: different", "CorpID: other"]:
-        with pytest.raises(BizError) as error:
-            check(context)
-        assert error.value.data["binding_state"] == "identity_mismatch"
-        assert context not in str(error.value)
+@pytest.mark.parametrize("context", [
+    "", None, "机器人 UserID: sunyan\nCorpID: test-corp", "授权人 UserID: sunyan\nCorpID: test-corp",
+    WHO.replace(OPAQUE, "sunyan"), WHO.replace("授权真人用户身份：", "机器人身份："),
+    WHO.replace("\n</extra", "\nID：wo" + "z"*30 + "\n</extra"),
+    WHO.replace("同名员工", "另一个\nID：" + OPAQUE), WHO + WHO, WHO[:-1],
+])
+def test_identity_requires_one_canonical_human_section(cli_env, directory, monkeypatch, context):
+    monkeypatch.setattr(cli, "_probe", lambda *a: {"extra_identity_context":context})
+    monkeypatch.setattr(cli, "_directory_lookup", lambda *a: pytest.fail("无明确授权人不得查询其他成员"))
+    with pytest.raises(BizError) as error:
+        cli.check_identity(cli.home(directory.id) / "config", [IDENTITY], directory.id)
+    assert error.value.data["binding_state"] == "identity_unverified"
 
 
 def test_personal_api_only_serves_live_owner_qr(cli_env, client, login, db):
@@ -212,7 +241,7 @@ def test_personal_api_only_serves_live_owner_qr(cli_env, client, login, db):
     (config / "credentials.enc").write_bytes(b"test-only")
     (config / ".encryption_key").write_bytes(b"test-only")
     done = client.get(path, headers=p).json()["data"]
-    assert done["state"] == "ready" and not done["identity_verified"]
+    assert done["state"] == "ready" and done["identity_verified"] is True
     assert client.get(path + "/qr", headers=p).status_code == 404
     assert client.post(base, headers=p).json()["data"]["reused"]
     replacement = client.post(base + "?replace=true", headers=p).json()["data"]["session_id"]
@@ -225,8 +254,12 @@ def test_personal_api_only_serves_live_owner_qr(cli_env, client, login, db):
 
 def test_directory_change_stops_pending_and_bound_sessions(cli_env, db, monkeypatch):
     user = db.scalar(select(SysUser).where(SysUser.wecom_userid == "sunyan"))
-    sid = bind.start(user.id, account_stamp="old-directory-identity")["session_id"]
-    assert bind.status(user.id, sid)["state"] == "failed"
+    with pytest.raises(BizError):
+        bind.start(user.id, account_stamp="old-directory-identity")
+    sid = bind.start(user.id)["session_id"]
+    with monkeypatch.context() as change:
+        change.setattr(cli, "account_stamp", lambda _: "moved")
+        assert bind.status(user.id, sid)["state"] == "failed"
     assert not cli.binding(user.id)
     monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
     sid = bind.start(user.id, account_stamp=cli.account_stamp(user))["session_id"]
@@ -235,3 +268,94 @@ def test_directory_change_stops_pending_and_bound_sessions(cli_env, db, monkeypa
     assert cli.status(user.id)["binding_state"] == "identity_mismatch"
     with pytest.raises(BizError):
         cli._owned(user.id)
+
+
+def test_legacy_flag_not_authority_and_only_exact_corporate_lookup_upgrades(directory, cli_env, monkeypatch):
+    from app.services.xiaoju_tools import private_bytes, private_write
+
+    uid = directory.id
+    config = cli.home(uid) / "config"
+    private_bytes(config / "credentials.enc", b"fixture")
+    private_bytes(config / ".encryption_key", b"fixture")
+    original = {"user_id": uid, "binding_id": uuid.uuid4().hex, "services": [IDENTITY],
+                "identity_verified": True, "account_stamp": cli.account_stamp(directory)}
+    private_write(cli.home(uid) / "binding.json", original)
+    cli._mark(uid, original, "ready", True)
+    assert cli.saved_binding(uid) and not cli.binding(uid) and not cli.status(uid)["available"]
+    assert not cli.operations(uid)
+    with pytest.raises(BizError):
+        cli._owned(uid)
+    with monkeypatch.context() as c:
+        c.setattr(cli, "_directory_lookup", lambda _: {"userid":directory.wecom_userid})
+        assert cli.connection_status(uid)["binding_state"] == "identity_unverified"
+    assert cli.saved_binding(uid) == original and cli.binding(uid) is None
+    info = cli.connection_status(uid)
+    assert info["available"] and info["identity_verified"] is True
+    assert cli.binding(uid)["binding_id"] == original["binding_id"]
+    assert OPAQUE not in str(cli.binding(uid)) and OPAQUE not in str(info)
+
+
+@pytest.mark.parametrize("response", [None, {}, {"userid":"sunyan"}, {"userid":"sunyan","enable":1,"status":0},
+    {"userid":"SUNYAN","status":1,"enable":1}, {"userid":"sunyan","enable":True,"status":True},
+    {"userid":"sunyan","corp_id":"wrong","status":1,"enable":1}, {"userid":"sunyan","status":1,"enable":0},
+    {"errcode":60111,"userid":"sunyan","status":1,"enable":1}])
+def test_issuer_exact_account_and_active_membership_required(cli_env, directory, response, monkeypatch):
+    monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
+    monkeypatch.setattr(cli, "_directory_lookup", lambda opaque: response)
+    sid = bind.start(directory.id)["session_id"]
+    result = bind.status(directory.id, sid)
+    assert result["state"] == "failed" and not result["identity_verified"]
+    assert result["binding_state"] in ("identity_unverified", "identity_mismatch")
+    assert not cli.saved_binding(directory.id) and not bind._root(directory.id).exists()
+
+
+def test_cli_read_and_write_recheck_before_dispatch(cli_env, directory, monkeypatch):
+    uid = directory.id
+    monkeypatch.setenv("JC_FAKE_COMPLETE", "1")
+    ready = bind.status(uid, bind.start(uid)["session_id"])
+    assert ready["state"] == "ready"
+    old = cli.binding(uid)
+    monkeypatch.setattr(cli, "_invoke", lambda *args: pytest.fail("不应调用真实业务接口"))
+    monkeypatch.setattr(cli, "_directory_lookup", lambda _: {"userid":"foreign","status":1,"enable":1})
+    for command in (["doc","create"], ["doc","search"]):
+        with pytest.raises(BizError) as e:
+            cli._run(uid, command, binding_id=old["binding_id"])
+        assert e.value.data["binding_state"] == "identity_mismatch"
+        assert OPAQUE not in str(e.value)
+    assert not cli.binding(uid) and not cli.operations(uid)
+    assert bind.status(uid, ready["session_id"])["state"] == "failed"
+
+
+def test_no_mock_fallback_even_if_local_names_match(cli_env, directory, monkeypatch):
+    from app.integration.wecom.credentials import Gateway
+    from app.services import wecom_cli_service as service
+    monkeypatch.setattr(service, "_directory_lookup", LOOKUP)
+    monkeypatch.setattr(cli, "directory_ready", READY)
+    monkeypatch.setattr(settings, "data_source_overrides", "wecom:mock")
+    monkeypatch.setattr(Gateway, "call", lambda *a, **k: pytest.fail("不能用模拟通讯录证明身份"))
+    assert cli.connection_status(directory.id)["binding_state"] == "directory_unavailable"
+    with pytest.raises(BizError):
+        bind.start(directory.id)
+    with pytest.raises(BizError) as err:
+        cli.check_identity(cli.home(directory.id) / "config", [IDENTITY], directory.id)
+    assert err.value.data["binding_state"] == "identity_unverified"
+
+
+def test_directory_gateway_only_receives_the_author_id(cli_env, directory, monkeypatch):
+    from app.integration.wecom.credentials import Gateway, WeComApiError
+    monkeypatch.setattr(cli, "_directory_lookup", LOOKUP)
+    monkeypatch.setattr(cli, "directory_ready", READY)
+    monkeypatch.setattr(settings,"data_source_overrides","wecom:live")
+    monkeypatch.setattr(settings, "wecom_secret", "fixture-only")
+    def lookup(provider, method, path, **kwargs):
+        assert (provider, method, path) == ("app", "GET", "/cgi-bin/user/get")
+        assert kwargs["params"] == {"userid": OPAQUE}
+        return {"userid": "sunyan", "status": 1, "enable": 1}
+    monkeypatch.setattr(Gateway, "call", lookup)
+    assert cli.check_identity(cli.home(directory.id) / "config", [IDENTITY], directory.id)
+    def failed(*args, **kwargs):
+        raise WeComApiError(60111, "hidden internal details")
+    monkeypatch.setattr(Gateway, "call", failed)
+    with pytest.raises(BizError) as error:
+        cli.check_identity(cli.home(directory.id) / "config", [IDENTITY], directory.id)
+    assert error.value.code == 40301 and "hidden internal details" not in str(error.value)

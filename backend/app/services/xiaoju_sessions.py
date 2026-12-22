@@ -177,8 +177,9 @@ def refresh_connection_scope(user_id, session_id):
     with locked(user_id, session_id):
         value = load(user_id, session_id, check=False)
         current = scope(user_id)
-        if any(value["scope"].get(key, current[key]) != current[key] for key in ("actor", "password", "grants")):
-            raise forbidden("账号权限已变化，请新建对话")
+        if any(value["scope"].get(key, current[key]) != current[key]
+               for key in ("actor", "password", "grants", "connection", "cli")):
+            raise forbidden("账号权限或个人连接已变化，请新建对话")
         value["scope"] = current
         save(value)
 

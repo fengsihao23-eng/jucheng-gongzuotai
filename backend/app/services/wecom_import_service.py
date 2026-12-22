@@ -93,6 +93,8 @@ def _scope(p):
 
 
 def _check(record):
+    if not record.get("binding_id"):
+        raise forbidden("缺少原授权记录，请重新读取企微资料")
     p = _principal(record["user_id"])
     cli._owned(p.id, record["binding_id"])
     if _scope(p) != record["scope"]:
@@ -100,8 +102,8 @@ def _check(record):
     return p
 
 
-def _new(p, **values):
-    document = cli._owned(p.id)
+def _new(p, *, expected_binding=None, **values):
+    document = cli._owned(p.id, expected_binding)
     root = _folder(p.id)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     # 每人一小时最多保留 40 个读取预览。过期副本删除；已入库的原件另有持久化归档。
@@ -184,10 +186,11 @@ def search(p, kind, keywords, cursor="", space=""):
             label = UNSUPPORTED.get(resource_kind, "其他类型")
             skipped[label] = skipped.get(label, 0) + 1
             continue
-        source = _new(p, state="selection", kind=resource_kind, title=str(item.get("file_name") or item.get("doc_name") or "企业微信资料")[:200],
+        source = _new(p, expected_binding=record["binding_id"], state="selection", kind=resource_kind, title=str(item.get("file_name") or item.get("doc_name") or "企业微信资料")[:200],
                       file_id=item.get("id") if kind == "disk" else None, docid=item.get("docid"), disk=kind == "disk",
                       url=item.get("doc_url") or item.get("url") or "", source_updated_at=item.get("update_time"))
         output.append(view(source))
+    _check(record)
     return {"items": output, "has_more": bool(result.get("has_more")), "next_cursor": result.get("next_cursor") or "",
             "skipped": sum(skipped.values()), "skipped_kinds": list(skipped)}
 
@@ -201,7 +204,7 @@ def start(p, *, url="", source_id="", table_id=""):
         source = {k: old[k] for k in ("kind", "title", "file_id", "docid", "disk", "url", "source_updated_at") if k in old}
     else:
         source = parse_link(url)
-    return _new(p, **source, requested_table=table_id)
+    return _new(p, expected_binding=old["binding_id"] if source_id else None, **source, requested_table=table_id)
 
 
 def _call(record, method, payload):
@@ -218,6 +221,7 @@ def _call(record, method, payload):
         raise bad_request("企微资料接口返回结构异常")
     if result.get("error") or result.get("errcode"):
         raise bad_request("企微资料读取返回业务错误，请检查该资料的授权")
+    _check(record)
     return result
 
 
@@ -454,6 +458,8 @@ def attach(db, p, source_ids, destination, session_id=None):
             item = state.upload(p.id, record["filename"], content, wecom_source={
                 "user_id": p.id, "id": record["id"], "binding_id": record["binding_id"], "scope": record["scope"]})
             files.append(item)
+        for record, _ in items:
+            _check(record)
         return {"files": files}
     except Exception:
         # 批量选择失败时，不留下已暂存的部分副本。
@@ -481,6 +487,7 @@ def confirm(db, p, source_id, purpose=""):
             ImportBatch.status.notin_(["withdrawn", "dismissed"]),
             ImportBatch.suggestion["external_source"]["key"].as_string() == resource_key,
             ImportBatch.suggestion["external_source"]["snapshot_hash"].as_string() == record["snapshot_hash"]))
+        _check(record)
         if duplicate:
             record.update(state="imported", batch_id=duplicate.id)
             _save(record)
@@ -500,6 +507,7 @@ def confirm(db, p, source_id, purpose=""):
             "complex_columns": record.get("complex_columns", []), "warnings": record["warnings"],
             "table_name": record.get("table_name"), "row_count": record.get("row_count")}}
         db.flush()
+        _check(record)
         return batch, False
 
 

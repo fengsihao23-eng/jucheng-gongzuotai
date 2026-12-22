@@ -320,3 +320,15 @@ def test_search_reports_unsupported_types_instead_of_empty_results(remote, clien
                              json={"kind": "doc", "keywords": "巡检"}))
     assert [item["title"] for item in found["items"]] == ["巡检手册"]
     assert found["skipped"] == 1 and found["skipped_kinds"] == ["幻灯片"]
+
+
+def test_unversioned_preview_cannot_be_adopted_by_new_binding(remote, client, login):
+    uid, _, _, responses = remote
+    responses["doc.contents.get"] = {"name": "核对样本", "content": "原授权期间读取的内容，仅供本测试使用。"}
+    headers = login("songjia")
+    item = preview(client, headers, "https://doc.weixin.qq.com/doc/test_legacy")
+    record = svc._load(uid, item["id"])
+    record.pop("binding_id")
+    svc._save(record)
+    assert client.get(f"/api/v1/imports/wecom/sources/{item['id']}", headers=headers).status_code == 403
+    assert client.post("/api/v1/imports/wecom/confirm", headers=headers, json={"source_id": item["id"]}).status_code == 403

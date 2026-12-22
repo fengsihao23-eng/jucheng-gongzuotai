@@ -58,7 +58,7 @@ try {
     await desktop.getByRole('tabpanel', { name: '同步设置' }).locator('.el-switch').click()
     await desktop.getByRole('button', { name: '保存设置', exact: true }).click()
     await desktop.getByText('同步设置已保存').waitFor()
-    await desktop.getByText('每 120 分钟').waitFor()
+    await desktop.locator('.active-title').getByText('每 2 小时').waitFor()
   })
   await step('mobile', '390px 浏览器可查看已同步资料', async () => {
     const mobile = await loginPage(browser, 'admin', { width: 390, height: 844 })

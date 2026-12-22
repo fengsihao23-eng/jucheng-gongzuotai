@@ -199,7 +199,9 @@ def _xlsx_tabs(with_formulas, with_values):
 
 
 def fetch_workbook(config, previous, **online_options):
-    reader_id = config["reader_id"]
+    reader_id = config.get("reader_id")
+    if not reader_id or not config.get("binding_id"):
+        raise cli.connection_error("unbound")
     binding = cli._owned(reader_id, config["binding_id"])
     request_id = uuid.uuid4().hex
     work = cli.home(reader_id) / "work" / "imports" / request_id

@@ -65,12 +65,17 @@ def test_wecom_select_belongs_to_actor_and_source(remote, db, client, login):
     file = saved["files"][0]
     assert file["filename"].endswith(".md")
     assert "正式确认" in state.attachment(file["id"], uid)[1].read_text()
+    from app.services import xiaoju_business as business
+    receipt = business.BusinessExecutor(uid).execute("attachments.preview", {"body": {"file_id": file["id"]}})
+    assert "正式确认" in str(business.read_result(receipt["result_id"], uid)["data"])
     assert before == set(db.scalars(select(ImportBatch.id)))
     responses["doc.contents.get"]["version"] = 2
     assert client.post(ATTACH,headers=h,json=body).status_code==409
     manifest["binding_id"] = uuid.uuid4().hex
     with pytest.raises(BizError):
         state.attachment(file["id"], uid)
+    with pytest.raises(BizError):
+        business.read_result(receipt["result_id"], uid)
     assert client.post(ATTACH,headers=h,json=body).status_code==403
 
 
@@ -98,6 +103,8 @@ def test_binding_transition_cannot_reassign_conversation(db, tmp_path, monkeypat
     fresh["connection"] = uuid.uuid4().hex
     with pytest.raises(BizError):
         sessions.accept_first_binding(uid,sid)
+    with pytest.raises(BizError):
+        sessions.refresh_connection_scope(uid, sid)
     with pytest.raises(BizError):
         sessions.load(uid,sid)
 

@@ -336,3 +336,22 @@ def test_pi_task_rejects_changed_headers_and_unverified_plan(remote, client, log
     data(client.post(endpoint, json={"url": f"https://doc.weixin.qq.com/sheet/{loc}"}, headers=headers))
     task = data(client.get(endpoint, headers=headers))
     assert task["status"] == "review" and not task.get("result")
+
+
+def test_unpublished_run_and_original_require_the_bound_reader(remote, client, login, monkeypatch):
+    replies, _, loc = remote
+    online(replies, [["编号", "测试列"], ["1", "仅当前授权可见的内容"]])
+    h = login("admin")
+    source, path = bind(client, login, "operations", f"https://doc.weixin.qq.com/sheet/{loc}", keys=["A"])
+    snapshot = run(client, path, h, status="ready")
+
+    def changed(*_):
+        raise forbidden("当前授权已变化")
+
+    monkeypatch.setattr(cli, "_owned", changed)
+    for tail in ("/runs", "/runs/" + str(snapshot["id"]), "/original"):
+        assert client.get(path + tail, headers=h).status_code == 403
+    detail = data(client.get(BASE + "/operations", headers=h))
+    current = next(x for x in detail["sources"] if x["id"] == source["id"])
+    assert not current.get("current_run") and not current.get("original_url")
+    assert not current.get("url") and not current.get("file_id")

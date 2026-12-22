@@ -100,12 +100,12 @@
           <div class="dr-signature"><XiaojuMark :size="17" />小聚</div>
           <ProcessBlock v-if="execution" :task="execution" :live="executing" :poll-error="pollError" :labels="STATE_LABELS">
             <ThinkingBlock v-if="execution.partial_thinking" :thinking="execution.partial_thinking" :active="executing && !execution.partial_text" />
-            <TaskExtras :task="execution" part="outcomes" compact />
+            <TaskExtras :task="x.visibleTask(execution)" part="outcomes" compact />
           </ProcessBlock>
           <ReplyContent v-if="execution?.partial_text" :text="execution.partial_text" streaming />
           <div v-else-if="chatting && !execution" class="dr-typing"><i /></div>
           <WebSources :sources="execution?.web_sources" />
-          <TaskExtras v-if="execution" :task="execution" compact />
+          <TaskExtras v-if="execution" :task="x.visibleTask(execution)" compact />
         </article>
       </div>
 

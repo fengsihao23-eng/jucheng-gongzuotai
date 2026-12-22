@@ -7,6 +7,7 @@ import api, { getToken, renewSession } from '@/api/client'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { canRoster } from '@/views/hr/roster'
+import { verifiedConnection } from '@/composables/useWecomAuthorization'
 import { taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
@@ -68,7 +69,9 @@ export function useXiaoju() {
   const conversations = ref([])
   const sessionId = ref('')
   const taskCache = reactive({})
-  const files = useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing })
+  const files = useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing,
+    canUsePersonal: () => verifiedConnection(catalog.value.wecom_cli),
+  })
   // 只在本次登录的页面内暂存草稿，切换对话时不把附件和引用带到别的业务。
   function rememberDraft() {
     const id = sessionId.value
@@ -123,7 +126,8 @@ export function useXiaoju() {
   const secretPattern = /jcmcp_[\w-]+|sk-[\w-]{12,}|(?:secret|token|密钥|令牌|api[_ -]?key)\s*[:=：]\s*\S+|[A-Za-z0-9_+/=-]{28,}/i
   function connectedWecom(info) {
     // 授权只更新个人连接状态；当前对话、附件和未发送的输入均保留。
-    catalog.value.wecom_cli = { ...catalog.value.wecom_cli, ...info }
+    catalog.value.wecom_cli = { ...info }
+    if (!verifiedConnection(info)) files.closePreview()
   }
   function attachWecom(files) {
     if (!files?.length || busy.value) return
