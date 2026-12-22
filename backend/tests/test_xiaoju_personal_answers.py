@@ -22,7 +22,7 @@ def tools(synced):
 def test_failed_sync_does_not_report_zero_or_invent_identity(synced, db, monkeypatch, tools):
     uid, _, _ = synced
     monkeypatch.setattr(cli, "launcher", lambda: Path(__file__))
-    sync._write_stamp(uid, {"todo": {"error": "private-message"}, "calendar": {"error": "private-message"}})
+    sync._write_stamp(uid, {"todo": {"error": "private-message"}, "calendar": {"error": "private-message"}}, cli.binding(uid)["binding_id"])
     status = sync.status(db, uid)
     assert status["last_attempt_at"] and not status["last_sync_at"]
     assert all(item["last_result"] == "failed" for item in status["counts"])
@@ -37,7 +37,7 @@ def test_failed_sync_does_not_report_zero_or_invent_identity(synced, db, monkeyp
 def test_mixed_success_and_removed_items(synced, db):
     uid, _, _ = synced
     sync.sync_user(db, uid)
-    sync._write_stamp(uid, {"todo": {"error": "retry"}, "calendar": {"items": 1}})
+    sync._write_stamp(uid, {"todo": {"error": "retry"}, "calendar": {"items": 1}}, cli.binding(uid)["binding_id"])
     status = sync.status(db, uid)
     assert {r["service"]: r["last_result"] for r in status["counts"]} == {"calendar": "ok", "todo": "failed"}
     assert status["last_sync_at"]
