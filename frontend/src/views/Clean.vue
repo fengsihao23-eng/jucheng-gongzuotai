@@ -3,7 +3,7 @@
   <div class="jc-page">
     <PageHeader eyebrow="营销管控部 · 数据清洗" title="Excel 数据清洗助手"
       desc="多方报送的 Excel 字段不统一？告诉我文件用途，自动识别表头、映射字段、统一日期/金额/编码格式、去重校验，确认后写入对应台账。">
-      <el-button v-if="step > 0" @click="restart">重新上传</el-button>
+      <el-button v-if="step > 0" :disabled="busy" @click="restart">{{ uploader?.count ? '返回文件列表' : '重新上传' }}</el-button>
     </PageHeader>
 
     <el-steps :active="step" finish-status="success" simple class="steps">
@@ -11,10 +11,11 @@
     </el-steps>
 
     <!-- ① 上传 -->
-    <Panel v-if="step === 0" class="mt-16" title="上传文件并说明用途">
+    <Panel v-show="step === 0" class="mt-16" title="上传文件并说明用途">
       <div class="jc-grid c2">
         <div>
-          <UploadBox ref="uploader" accept=".xlsx,.xls,.csv" @change="(f) => (file = f)" />
+          <UploadBox ref="uploader" :disabled="busy" accept=".xlsx,.xls,.csv"
+            tip="支持 xlsx / xls / csv，逐份核对字段和目标台账" @change="chooseFile" />
           <p class="jc-muted jc-small">支持 xlsx / csv（旧版 .xls 请另存为 .xlsx）；表头可不在第一行，合并单元格、备注行与合计行会自动识别。</p>
         </div>
         <div class="jc-stack" style="gap: 12px">
@@ -174,7 +175,7 @@
         <span class="jc-muted jc-small">清洗报告：</span><FileLink :file="job.report_file" />
         <span class="jc-spacer" />
         <el-button @click="goLedger">查看{{ job.target_name }}</el-button>
-        <el-button type="primary" @click="restart">再清洗一份</el-button>
+        <el-button type="primary" :disabled="busy" @click="restart">{{ uploader?.count ? '继续核对剩余 ' + uploader.count + ' 份' : '再清洗一份' }}</el-button>
       </div>
     </Panel>
 
@@ -221,6 +222,7 @@ const busy = ref(false)
 const templates = ref([])
 const file = ref(null)
 const uploader = ref()
+let queuedJobId = null
 const purpose = ref('')
 const target = ref('')
 const guessed = ref('')
@@ -247,7 +249,9 @@ let guessTimer
 function guess() {
   clearTimeout(guessTimer)
   guessTimer = setTimeout(async () => {
-    guessed.value = purpose.value ? (await api.get('/clean/detect-target', { purpose: purpose.value })).target || '' : ''
+    const input = purpose.value
+    const result = input ? (await api.get('/clean/detect-target', { purpose: input })).target || '' : ''
+    if (purpose.value === input) guessed.value = result
   }, 250)
 }
 
@@ -256,10 +260,20 @@ function setJob(j) {
   edits.value = Object.fromEntries(j.mapping.map((m) => [m.col, m.field || null]))
   statusFilter.value = ''
 }
+function chooseFile(next) {
+  if (file.value) {
+    clearTimeout(guessTimer)
+    purpose.value = target.value = guessed.value = ''
+  }
+  file.value = next
+  queuedJobId = null
+}
 async function upload() {
+  if (!file.value || busy.value) return
   busy.value = true
   try {
     setJob(await api.upload('/clean/preview', file.value, { purpose: purpose.value, target: target.value }))
+    queuedJobId = job.value.id
     loadHistory()
     if (canPreview.value) {
       step.value = 2
@@ -338,10 +352,12 @@ async function previewReport() {
   } finally { busy.value = false }
 }
 async function doImport() {
+  if (busy.value) return
   busy.value = true
   try {
     setJob(await api.post(`/clean/jobs/${job.value.id}/import`))
     step.value = 3
+    if (job.value.id === queuedJobId) uploader.value?.advance()
     const s = job.value.stats
     ElMessage[s.imported && !s.import_failed && !s.error ? 'success' : 'warning'](`已导入 ${s.imported} 行，跳过 ${s.skipped} 行${s.import_failed ? `，写入失败 ${s.import_failed} 行` : ''}；请核对报告`)
     loadHistory()
@@ -353,10 +369,10 @@ function goLedger() {
 function restart() {
   step.value = 0
   job.value = null
-  file.value = null
-  uploader.value?.reset()
+  if (!uploader.value?.count) file.value = null
 }
 async function openJob(row) {
+  if (busy.value) return
   const j = await api.get(`/clean/jobs/${row.id}`)
   setJob(j)
   step.value = j.status === 'imported' ? 3 : j.status === 'preview' ? (canPreview.value ? 2 : 1) : 2

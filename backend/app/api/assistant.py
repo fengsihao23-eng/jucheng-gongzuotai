@@ -107,6 +107,9 @@ def ping_assistant(body: PingBody, p: Principal = Depends(get_principal)):
 
 @router.post("/chat")
 def chat(body: ChatBody, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    from app.services.xiaoju_departments import roster_request
+    if roster_request(body.message, []):
+        raise bad_request("请通过小聚对话的员工档案核对单提交资料")
     return ok(service.chat(body.message.strip(), body.context, p, db=db))
 
 

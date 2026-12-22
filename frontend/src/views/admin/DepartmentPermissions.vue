@@ -101,7 +101,7 @@
             </div>
             <p v-if="administrator" class="jc-muted jc-small grant-note">平台管理员继承业务操作权限。系统管理入口由「系统管理授权」角色控制。</p>
             <p v-else class="jc-muted jc-small grant-note">{{ mode === 'personal' ? '个人配置会替代角色的菜单、按钮和数据范围。如需采用新角色的默认值，请点击下方「重新带入角色默认权限」。' : draft.length ? '多个角色合并菜单和操作，数据范围按最宽的一项生效。' : '未分配角色时按普通员工的基础权限使用。要暂停访问，请关闭工作台使用权限。' }}</p>
-            <p v-if="starter" class="jc-muted jc-small grant-note">基础账号可在「公共」中单独勾选「小聚」，无需开放工作台首页。已勾选「工作台」的账号仍可使用小聚。</p>
+            <p v-if="starter" class="jc-muted jc-small grant-note">小聚随工作台账号启用，不增加首页、业务操作或数据权限。</p>
 
             <div class="project-access-setting">
               <el-checkbox v-model="allProjectAccess" :disabled="saving || stale" aria-label="允许查看所有项目">
@@ -128,14 +128,14 @@
               <el-form-item label="模块、功能小项与操作权限">
                 <PermissionGroups :model-value="permissionDraft" :groups="permissionGroups"
                                   :system-management="draft.includes('SYS-MGMT')" :workbench-enabled="workbenchEnabled" :starter="starter"
-                                  :assistant-state="workbenchEnabled ? assistantSource(permissionDraft.menus, starter) : '工作台已停用'"
+                                  :assistant-state="workbenchEnabled ? '默认开通' : '工作台已停用'"
                                   @update:model-value="value => Object.assign(permissionDraft, value)" />
               </el-form-item>
               <el-button link type="primary" @click="copyRoleDefaults">重新带入角色默认权限</el-button>
             </el-form>
             <dl v-else class="role-defaults">
               <div><dt>数据范围</dt><dd>{{ SCOPE[roleDefaults.data_scope] }}</dd></div>
-              <div><dt>小聚</dt><dd>{{ workbenchEnabled ? assistantSource(roleDefaults.menus, starter) : '工作台已停用' }}</dd></div>
+              <div><dt>小聚</dt><dd>{{ workbenchEnabled ? '默认开通' : '工作台已停用' }}</dd></div>
               <div><dt>授权菜单</dt><dd class="role-tags"><span v-for="label in roleMenuLabels" :key="label" class="jc-pill">{{ label }}</span><span v-if="!roleMenuLabels.length">无</span></dd></div>
               <div><dt>操作权限</dt><dd class="role-tags"><span v-for="key in roleDefaults.buttons" :key="key" class="jc-pill">{{ privileges[key] || key }}</span><span v-if="!roleDefaults.buttons.length" class="jc-muted">仅基础操作</span></dd></div>
             </dl>
@@ -147,7 +147,7 @@
             <dl class="permission-sections">
               <div><dt>生效方式</dt><dd>{{ effective.individual_permissions ? '单独配置' : '沿用角色' }} · {{ effective.roles.map(roleName).join('、') }}</dd></div>
               <div><dt>数据范围</dt><dd>{{ SCOPE[effective.data_scope] }}</dd></div>
-              <div><dt>小聚</dt><dd>{{ effective.xiaoju_enabled ? assistantSource(effective.menu_keys, effective.roles.includes('WB-STARTER')) : '未开通' }}</dd></div>
+              <div><dt>小聚</dt><dd>{{ effective.xiaoju_enabled ? '默认开通' : '未开通' }}</dd></div>
               <div><dt>运营任务反馈</dt><dd>{{ effective.feedback_denial || '已开通。项目需在进行中，任务需对本人可见、已审核且未完成。' }}</dd></div>
               <div v-if="effective.menu_keys.includes('operations')"><dt>运营项目范围</dt><dd>{{ effective.operations_manage_all ? '可管理全部项目' : effective.operations_all ? '可跨团队查看项目' : '按本人所在团队授权' }}</dd></div>
               <div v-if="businessModules.length"><dt>负责人范围</dt><dd>{{ businessModules.join('、') }} · {{ effective.all_business_access ? '可查看全部记录' : '仅查看本人负责的记录' }}</dd></div>
@@ -247,11 +247,6 @@ const verifying = ref(false), password = ref(''), identityError = ref('')
 let memberRequest = 0, permissionRequest = 0, searchTimer
 const roleNames = computed(() => new Map(props.roles.map(role => [role.code, role.name])))
 const roleName = code => roleNames.value.get(code) || code
-function assistantSource(menus, basic) {
-  if (!basic) return '默认开通'
-  if (menus.includes('xiaoju')) return '单独开通'
-  return menus.includes('portal') ? '随工作台开通' : '未开通'
-}
 const departmentRoles = computed(() => {
   const counts = props.departments.find(dept => dept.code === roster.value?.code)?.role_counts || {}
   return props.roles.filter(role => counts[role.code] || role.code === roleFilter.value).map(role => ({

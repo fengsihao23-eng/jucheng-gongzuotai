@@ -1,14 +1,27 @@
 <!-- 人事概览：KPI + 人员结构 + 入离职趋势 + 编制 + 近期到期 -->
 <template>
   <div v-loading="loading" class="jc-stack">
+    <div v-if="auth.hasSection('hr', 'employees') && data.profile_count != null" class="profiles">
+      <div>
+        <b>{{ data.profile_count ? '已建档 ' + data.profile_count + ' 人' : '尚未建立员工档案' }}</b>
+        <span v-if="data.pending_profile_count"> · {{ data.pending_profile_count }} 人待建档</span>
+        <p>{{ data.profile_hint || '包含当前范围的在职和离职员工。' }}</p>
+      </div>
+      <el-button type="primary" @click="$emit('go','employees')">{{ canRoster(auth) ? '录入员工档案' : '查看员工档案' }}</el-button>
+    </div>
+    <div v-if="data.profile_count === 0" class="jc-card guide">
+      <b>员工档案是人事统计的数据来源</b>
+      <p>{{ canRoster(auth) ? '上传 Excel 或 CSV，也可以粘贴文字或填写单人表单。核对并确认写入后，这里会更新人员结构和入离职趋势。' : '建档后可查看当前范围内的人员结构和入离职趋势。' }}</p>
+    </div>
+    <template v-else>
     <div class="jc-grid c5">
       <Kpi label="在职人数" :value="k.active" unit="人" :hint="`编制 ${k.planned ?? '—'} 人`" />
       <Kpi label="编制满编率" :value="k.fill_rate != null ? (k.fill_rate * 100).toFixed(1) : '—'" unit="%" :progress="k.fill_rate" hint="实际 / 年度编制" />
       <Kpi label="本月入职 / 离职" :value="`${k.month_hires ?? 0} / ${k.month_leaves ?? 0}`" unit="人"
         :hint="`年度离职率 ${k.year_leave_rate != null ? (k.year_leave_rate * 100).toFixed(1) : '—'}%`" />
-      <Kpi label="考勤异常" :value="k.attendance_exceptions" unit="次" :hint="`${k.attendance_period || '—'} 迟到/早退/缺卡/旷工`"
+      <Kpi v-if="auth.hasSection('hr','attendance')" label="考勤异常" :value="k.attendance_exceptions" unit="次" :hint="`${k.attendance_period || '—'} 迟到/早退/缺卡/旷工`"
         @click="$emit('go', 'attendance')" class="link" />
-      <Kpi label="到期预警" :value="k.alerts" unit="条" hint="合同 / 试用期待处理" @click="$emit('go', 'alerts')" class="link" />
+      <Kpi v-if="auth.hasSection('hr','alerts')" label="到期预警" :value="k.alerts" unit="条" hint="合同 / 试用期待处理" @click="$emit('go', 'alerts')" class="link" />
     </div>
     <div class="jc-grid c3">
       <Panel title="部门人数"><Chart :option="deptOpt" height="260px" :empty="!st.dept?.length" /></Panel>
@@ -29,7 +42,7 @@
         </el-table>
       </Panel>
     </div>
-    <Panel title="近期到期" sub="合同到期 / 试用期届满" :padding="false">
+    <Panel v-if="auth.hasSection('hr','alerts')" title="近期到期" sub="合同到期 / 试用期届满" :padding="false">
       <template #extra><el-button link type="primary" @click="$emit('go', 'alerts')">全部预警</el-button></template>
       <el-table :data="data.alerts || []" size="small" :row-class-name="({ row }) => (row.days_left <= 7 ? 'is-alert' : '')"
                 @row-contextmenu="alertMenu">
@@ -41,6 +54,7 @@
         <el-table-column label="通知部门负责人"><template #default="{ row }">{{ row.leaders.join('、') || '—' }}</template></el-table-column>
       </el-table>
     </Panel>
+    </template>
   </div>
 </template>
 
@@ -48,6 +62,8 @@
 import { computed, onMounted, ref } from 'vue'
 import api from '@/api/client'
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { canRoster } from './roster'
+import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { useAuth } from '@/store/auth'
 import { PALETTE, baseGrid } from '@/utils/chart'
 
@@ -83,13 +99,22 @@ const trendOpt = computed(() => {
     ],
   }
 })
+let sequence = 0
 async function load() {
+  const id = ++sequence
   loading.value = true
-  try { data.value = await api.get('/hr/overview') } finally { loading.value = false }
+  try {
+    const response = await api.get('/hr/overview')
+    if (sequence === id) data.value = response
+  } finally { if (sequence === id) loading.value = false }
 }
 onMounted(load)
+useBusinessRefresh(load)
 </script>
 
 <style scoped>
+.profiles, .guide { padding: 18px 20px; line-height: 1.7; }
+.profiles { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: #edf3fc; border: 1px solid #dce6f5; border-radius: 12px; color: #243f78; }
+.profiles p, .guide p { margin: 4px 0 0; color: #5e6a7a; font-size: 13px; }
 .link { cursor: pointer; }
 </style>

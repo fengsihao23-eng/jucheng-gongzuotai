@@ -11,6 +11,11 @@
       <el-input ref="searchInput" v-model="query" aria-label="搜索可办事项" placeholder="搜索当前账号可办的事项" clearable maxlength="80" />
       <el-select v-model="area" aria-label="选择业务模块" placeholder="全部业务" clearable filterable><el-option v-for="item in areas" :key="item.key" :value="item.key" :label="item.area" /></el-select>
     </div>
+    <button v-if="canRoster(auth) && (!area || area === 'hr') && (!query || /档案|人事|登记|员工|入职/.test(query))"
+      class="operation roster-op" type="button" @click="visible = false; emit('pick', rosterPrompt)">
+      <span><strong>录入员工档案</strong><small>人事中心 · 附上登记表或填写带字段名的资料</small></span>
+      <span class="mode confirm">需确认 →</span>
+    </button>
     <p v-if="feedbackHint" class="hint" role="status">{{ feedbackHint }}</p>
     <div v-loading="loading && !items.length" class="options" aria-label="可办事项列表" :aria-busy="loading">
       <p v-if="failed" class="empty">暂时无法读取可办事项。<el-button link type="primary" @click="load()">重试</el-button></p>
@@ -32,6 +37,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import api from '@/api/client'
+import { canRoster, rosterPrompt } from '../hr/roster'
+import { useAuth } from '@/store/auth'
+const auth = useAuth()
 
 const props = defineProps({ modelValue: Boolean, from: String, access: Object })
 const emit = defineEmits(['update:modelValue', 'pick'])
@@ -111,6 +119,7 @@ watch([visible, query, area, () => props.from], ([open, q, , from], [wasOpen, ol
 .options { min-height: 86px; max-height: min(45dvh, 390px); overflow: auto; display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 6px; }
 .operation { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; color: var(--jc-ink); font: inherit; padding: 9px 11px; text-align: left; background: var(--jc-surface); border: 1px solid var(--jc-line); border-radius: 7px; cursor: pointer; }
 .operation > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.roster-op { margin-bottom: 7px; }
 .operation:hover, .operation:focus-visible { border-color: var(--jc-brand); }.operation strong, .operation small { display: block; }.operation small { color: var(--jc-ink-3); margin-top: 2px; }.mode { color: var(--jc-ink-3); font-size: 12px; flex-shrink: 0; }.mode.confirm { color: var(--jc-warn); }.mode.execute { color: var(--jc-brand); }
 .empty { text-align: center; color: var(--jc-ink-2); padding: 12px; }.footer { display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; align-items: center; }.footer span { margin-right: auto; color: var(--jc-ink-3); font-size: 12px; }.footer .el-button + .el-button { margin: 0; }
 @media(max-width: 520px) {

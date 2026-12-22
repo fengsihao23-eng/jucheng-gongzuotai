@@ -378,7 +378,9 @@ def _delete_other(db, p, kind, ident, ip):
         _mark(db, p, row, row.filename, ip)
         return
     if kind == "employee":
-        records.menu(p, "hr")
+        from app.services import hr_service
+        hr_service.require_access(p, "employees", button="hr:write")
+        hr_service.require_target(db, p, records.number(ident))
         _need(p, "hr:write")
         row = _row(db, m.HrEmployee, m.HrEmployee.user_id == records.number(ident), "人事档案")
         _mark(db, p, row, row.employee_no, ip)
@@ -404,6 +406,8 @@ def delete(db, p, kind, reference, ip=None):
         row = _row(db, m.SyncWecomApproval, m.SyncWecomApproval.sp_no == ident, "审批记录")
         _mark(db, p, row, row.sp_name or row.sp_no, ip)
     elif kind in RECORDS:
+        if kind in {"hr-doc", "hr-alert", "hr-candidate"} and not p.can("hr:write"):
+            raise forbidden("没有人事写入权限")
         policy = RECORDS[kind]
         _need(p, *policy.permissions)
         item = records.resolve(db, p, kind, reference)

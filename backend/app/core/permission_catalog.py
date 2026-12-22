@@ -11,7 +11,12 @@ OPERATION_SECTIONS = {
     "customers": "客户资料维护", "scrap": "设备报废", "user_list": "用户清单", "settings": "工作设置",
 }
 
-MENU_SECTIONS = {"operations": OPERATION_SECTIONS}
+HR_SECTIONS = {
+    "overview": "概览", "employees": "员工档案", "attendance": "考勤核对", "alerts": "到期预警",
+    "docs": "文书中心", "recruit": "招聘", "analysis": "人力分析", "qa": "员工答疑",
+}
+
+MENU_SECTIONS = {"operations": OPERATION_SECTIONS, "hr": HR_SECTIONS}
 
 BUTTON_MENUS = {
     "portal": ["record:manage", "record:delete"],

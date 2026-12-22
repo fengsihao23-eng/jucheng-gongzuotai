@@ -1,24 +1,24 @@
 <!-- 考勤核对：上传企微考勤 Excel → 异常清单 / 汇总 / 跨表核对 → 汇总表下载；规则配置抽屉 -->
 <template>
   <div class="jc-stack">
-    <div class="jc-grid c3">
-      <Panel title="上传考勤 Excel" sub="企微考勤导出（姓名/账号/日期/上班打卡/下班打卡/审批单）" class="jc-span-2">
+    <div :class="manage ? 'jc-grid c3' : ''">
+      <Panel v-if="manage" title="上传考勤 Excel" sub="企微考勤导出（姓名/账号/日期/上班打卡/下班打卡/审批单）" class="jc-span-2">
         <div class="jc-row up">
           <UploadBox ref="ub" accept=".xlsx,.xlsm" tip="xlsx；同一期间重新上传将覆盖原明细" style="flex: 1" @change="(f) => (file = f)" />
           <div class="jc-stack" style="gap: 8px; width: 200px">
             <el-input v-model="forcePeriod" placeholder="考勤期间（自动识别）" clearable />
-            <el-button v-if="auth.can('hr:attendance')" type="primary" :disabled="!file" :loading="importing" @click="doImport">上传并核对</el-button>
+            <el-button v-if="manage" type="primary" :disabled="!file" :loading="importing" @click="doImport">上传并核对</el-button>
           </div>
         </div>
         <div class="pull-row">
           <span class="jc-small jc-muted">也可以直接从企业微信打卡拉取（原始打卡，不含请假审批）</span>
-          <el-button v-if="auth.can('hr:attendance')" size="small" :loading="pulling" @click="pullWecom">
+          <el-button v-if="manage" size="small" :loading="pulling" @click="pullWecom">
             从企业微信拉取
           </el-button>
         </div>
       </Panel>
-      <Panel title="判定规则" sub="与《考勤管理制度》一致，可在线修改">
-        <template #extra><el-button v-if="auth.can('hr:attendance')" link type="primary" @click="openRule">配置</el-button></template>
+      <Panel title="判定规则" sub="与《考勤管理制度》一致">
+        <template #extra><el-button v-if="manage" link type="primary" @click="openRule">配置</el-button></template>
         <ul class="rules jc-small">
           <li v-for="t in ruleInfo.text" :key="t">{{ t }}</li>
         </ul>
@@ -30,8 +30,8 @@
         <el-select v-model="period" style="width: 130px" @change="load">
           <el-option v-for="p in periodOptions" :key="p" :label="p" :value="p" />
         </el-select>
-        <el-button v-if="auth.can('hr:attendance') && res" @click="recheck">按当前规则重新核对</el-button>
-        <el-button v-if="res" type="primary" plain @click="download">下载考勤汇总表</el-button>
+        <el-button v-if="manage && res" @click="recheck">按当前规则重新核对</el-button>
+        <el-button v-if="res && manage" type="primary" plain @click="download">下载考勤汇总表</el-button>
       </template>
       <template v-if="res">
         <div class="jc-grid c6 mb-16">
@@ -132,6 +132,7 @@ import api, { openFile } from '@/api/client'
 import { useAuth } from '@/store/auth'
 
 const auth = useAuth()
+const manage = computed(() => auth.profile?.data_scope === 'all' && auth.can('hr:attendance'))
 const TONE = { 迟到: 'warn', 早退: 'warn', 缺卡: 'info', 旷工: 'down', 请假: 'brand', 加班: 'up' }
 const prevP = dayjs().subtract(1, 'month').format('YYYY-MM')
 const period = ref(prevP)
@@ -207,8 +208,9 @@ async function doImport() {
     const r = await api.upload('/hr/attendance/import', file.value, { period: forcePeriod.value || undefined })
     ElMessage.success(`已导入 ${r.period}：${r.import.total_rows} 行，异常 ${r.import.exception_rows} 行`)
     period.value = r.period
-    ub.value?.reset()
-    file.value = null
+    forcePeriod.value = ''
+    if (!ub.value?.advance()) file.value = null
+    else ElMessage.info('请核对下一份文件的考勤期间。同月导入会覆盖该月明细。')
     await loadPeriods()
     await load()
   } finally { importing.value = false }

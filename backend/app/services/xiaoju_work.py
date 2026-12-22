@@ -24,7 +24,8 @@ SYSTEM = """你是小聚，能独立完成资料调研、文档处理、写作�
 
 
 def route(message, *, web=False, files=False):
-    if PRIVATE.search(message):
+    from app.services.xiaoju_departments import _SUBMIT
+    if PRIVATE.search(message) or files and _SUBMIT.search(message):
         return "business"
     if not OFFLINE.search(message) and (web or WEB.search(message) or
             URL.search(message) and re.search(r"读|看|查|网页|链接|总结|分析|整理|翻译", message)):

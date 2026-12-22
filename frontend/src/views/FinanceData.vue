@@ -16,7 +16,7 @@
           </div>
           <div class="jc-card op">
             <div class="jc-row between"><b>文件通道</b><span class="jc-muted jc-small">柠檬云 → 凭证 → 导出</span></div>
-            <UploadBox v-if="canSync" ref="lub" accept=".xlsx" title="上传柠檬云导出凭证 xlsx" tip="按模板列映射解析，行级错误定位" class="mt-8" @change="(f) => (lemonFile = f)" />
+            <UploadBox v-if="canSync" ref="lub" :disabled="uploading" accept=".xlsx" title="上传柠檬云导出凭证 xlsx" tip="按模板列映射解析，行级错误定位" class="mt-8" @change="(f) => (lemonFile = f)" />
             <el-button v-if="canSync" class="mt-8" :disabled="!lemonFile" :loading="uploading" @click="uploadLemon">解析入库并对账</el-button>
           </div>
           <div class="jc-card op">
@@ -87,7 +87,7 @@
           <div v-if="tax.can_upload" class="jc-card op">
             <b>上传申报表</b>
             <div class="jc-muted jc-small mt-8">电子税务局导出的增值税/企业所得税/个税/附加税申报表 xlsx，自动识别所属期、税种与应纳税额并归档原件。</div>
-            <UploadBox ref="tub" accept=".xlsx" class="mt-8" @change="(f) => (taxFile = f)" />
+            <UploadBox ref="tub" :disabled="taxUploading" accept=".xlsx" class="mt-8" @change="(f) => (taxFile = f)" />
             <el-button class="mt-8" type="primary" :disabled="!taxFile" :loading="taxUploading" @click="uploadTax">解析登记</el-button>
           </div>
           <Panel class="jc-span-2" title="近期应纳税额" sub="按所属期汇总">
@@ -260,12 +260,13 @@ async function syncApi() {
   } finally { syncing.value = false }
 }
 async function uploadLemon() {
+  if (uploading.value || !lemonFile.value) return
   uploading.value = true
   try {
     const r = await api.upload('/finance-data/lemon/upload', lemonFile.value, {})
     if (r.reconcile_status === 'error') ElMessage.warning(`解析失败 ${r.errors.length} 处，请查看行级错误`)
     else ElMessage.success(`解析 ${r.parsed_rows}/${r.total_rows} 行（${(r.parse_rate * 100).toFixed(0)}%），对账${REC[r.reconcile_status]}`)
-    lemonFile.value = null; lub.value?.reset()
+    if (r.reconcile_status !== 'error' || r.parsed_rows > 0) lub.value?.advance()
     if (r.period) period.value = r.period
     await loadBatches(); loadCons()
     openBatch(r)
@@ -295,12 +296,14 @@ async function loadTax() {
   try { tax.value = await api.get('/finance-data/tax', { tax_type: taxType.value }) } finally { taxLoading.value = false }
 }
 async function uploadTax() {
+  if (taxUploading.value || !taxFile.value) return
   taxUploading.value = true
   try {
     const r = await api.upload('/finance-data/tax/upload', taxFile.value, {})
     if (r.registered.length) ElMessage.success(`已登记：${r.registered.map((x) => `${x.period} ${x.tax_type} ${money(x.payable_amount)}`).join('；')}`)
     if (r.errors.length) ElMessage.warning(r.errors.map((e) => `${e.sheet || ''} ${e.field}：${e.message}`).join('；'))
-    taxFile.value = null; tub.value?.reset(); loadTax()
+    if (r.registered.length || !r.errors.length) tub.value?.advance()
+    loadTax()
   } finally { taxUploading.value = false }
 }
 const taxOption = computed(() => {

@@ -95,12 +95,14 @@ def _done(db: Session, p: Principal, b, action: str, request: Request, after: di
 
 @router.post("")
 async def upload(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...),
-                 purpose: str = Form(""), background: bool = Form(False), intelligent: bool = Form(False), p: Principal = User,
+                 purpose: str = Form(""), background: bool = Form(False), intelligent: bool = Form(False),
+                 ledger_only: bool = Form(False), p: Principal = User,
                  db: Session = Depends(get_db)):
     """上传一个文件或一个 zip 压缩包（逐个文件建批次）。返回第一份的视图，并附 batches / skipped。"""
     # Starlette spools large uploads to disk. ZIPs stay spooled and are decompressed one file at a time.
     data = file.file if svc.ext_of(file.filename or '') == '.zip' else await file.read(svc.MAX_BYTES + 1)
-    r = svc.create_many(db, p, data, file.filename or "upload", purpose or None, deferred=background, intelligent=intelligent)
+    r = svc.create_many(db, p, data, file.filename or "upload", purpose or None, deferred=background,
+                        intelligent=intelligent or ledger_only, channel="xiaoju" if ledger_only else "web")
     for b in r["batches"]:
         info = {"kind": b.kind, "route": b.route, "status": b.status, "archive": r["archive"]}
         if not kb_privacy.protected_batch(b):

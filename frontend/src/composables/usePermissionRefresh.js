@@ -50,7 +50,7 @@ export function usePermissionRefresh() {
   }, { flush: 'sync' })
   watch(() => auth.profile?.permission_revision, (value, prior) => {
     if (!value || !prior || value === prior || route.meta.public) return
-    if (['imports', 'kb'].includes(route.name)) clearDialogs()
+    if (['imports', 'kb', 'hr'].includes(route.name)) clearDialogs()
     const keepOpen = assistant.drawerOpen && assistant.available
     assistant.$reset()
     assistant.drawerOpen = keepOpen

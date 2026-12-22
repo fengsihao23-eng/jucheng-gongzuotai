@@ -41,7 +41,7 @@
       </header>
 
       <!-- 当前页面上下文快捷分析芯片 -->
-      <div v-if="messages.length === 0 && !attachments.length && automaticMode" class="dr-chips">
+      <div v-if="messages.length === 0 && !attachments.length && (automaticMode || rosterOnly)" class="dr-chips">
         <button
           v-for="chip in contextChips"
           :key="chip.title"
@@ -65,6 +65,7 @@
           <div class="dr-welcome-icon"><XiaojuMark :size="42" /></div>
           <h3>你好，{{ firstName }}</h3>
           <p v-if="automaticMode">你可以处理「{{ pageTitle }}」里的业务，也可以查资料、写方案或分析自己的文件。</p>
+          <p v-else-if="rosterOnly">当前可在本地核对员工档案，请添加登记表或填写资料。</p>
           <p v-else>当前可查询工作台入口和系统连接。</p>
           <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
           <div v-if="automaticMode" class="dr-start">
@@ -121,7 +122,7 @@
           :disabled="composerBusy"
           :executing="executing"
           :uploading="uploading"
-          :can-attach="!!automaticMode && !busy"
+          :can-attach="!!(automaticMode || rosterOnly) && !busy"
           @send="send"
           @stop="cancelExecution"
           @attach="businessInput?.click()"
@@ -168,7 +169,7 @@ const x = useXiaoju()
 provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, uploading, attachments, businessInput,
-  automaticMode, STATE_LABELS, busy, input, messages, sessionId, selectedModel, selectedThinking,
+  automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, sessionId, selectedModel, selectedThinking,
   composerBusy, scrollArea, panelOpen, fromPage,
 } = toRefs(reactive(x))
 const {

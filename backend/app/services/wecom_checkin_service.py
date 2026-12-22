@@ -42,7 +42,7 @@ def _fetch(userids: list[str], start, end) -> dict:
             raise BizError(50201, f"拉取打卡记录失败（{error.errcode}）：{error.errmsg}") from None
         for row in data.get("checkindata") or []:
             stamp = row.get("checkin_time")
-            if not stamp:
+            if not stamp or row.get("userid") not in batch:
                 continue
             moment = datetime.fromtimestamp(int(stamp), TZ)
             punches[(row.get("userid") or "", moment.date())].append(moment)
@@ -66,7 +66,7 @@ def pull(db: Session, period: str, uploader_id: int | None = None) -> dict:
         user = by_userid.get(userid)
         if user is None or not (start <= day <= end):
             continue
-        moments.sort()
+        moments = sorted(set(moments))
         check_in = check_out = None
         if len(moments) == 1:
             if moments[0].hour < 12:
@@ -77,6 +77,8 @@ def pull(db: Session, period: str, uploader_id: int | None = None) -> dict:
             check_in, check_out = moments[0], moments[-1]
         daily[(user.id, day)] = (check_in, check_out)
 
+    if not daily:
+        raise BizError(42201, f"{period} 没有与在职员工匹配的有效打卡，保留原有明细")
     rule = attendance_service.get_rule(db)
     db.execute(delete(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end)))
     imp = HrAttendanceImport(period=period, file_id=None, filename=f"企业微信打卡 {period}",

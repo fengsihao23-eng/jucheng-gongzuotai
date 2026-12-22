@@ -94,14 +94,14 @@
                   <div class="hero-mark"><XiaojuMark :size="42" /></div>
                   <h1>{{ greeting }}，{{ firstName }}</h1>
                 </div>
-                <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : '当前可查询工作台入口和系统连接。' }}</p>
+                <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : rosterOnly ? '当前可在本地核对员工档案，请添加登记表或填写资料。' : '当前可查询工作台入口和系统连接。' }}</p>
                 <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
                   :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
-                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!automaticMode && !busy"
+                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy"
                   @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                   @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
                 <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
-                <div v-if="automaticMode && !attachments.length" class="cards">
+                <div v-if="(automaticMode || rosterOnly) && !attachments.length" class="cards">
                   <button v-for="s in suggestions" :key="s.title" type="button" class="card" :disabled="busy" @click="chooseSuggestion(s)">
                     <span class="ci"><el-icon :size="19"><component :is="s.icon" /></el-icon></span>
                     <b>{{ s.title }}</b>
@@ -207,7 +207,7 @@
             <div class="col">
               <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking"
                 :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
-                :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!automaticMode && !busy"
+                :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy"
                 @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                 @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
               <p class="foot">按当前账号权限查询 · 重要操作由你确认</p>
@@ -274,7 +274,7 @@ const x = useXiaoju()
 provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, manualMode, uploading, attachments, businessInput,
-  credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, STATE_LABELS, busy, input, messages, conversations, sessionId,
+  credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, conversations, sessionId,
   selectedModel, selectedThinking, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
   bindVisible, bindQr, bindState, bindMessage, bindLink, bindOperations, bindCountdown, bindingLoading,
   testing, saving, working,

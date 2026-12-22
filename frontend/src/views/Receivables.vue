@@ -35,13 +35,19 @@
         <el-select v-model="filter.sourceState" clearable placeholder="全部来源状态" @change="search">
           <el-option v-for="(label, value) in sourceStates" :key="value" :label="label" :value="value" />
         </el-select>
-        <el-select v-model="sourceKind" aria-label="历史资料类型">
+        <el-select v-model="sourceKind" :disabled="busy || !!csvFiles.length" aria-label="历史资料类型">
           <el-option label="历史开票" value="invoice" /><el-option label="历史到账" value="receipt" />
         </el-select>
         <el-button @click="downloadTemplate">下载 CSV 模板</el-button>
-        <el-button @click="filePicker?.click()" :loading="busy">上传并预览</el-button>
-        <input ref="filePicker" type="file" accept=".csv,text/csv" hidden @change="upload" />
+        <el-button @click="filePicker?.click()" :disabled="busy">{{ csvFiles.length ? '继续添加 CSV' : '上传并预览' }}</el-button>
+        <input ref="filePicker" type="file" multiple :disabled="busy" accept=".csv,text/csv" hidden @change="chooseSources" />
         <el-button type="primary" :disabled="!selected.length" :loading="busy" @click="applyRows(selected)">确认所选（{{ selected.length }}）</el-button>
+      </div>
+      <div v-if="tab === 'sources' && csvFiles.length" class="source-queue" aria-live="polite">
+        <span>{{ sourceKind === 'invoice' ? '历史开票' : '历史到账' }} · 剩余 {{ csvFiles.length }} 份</span>
+        <span class="jc-ellipsis" :title="currentCSV.name">{{ currentCSV.name }}</span>
+        <el-button :disabled="busy" @click="advanceCSV">移除当前</el-button>
+        <el-button type="primary" :loading="busy" @click="upload">上传当前并预览</el-button>
       </div>
       <p v-if="tab === 'sources'" class="jc-muted jc-small">先核对源行，再入正式台账。已经入账的来源变更或移除会保留提示，请在台账内更正。
         <span v-if="syncStatus">最近定时同步：{{ datetime(syncStatus.run_at) }} · {{ syncStates[syncStatus.status] || syncStatus.status }}</span>
@@ -143,6 +149,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api/client'
+import { useFileQueue } from '@/composables/useFileQueue'
 import { useAuth } from '@/store/auth'
 import { datetime, money } from '@/utils/format'
 import dayjs from 'dayjs'
@@ -257,12 +264,26 @@ async function save() {
   } catch { /* API 客户端提示错误 */ } finally { busy.value = false }
 }
 function downloadTemplate() { api.download(`${prefix}/sources/template/${sourceKind.value}`).catch(() => {}) }
-async function upload(event) {
-  const file = event.target.files[0]; event.target.value = ''
-  if (!file) return
+const { files: csvFiles, current: currentCSV, add: addCSV, advance: advanceCSV } = useFileQueue()
+function chooseSources(event) {
+  const files = Array.from(event.target.files)
+  event.target.value = ''
+  if (busy.value || !files.length) return
+  const wasEmpty = !csvFiles.value.length
+  addCSV(files)
+  if (wasEmpty) upload()
+}
+async function upload() {
+  if (!currentCSV.value || busy.value) return
   busy.value = true
-  try { const r = await api.upload(`${prefix}/sources/upload/${sourceKind.value}`, file); ElMessage.success(`暂存更新 ${r.changed} 行，请核对后确认`); filter.sourceState = ''; await search() }
-  catch { /* API 客户端提示错误 */ } finally { busy.value = false }
+  try {
+    const r = await api.upload(`${prefix}/sources/upload/${sourceKind.value}`, currentCSV.value)
+    ElMessage.success(`暂存更新 ${r.changed} 行，请核对后确认`)
+    advanceCSV()
+    selected.value = []
+    filter.sourceState = ''
+    await search()
+  } catch { /* 上传失败保留当前文件，允许重试。 */ } finally { busy.value = false }
 }
 async function applyRows(items) {
   try { await ElMessageBox.confirm(`确认将所选 ${items.length} 行写入正式台账？`, '确认入账', { type: 'warning' }) } catch { return }
@@ -278,6 +299,8 @@ async function applyRows(items) {
 </script>
 
 <style scoped>
+.source-queue { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px; margin-bottom: 12px; background: var(--jc-surface-2); border-radius: 8px; }
+.source-queue .jc-ellipsis { flex: 1 1 160px; min-width: 0; }
 .ledger-filters, .allocation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .ledger-filters > .el-input { width: min(250px, 100%); }
 .ledger-filters > .el-select { width: 160px; }

@@ -88,6 +88,11 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
     }
     pending_rows = []
     for r in rows:
+        if r.ref_type in ("hr_alert", "hr_monthly"):
+            from app.services import hr_service
+            if not hr_service.eligible_notice(build_principal(by_user[r.user_id]), r.ref_type):
+                r.send_status, r.error_msg, r.retry_count = 2, "人事资料已不可见", MAX_RETRY
+                continue
         if r.ref_type == "import_batch":
             from app.services import kb_privacy
             if not kb_privacy.eligible_import_notice(db, build_principal(by_user[r.user_id]), r.ref_id):

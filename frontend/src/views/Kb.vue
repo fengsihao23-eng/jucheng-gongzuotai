@@ -162,13 +162,12 @@
             <el-button v-if="doc.can_write" type="primary" size="small" :icon="EditPen" @click="entry = doc">编辑与小聚整理</el-button>
             <el-button v-if="doc.file" size="small" @click="openFile(doc.file.url)">{{ doc.source === 'editor' ? '下载正文' : '下载原件' }}</el-button>
             <el-button v-if="doc.can_edit" size="small" @click="openEdit">修改信息</el-button>
-            <el-button v-if="doc.can_new_version" size="small" @click="pickVersion">上传新版本</el-button>
+            <el-button v-if="doc.can_new_version" size="small" :disabled="busy" @click="pickVersion">上传新版本</el-button>
             <el-button v-if="doc.can_review" size="small" type="primary" @click="doReview(true)">审核通过</el-button>
             <el-button v-if="doc.can_review" size="small" type="warning" @click="doReview(false)">驳回</el-button>
             <el-button v-if="doc.can_archive" size="small" @click="doArchive(true)">下架</el-button>
             <el-button v-if="doc.can_restore" size="small" @click="doArchive(false)">恢复发布</el-button>
             <el-button v-if="doc.can_delete" size="small" type="danger" plain @click="doDelete">删除</el-button>
-            <input ref="versionInput" type="file" hidden :accept="ACCEPT" @change="uploadVersion" />
           </div>
           <details v-if="doc.versions?.length > 1" class="versions jc-small">
             <summary>历史版本（{{ doc.versions.length }}）</summary>
@@ -183,18 +182,33 @@
         </div>
       </el-drawer>
 
+      <el-dialog v-model="versionOpen" title="上传新版本" width="min(580px, 94vw)" destroy-on-close
+        :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @closed="versionFile = null">
+        <p class="jc-small">目标文档 <b>{{ doc?.title }}</b> · 当前版本 {{ doc?.version }}</p>
+        <p class="jc-muted jc-small">只选择这篇文档的后续版本。每次确认仅提交当前文件，已提交的版本会保留在历史记录中。</p>
+        <UploadBox ref="versions" :accept="ACCEPT" :disabled="busy" title="选择后续版本"
+          tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB" @change="f => versionFile = f" />
+        <template #footer>
+          <el-button :disabled="busy" @click="versionOpen = false">取消</el-button>
+          <el-button type="primary" :loading="busy" :disabled="!versionFile || !doc?.can_new_version" @click="uploadVersion">
+            确认上传当前版本
+          </el-button>
+        </template>
+      </el-dialog>
+
       <!-- 上传 / 修改信息 -->
-      <el-dialog v-model="formDlg" :title="editing ? '修改文档信息' : '上传文档到知识库'" width="min(620px, 94vw)" destroy-on-close>
+      <el-dialog v-model="formDlg" :title="editing ? '修改文档信息' : '上传文档到知识库'" width="min(620px, 94vw)" destroy-on-close
+        :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @close="file = null">
         <template v-if="!editing">
           <ArchiveNotice class="upload-notice" />
-          <UploadBox ref="uploader" :accept="ACCEPT" tip="支持 Word(docx)、PDF、PPT(pptx)、Excel(xlsx)、Markdown、TXT，单个不超过 50MB" @change="onPick" />
+          <UploadBox ref="uploader" :disabled="busy" :accept="ACCEPT" tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB，逐份核对" @change="onPick" />
           <div v-if="suggestion" class="jc-small jc-muted mt-8">读到正文 {{ suggestion.chars }} 字{{ suggestion.source === 'llm' ? '，标题、摘要、标签和分类由 AI 整理，请核对' : '' }}：{{ suggestion.preview.slice(0, 80) }}…</div>
         </template>
         <p v-if="reading" class="jc-muted" role="status">正在读取正文和分类建议…</p>
-        <KbDocForm :allow-private="editing && doc?.visibility === 'private'" v-if="editing || suggestion" v-model="form" class="mt-16" :tree="tree" :meta="meta" :suggestion="suggestion" :roles="myRoles" />
+        <KbDocForm :disabled="busy" :allow-private="editing && doc?.visibility === 'private'" v-if="editing || suggestion" v-model="form" class="mt-16" :tree="tree" :meta="meta" :suggestion="suggestion" :roles="myRoles" />
         <template #footer>
-          <el-button @click="formDlg = false">取消</el-button>
-          <el-button type="primary" :loading="busy" :disabled="!editing && !suggestion" @click="submitForm">{{ editing ? '保存' : '提交' }}</el-button>
+          <el-button :disabled="busy" @click="formDlg = false">取消</el-button>
+          <el-button type="primary" :loading="busy" :disabled="!editing && !suggestion" @click="submitForm">{{ editing ? '保存' : uploader?.count > 1 ? '提交当前并核对下一份' : '提交' }}</el-button>
         </template>
       </el-dialog>
 
@@ -493,6 +507,7 @@ function openEdit() {
   formDlg.value = true
 }
 async function submitForm() {
+  if (busy.value || (!editing.value && (!file.value || !suggestion.value))) return
   if (!validScope(meta.value, form.value)) return ElMessage.warning('请选择所属部门')
   if (!form.value.category) return ElMessage.warning('请选择分类')
   busy.value = true
@@ -506,11 +521,20 @@ async function submitForm() {
         d = await api.upload('/kb/docs', file.value, { ...f, tags: f.tags.join(','), visible_depts: f.visible_depts.join(','), visible_roles: f.visible_roles.join(',') }, { silent: true })
       } catch (e) {
         if (e.data?.doc_id) {
+          if (uploader.value?.count > 1) {
+            ElMessage.warning(e.message + '。请移除重复文件后继续核对。')
+            return
+          }
           ElMessage.warning(e.message)
           formDlg.value = false
           return openDoc(e.data.doc_id)
         }
         ElMessage.error(e.message)
+        return
+      }
+      if (uploader.value?.advance()) {
+        ElMessage.success(d.status === 'published' ? '当前文档已发布，请核对下一份' : '当前文档已送审，请核对下一份')
+        await refreshAfter()
         return
       }
       drawer.value = true
@@ -520,16 +544,29 @@ async function submitForm() {
     await refreshAfter(d)
   } finally { busy.value = false }
 }
-const versionInput = ref()
-const pickVersion = () => versionInput.value.click()
-async function uploadVersion(e) {
-  const f = e.target.files[0]
-  e.target.value = ''
-  if (!f) return
+const versions = ref()
+const versionOpen = ref(false), versionFile = ref(null)
+let versionTarget
+function pickVersion() {
+  if (!doc.value?.can_new_version || busy.value) return
+  versionTarget = doc.value.id
+  versionFile.value = null
+  versionOpen.value = true
+}
+async function uploadVersion() {
+  if (!versionFile.value || busy.value || !doc.value?.can_new_version || versionTarget !== doc.value.id) return
   busy.value = true
   try {
-    const d = await api.upload(`/kb/docs/${doc.value.id}/version`, f)
-    ElMessage.success(d.status === 'published' ? `已更新为 ${d.version}` : `${d.version} 已提交审核`)
+    const current = await api.get('/kb/docs/' + versionTarget)
+    if (!current.can_new_version || versionTarget !== doc.value.id || current.revision !== doc.value.revision) {
+      doc.value = current
+      ElMessage.warning('文档已变化，请核对当前版本后再上传')
+      return
+    }
+    const d = await api.upload('/kb/docs/' + versionTarget + '/version', versionFile.value)
+    const more = versions.value?.advance()
+    if (!more || !d.can_new_version) versionOpen.value = false
+    ElMessage.success(d.status === 'published' ? '已更新为 ' + d.version : d.version + ' 已提交审核')
     await refreshAfter(d)
   } finally { busy.value = false }
 }

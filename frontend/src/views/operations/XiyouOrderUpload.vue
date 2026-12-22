@@ -4,7 +4,7 @@
     :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="reset">
     <div v-loading="loading || saving" class="order-upload">
       <p class="jc-muted jc-small">选择西柚后台导出的线上订单。按付款日期和学校汇总「已付款」订单，重复订单按编号更新。</p>
-      <UploadBox accept=".xls,.xlsx" tip="支持 XLS / XLSX，5 MB 以内" @change="preview" />
+      <UploadBox ref="uploader" :disabled="saving || loading" accept=".xls,.xlsx" tip="支持 XLS / XLSX，单份 5 MB 以内，逐份确认" @change="preview" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <el-button v-if="error && file" class="retry-preview" @click="preview(file)">重新核对</el-button>
       <template v-if="review">
@@ -19,13 +19,14 @@
     </div>
     <template #footer>
       <el-button :disabled="saving" @click="open = false">取消</el-button>
+      <el-button v-if="uploader?.count > 1" :disabled="saving || loading" @click="uploader.advance()">跳过此份</el-button>
       <el-button type="primary" :disabled="!hasChanges || loading" :loading="saving" @click="confirm">确认导入</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { money } from '@/utils/format'
@@ -36,7 +37,9 @@ const base = computed(() => '/operations/' + props.projectId + '/income/xiyou-or
 const open = ref(false), file = ref(null), review = ref(null), error = ref('')
 const loading = ref(false), saving = ref(false)
 const hasChanges = computed(() => Boolean(review.value && (review.value.added || review.value.updated || review.value.removed)))
+const uploader = ref()
 let request = 0
+watch(() => props.projectId, () => { open.value = false; reset() })
 
 function reset() {
   request += 1
@@ -63,16 +66,19 @@ async function preview(selected) {
 }
 
 async function confirm() {
-  if (!hasChanges.value || saving.value) return
+  if (!hasChanges.value || saving.value || loading.value) return
+  const id = request
   saving.value = true
   try {
     const result = await api.upload(base.value + 'confirm', file.value, {
       expected_preview: review.value.preview_token,
     }, { silent: true })
+    if (id !== request) return
     ElMessage.success('西柚订单已更新')
-    open.value = false
+    if (!uploader.value?.advance()) open.value = false
     emit('saved', result)
   } catch (err) {
+    if (id !== request) return
     review.value = null
     error.value = err.message
   } finally {

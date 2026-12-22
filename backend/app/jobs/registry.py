@@ -126,6 +126,8 @@ def start_scheduler(*, only_sync=False):
         cron = {**jd.cron, "hour": f"1-23/{SYNC_HOURS}"} if only_sync else jd.cron
         _scheduler.add_job(run_job, CronTrigger(timezone=settings.timezone, **cron), args=[jd.name],
                            id=jd.name, misfire_grace_time=300, coalesce=True, max_instances=1)
+    from app.services.roster_cards import expire
+    _scheduler.add_job(expire, "interval", minutes=10, id="expire_roster_cards", max_instances=1)
     _scheduler.start()
     log.info("scheduler started with %d jobs", len(JOBS))
     return _scheduler

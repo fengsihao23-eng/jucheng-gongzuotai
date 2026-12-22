@@ -7,8 +7,10 @@
     <div class="actions">
       <el-button :icon="Download" @click="download">下载 Excel 模板</el-button>
       <el-button type="primary" :icon="Upload" :disabled="loading" @click="input.click()">选择文件并预览</el-button>
-      <input ref="input" type="file" accept=".xlsx" hidden @change="choose" />
-      <span class="file">{{ file?.name }}</span>
+      <input ref="input" type="file" multiple :disabled="loading" accept=".xlsx" hidden @change="choose" />
+      <span v-if="file" class="file" aria-live="polite">{{ file.name }} · 剩余 {{ files.length }} 份</span>
+      <el-button v-if="file" :disabled="loading" @click="nextFile">{{ files.length > 1 ? '跳过当前，预览下一份' : '移除当前' }}</el-button>
+      <el-button v-if="file && error" :disabled="loading" @click="processFile('')">重新预览</el-button>
     </div>
     <p v-if="error" role="alert" class="jc-down">{{ error }}</p>
     <div v-if="preview" v-loading="loading">
@@ -30,7 +32,8 @@
 </template>
 
 <script setup>
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref } from 'vue'
+import { useFileQueue } from '@/composables/useFileQueue'
 import { Download, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
@@ -39,20 +42,27 @@ import { yuanAmount } from '@/utils/format'
 const props = defineProps({ report: Object, params: Object, catalog: Object })
 const emit = defineEmits(['busy', 'saved'])
 const url = '/reports/profit/operating'
-const file = shallowRef(null), input = ref(null), preview = ref(null), error = ref(''), loading = ref(false)
+const input = ref(null), preview = ref(null), error = ref(''), loading = ref(false)
+let saved = false
+const { files, current: file, add, advance } = useFileQueue(current => {
+  preview.value = null
+  error.value = ''
+  if (current) processFile('')
+})
 const changes = computed(() => preview.value?.items.filter(i => i.changed).length || 0)
 function download() { api.download(url + '/template', props.params).catch(() => {}) }
 function choose(event) {
-  const selected = event.target.files?.[0]
-  if (!selected) return
-  file.value = selected
+  if (!loading.value) add(event.target.files)
   event.target.value = ''
-  preview.value = null
-  processFile('')
+}
+function nextFile() {
+  if (loading.value) return
+  if (!advance() && saved) emit('saved')
 }
 function submit() { processFile(preview.value.preview) }
 async function processFile(token) {
-  if (loading.value) return
+  if (loading.value || !file.value) return
+  let applied = false
   loading.value = true
   emit('busy', true)
   error.value = ''
@@ -60,7 +70,7 @@ async function processFile(token) {
     const result = await api.upload(url + '/upload', file.value, { preview: token }, { params: props.params })
     if (token) {
       ElMessage.success('已更新 ' + result.updated + ' 项金额')
-      emit('saved')
+      saved = applied = true
     } else preview.value = result
   } catch (e) {
     preview.value = null
@@ -69,6 +79,7 @@ async function processFile(token) {
     loading.value = false
     emit('busy', false)
   }
+  if (applied) nextFile()
 }
 </script>
 

@@ -120,7 +120,8 @@ def test_import_records_and_summary(client, login, db):
 
     # 汇总表 xlsx：汇总 sheet + 异常明细 + 规则说明 + 口径说明
     f = res["file"]
-    wb = load_workbook(io.BytesIO(client.get(f["url"]).content))
+    assert client.get(f["url"]).status_code == 401
+    wb = load_workbook(io.BytesIO(client.get(f["url"], headers=login("caofang")).content))
     assert {"考勤汇总", "异常明细", "规则说明", "口径说明", "跨表核对"} <= set(wb.sheetnames)
     hdr = [c.value for c in wb["考勤汇总"][1]]
     line = next(r for r in wb["考勤汇总"].iter_rows(min_row=2, values_only=True) if r[1] == "丁锐")
@@ -234,13 +235,14 @@ def test_onboarding_pack_and_risks(client, login, db):
     assert "probation_over_limit" in rules            # 1 年合同试用期上限 2 个月
     assert "probation_salary_low" in rules            # 6000 < 8000*80%
     assert "仅作提示" in r["disclaimer"] and "不替代法务" in r["disclaimer"]
-    z = zipfile.ZipFile(io.BytesIO(client.get(r["package"]["file"]["url"]).content))
+    assert client.get(r["package"]["file"]["url"]).status_code == 401
+    z = zipfile.ZipFile(io.BytesIO(client.get(r["package"]["file"]["url"], headers=h).content))
     assert len([n for n in z.namelist() if n.endswith(".docx")]) == 4
     from docx import Document
     txt = "\n".join(p.text for p in Document(io.BytesIO(z.read(next(n for n in z.namelist() if n.startswith("劳动合同"))))).paragraphs)
     assert "金波" in txt and "广州市天河区" in txt
     # 单份可下载
-    assert client.get(r["documents"][0]["file"]["url"]).status_code == 200
+    assert client.get(r["documents"][0]["file"]["url"], headers=h).status_code == 200
 
 
 def test_doc_risk_rules(client, login, db):
@@ -315,7 +317,8 @@ def test_analysis_and_ppt(client, login):
     assert Decimal(a["efficiency"]["per_capita_payment"]) > 0
     r = data(client.post("/api/v1/hr/analysis/ppt", json={"period": "2026-09"}, headers=h))
     from pptx import Presentation
-    prs = Presentation(io.BytesIO(client.get(r["file"]["url"]).content))
+    assert client.get(r["file"]["url"]).status_code == 401
+    prs = Presentation(io.BytesIO(client.get(r["file"]["url"], headers=h).content))
     assert len(prs.slides) >= 6
     assert any(sh.has_chart for s in prs.slides for sh in s.shapes)
     ov = data(client.get("/api/v1/hr/overview", headers=h))

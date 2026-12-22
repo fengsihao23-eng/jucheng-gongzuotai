@@ -258,13 +258,11 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item label="菜单">
+          <el-checkbox :model-value="true" disabled>小聚</el-checkbox>
           <el-checkbox-group v-model="roleForm.menus">
             <el-checkbox v-for="(v, k) in editableRoleMenus" :key="k" :value="k">{{ v }}</el-checkbox>
           </el-checkbox-group>
-          <p v-if="editableRoleMenus.xiaoju" class="jc-muted jc-small">
-            {{ roleForm.code === 'WB-STARTER' ? '基础账号勾选「小聚」即可单独开通，勾选「工作台」也能使用。' : '普通账号默认可用小聚。勾选「小聚」可为同时拥有「工作台基础使用」角色的成员单独开通。' }}
-            单独开通不会增加工作台首页、业务操作或数据权限。
-          </p>
+          <p class="jc-muted jc-small">小聚随工作台账号启用，不增加工作台首页、业务操作或数据权限。</p>
         </el-form-item>
         <el-form-item label="按钮权限">
           <p v-if="roleForm.code === 'ADMIN-01'" class="jc-muted jc-small">平台管理员保留全部操作权限。跨记录删除仍需单独授权。</p>
@@ -393,7 +391,7 @@ const dictForm = ref({})
 const roleDlg = ref(false)
 const roleForm = ref({})
 const roleSaving = ref(false)
-const editableRoleMenus = computed(() => Object.fromEntries(Object.entries(roles.value.menus).filter(([key]) => key !== 'admin')))
+const editableRoleMenus = computed(() => Object.fromEntries(Object.entries(roles.value.menus).filter(([key]) => !['admin', 'xiaoju'].includes(key))))
 const editableRoleButtons = computed(() => Object.fromEntries(Object.entries(roles.value.buttons).filter(([key]) =>
   key !== '*' && key !== 'operations:view_all' && (roleForm.value.code !== 'ADMIN-01' || key === 'record:delete'))))
 const logDlg = ref(false)

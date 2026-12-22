@@ -452,12 +452,14 @@ def resolve(db, p, kind, ref, *, lock=False):
                       owners(employee.id), p.can("submissions:remind"), facts=values,
                       path="/submissions?" + urlencode({"type": report_type, "period": period}))
     if kind == "hr-attendance":
-        menu(p, "hr")
+        from app.services import hr_service
+        hr_service.require_access(p, "attendance")
         period, _, user_id = ident.partition(":")
         if not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", period):
             raise bad_request("请选择有效的考勤月份")
         row = db.scalar(select(m.HrAttendanceSummary).where(m.HrAttendanceSummary.period == period,
-                                                             m.HrAttendanceSummary.user_id == number(user_id)))
+                                                             m.HrAttendanceSummary.user_id == number(user_id),
+                                                             m.HrAttendanceSummary.user_id.in_(hr_service.visible_user_ids(p))))
         if not row:
             raise not_found("考勤汇总")
         employee = get_or_404(db, m.SysUser, row.user_id, "员工")
@@ -472,6 +474,17 @@ def resolve(db, p, kind, ref, *, lock=False):
     if kind == "receivables-source" and not p.can("receivables:source"):
         raise forbidden()
     row = get_or_404(db, target.model, number(ident), target.label.removesuffix("详情"))
+    if kind == "hr-doc":
+        from app.services.hr_doc_service import document_scope
+        if not db.scalar(select(m.HrDocument.id).where(m.HrDocument.id == row.id, document_scope(p))):
+            raise not_found(target.label)
+    if kind == "hr-alert":
+        from app.services import hr_service
+        hr_service.require_access(p, "alerts")
+        hr_service.require_target(db, p, row.user_id)
+    if kind == "hr-candidate":
+        from app.services import hr_service
+        hr_service.require_access(p, "recruit", company=True)
     if kind in {"tender-check", "tender-generation"}:
         from app.services import tender_service
         if not tender_service.can_read_result(db, p, row):

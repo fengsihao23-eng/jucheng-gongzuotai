@@ -75,6 +75,8 @@ def _attachment(tools, file_id):
     if file_id not in getattr(tools, "attachment_ids", ()):
         raise forbidden("请先在本次对话中选择该附件")
     meta, path = attachment(file_id, tools.user_id)
+    if meta.get("personnel"):
+        raise forbidden("员工档案仅支持在本地核对单处理")
     if not 0 < path.stat().st_size <= _MAX_BYTES:
         raise bad_request("附件大小不符合处理要求")
     raw = path.read_bytes()

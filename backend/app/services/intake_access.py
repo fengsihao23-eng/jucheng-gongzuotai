@@ -8,7 +8,7 @@ from app.models import (CleanJob, ImportBatch, KbChunk, KbDocument, ProdBidCheck
                         ProdGeneration, SysFile, SysUser)
 from app.services import feedback_attachments, kb_privacy
 
-PROTECTED_FILE_CATEGORIES = {"import", "kb", "clean", "clean_report", "project_finance_source",
+PROTECTED_FILE_CATEGORIES = {"attendance", "hr_doc", "import", "kb", "clean", "clean_report", "project_finance_source",
                              "general_project_report", "project_team_report", feedback_attachments.CATEGORY}
 PROJECT_REPORT_PATHS = tuple(f"report/{name}/" for name in ("market_weekly", "market_monthly", "general_weekly",
     "general_monthly", "project_weekly", "weekly_profit", "project_operation", "company_weekly"))
@@ -68,7 +68,7 @@ def needs_file_access(file):
         # 仅包含通用资料的导出仍可走临时签名。部门知识每次下载都须按当前账号复核。
         return not _can_download_export(object_session(file), None, file)
     return (file.category in PROTECTED_FILE_CATEGORIES or is_project_report_file(file)
-            or file.storage_key.startswith("report/project_review/")
+            or file.storage_key.startswith(("report/project_review/", "report/attendance/", "report/hr_analysis/"))
             or (file.category == "report" and file.storage_key.startswith("report/morning/")))
 
 
@@ -78,6 +78,8 @@ def can_handle_department(p, dept_code):
 
 
 def can_view_batch(p, batch, *, include_receipt=False):
+    if getattr(batch, "channel", "") == "xiaoju" and (batch.uploader_id != p.id or not p.has_menu("imports")):
+        return False
     if kb_privacy.protected_batch(batch):
         return batch.uploader_id == p.id and (batch.status != "withdrawn" or include_receipt)
     eligible = p.is_admin or batch.uploader_id == p.id or (
@@ -121,7 +123,8 @@ def _sensitive_ids(db, eligible):
 def batch_conditions(p, db, *, include_receipt=False):
     """先按导入流程圈定候选文档，再应用知识库权限，保证分页、数量、正文与原件一致。"""
     from app.services.kb_service import can_view
-    eligible = _intake_scope(p)
+    eligible = and_(_intake_scope(p), or_(ImportBatch.channel != "xiaoju",
+                    and_(ImportBatch.uploader_id == p.id, p.has_menu("imports"))))
     unlinked = ImportBatch.kb_doc_id.is_(None)
     if not db:
         return False, False
@@ -189,7 +192,21 @@ def require_file_access(db, p, file):
     if file.category == feedback_attachments.CATEGORY:
         return feedback_attachments.require_access(db, p, file)
     allowed = False
-    if file.category == "project_finance_source":
+    if file.category == "hr_doc":
+        from app.models import HrDocument
+        from app.services.hr_doc_service import document_scope
+        allowed = p.can("hr:write") and bool(db.scalar(select(HrDocument.id).where(
+            HrDocument.file_id == file.id, document_scope(p))))
+    elif file.category == "attendance" or file.storage_key.startswith("report/attendance/"):
+        from app.services.attendance_service import full_export
+        allowed = full_export(p)
+        if allowed and file.category == "attendance":
+            from app.models import HrAttendanceImport
+            allowed = bool(db.scalar(select(HrAttendanceImport.id).where(HrAttendanceImport.file_id == file.id)))
+    elif file.storage_key.startswith("report/hr_analysis/"):
+        from app.services.hr_service import can_download_analysis
+        allowed = can_download_analysis(p)
+    elif file.category == "project_finance_source":
         from app.models import FinProjectReport
         from app.services.project_report_service import can_view
         report = db.scalar(select(FinProjectReport).where(FinProjectReport.file_id == file.id))

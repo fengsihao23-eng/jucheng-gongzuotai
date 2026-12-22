@@ -64,11 +64,21 @@ def upload(user_id, filename, content, content_type=None):
         raise bad_request("请上传 Excel、CSV、Word、PDF 等业务文件；接入密钥请使用管理员的凭证导入入口")
     if not content or len(content) > MAX_FILE:
         raise bad_request("业务文件不能为空且不能超过 50MB")
+    from app.services.xiaoju_departments import classify_attachment
+    personnel = classify_attachment(filename, content)
+    if personnel:
+        from app.services import hr_roster, roster_cards
+        from app.services.xiaoju_business import principal
+        p = hr_roster.require(principal(user_id))
+        if len(content) > hr_roster.MAX_BYTES:
+            raise bad_request("人事档案单份不超过 10 MB")
     record_id = uuid.uuid4().hex
     private_bytes(root() / "files" / f"{record_id}.bin", content)
     record = {"id": record_id, "user_id": user_id, "filename": filename, "size": len(content),
               "content_type": content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream",
               "sha256": hashlib.sha256(content).hexdigest(), "created_at": time.time()}
+    if personnel:
+        record.update(personnel=True, owner_scope=roster_cards.scope(p))
     write("files", record)
     return file_view(record)
 
@@ -79,6 +89,12 @@ def file_view(record):
 
 def attachment(record_id, user_id):
     record = read("files", record_id, user_id)
+    if record.get("personnel"):
+        from app.services import hr_roster, roster_cards
+        from app.services.xiaoju_business import principal
+        p = hr_roster.require(principal(user_id))
+        if record["owner_scope"] != roster_cards.scope(p):
+            raise forbidden("附件授权已发生变化，请重新选择资料")
     target = root() / "files" / f"{identifier(record_id)}.bin"
     if not target.is_file():
         raise not_found("上传文件")

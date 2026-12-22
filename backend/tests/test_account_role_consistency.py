@@ -107,7 +107,7 @@ def test_account_card_explains_starter_and_feedback_limits(client, login, isolat
     user.department = department
     db.commit()
     before = data(client.get(path + "/effective-permissions", headers=admin))
-    assert not before["xiaoju_enabled"] and before["feedback_denial"]
+    assert before["xiaoju_enabled"] and before["feedback_denial"]
     assert before["department_menus"] == ["technical_orders"]
     assert "technical_orders" not in before["menu_keys"]
     assert any("小聚" in note for note in before["access_notes"])

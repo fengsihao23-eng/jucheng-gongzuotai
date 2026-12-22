@@ -11,20 +11,55 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.storage import file_brief, save_bytes
+from app.core.deps import build_principal, owner_scope
+from app.core.response import bad_request, forbidden, not_found
+from app.core.storage import save_bytes
 from app.core.timeutil import month_range, prev_month, today
 from app.models import (BizContract, BizPayment, HrAttendanceRecord, HrAttendanceSummary, HrCandidate,
-                        HrContractAlert, HrEmployee, HrHeadcountPlan, SysDepartment, SysFile, SysUser)
+                        HrContractAlert, HrEmployee, HrHeadcountPlan, SysDepartment, SysFile, SysRole, SysUser)
 from app.services import attendance_service as att
-from app.services import dict_service, notify_service
+from app.services import dict_service, notify_service, recruit_service
 
 D0 = Decimal("0")
 DEFAULT_ALERT = {"contract_lead_days": 30, "probation_lead_days": 15, "leader_keywords": ["经理", "主管", "总监"]}
 
 
+def require_access(p, section, *, button=None, company=False):
+    """操作权限与菜单、分区和数据范围同时生效。"""
+    if (not p or not p.has_section("hr", section) or (button and not p.can(button))
+            or (company and p.data_scope != "all")):
+        raise forbidden("无此人事操作权限或超出数据范围")
+    return p
+
+
+def visible_user_ids(p):
+    """人员范围（含尚未建档的账号）。人事档案人数只从 HrEmployee 计算。"""
+    return select(SysUser.id).where(SysUser.is_deleted.is_(False), owner_scope(SysUser.id, p))
+
+
+def can_download_analysis(p):
+    # 月度 PPT 中同时有考勤名单和预警，历史文件同样受这些分区限制。
+    return p.data_scope == "all" and p.can("hr:write") and all(
+        p.has_section("hr", item) for item in ("analysis", "attendance", "alerts"))
+
+
+def eligible_notice(p, kind):
+    if kind == "hr_monthly":
+        return can_download_analysis(p) and p.can("hr:attendance")
+    if kind == "hr_alert":
+        # 旧通知可能已包含整公司快照，无法还原当时人员的归属。
+        return p.data_scope == "all" and p.has_section("hr", "alerts")
+    return False
+
+
+def require_target(db, p, user_id):
+    if not user_id or not db.scalar(visible_user_ids(p).where(SysUser.id == user_id)):
+        raise not_found("员工")
+
+
 # =============== 人力分析 ===============
-def _employees(db: Session) -> list[HrEmployee]:
-    return [e for e in db.scalars(select(HrEmployee)).all() if e.user and not e.user.is_deleted]
+def _employees(db: Session, viewer=None) -> list[HrEmployee]:
+    return list(db.scalars(select(HrEmployee).where(HrEmployee.user_id.in_(visible_user_ids(viewer)))))
 
 
 def _active_on(e: HrEmployee, d: date) -> bool:
@@ -42,11 +77,15 @@ def _months_back(end_period: str, n: int) -> list[str]:
     return out[::-1]
 
 
-def headcount(db: Session, year: int | None = None, on: date | None = None) -> dict:
+def headcount(db: Session, year: int | None = None, on: date | None = None, *, viewer=None) -> dict:
     on = on or today()
     year = year or on.year
-    emps = _employees(db)
-    plans = {p.dept_code: p.planned for p in db.scalars(select(HrHeadcountPlan).where(HrHeadcountPlan.year == year))}
+    emps = _employees(db, viewer)
+    plan_query = select(HrHeadcountPlan).where(HrHeadcountPlan.year == year)
+    if viewer and viewer.data_scope != "all":
+        plan_query = plan_query.where(HrHeadcountPlan.dept_code == viewer.dept_code
+                                      if viewer.data_scope == "dept" and viewer.dept_code else False)
+    plans = {p.dept_code: p.planned for p in db.scalars(plan_query)}
     names = _depts(db)
     actual = Counter(e.user.dept_code for e in emps if _active_on(e, on))
     rows = []
@@ -59,9 +98,9 @@ def headcount(db: Session, year: int | None = None, on: date | None = None) -> d
             "rate": round(ta / tp, 4) if tp else None}
 
 
-def turnover(db: Session, end_period: str | None = None, months: int = 12) -> dict:
+def turnover(db: Session, end_period: str | None = None, months: int = 12, *, viewer=None) -> dict:
     end_period = end_period or f"{today():%Y-%m}"
-    emps = _employees(db)
+    emps = _employees(db, viewer)
     t = today()
     rows = []
     for p in _months_back(end_period, months):
@@ -79,9 +118,10 @@ def turnover(db: Session, end_period: str | None = None, months: int = 12) -> di
     ye = min(month_range(end_period)[1], t)
     y_hires = sum(ys <= e.hire_date <= ye for e in emps)
     y_leaves = sum(bool(e.leave_date and ys <= e.leave_date <= ye) for e in emps)
-    avg_y = _avg_headcount(emps, ys, ye) or 1
+    avg_y = _avg_headcount(emps, ys, ye)
     return {"rows": rows, "year": {"year": ys.year, "hires": y_hires, "leaves": y_leaves, "avg_headcount": round(avg_y, 1),
-                                   "hire_rate": round(y_hires / avg_y, 4), "leave_rate": round(y_leaves / avg_y, 4)}}
+                                   "hire_rate": round(y_hires / avg_y, 4) if avg_y else 0,
+                                   "leave_rate": round(y_leaves / avg_y, 4) if avg_y else 0}}
 
 
 def _avg_headcount(emps: list[HrEmployee], start: date, end: date) -> float:
@@ -102,9 +142,9 @@ def _tenure_bucket(days: int) -> str:
     return "1 年以下" if y < 1 else "1-3 年" if y < 3 else "3-5 年" if y < 5 else "5 年以上"
 
 
-def structure(db: Session, on: date | None = None) -> dict:
+def structure(db: Session, on: date | None = None, *, viewer=None) -> dict:
     on = on or today()
-    act = [e for e in _employees(db) if _active_on(e, on)]
+    act = [e for e in _employees(db, viewer) if _active_on(e, on)]
     names = _depts(db)
 
     def cnt(fn, order=None):
@@ -119,36 +159,44 @@ def structure(db: Session, on: date | None = None) -> dict:
             "employ_type": cnt(lambda e: e.employ_type, ["正式", "试用", "实习", "外包"])}
 
 
-def efficiency(db: Session, year: int | None = None) -> dict:
+def efficiency(db: Session, year: int | None = None, *, viewer=None) -> dict:
     t = today()
     year = year or t.year
     ys, ye = date(year, 1, 1), min(date(year, 12, 31), t)
+    avg = _avg_headcount(_employees(db, viewer), ys, ye)
+    if not avg or (viewer and viewer.data_scope != "all"):
+        return {"year": year, "as_of": ye, "available": False, "avg_headcount": round(avg, 1),
+                "payment_total": None, "sign_total": None, "per_capita_payment": None, "per_capita_sign": None,
+                "caliber": "缺少可计算的在职档案" if not avg else "人均经营指标仅限全公司范围"}
     pay = db.scalar(select(func.coalesce(func.sum(BizPayment.amount), 0))
                     .where(BizPayment.payment_date.between(ys, ye))) or D0
     sign = db.scalar(select(func.coalesce(func.sum(BizContract.amount), 0))
                      .where(BizContract.sign_date.between(ys, ye), BizContract.is_deleted.is_(False))) or D0
-    avg = _avg_headcount(_employees(db), ys, ye) or 1
     avg_d = Decimal(str(round(avg, 2)))
-    return {"year": year, "as_of": ye, "payment_total": Decimal(pay), "sign_total": Decimal(sign),
+    return {"year": year, "as_of": ye, "available": True, "payment_total": Decimal(pay), "sign_total": Decimal(sign),
             "avg_headcount": round(avg, 1),
             "per_capita_payment": (Decimal(pay) / avg_d).quantize(Decimal("0.01")),
             "per_capita_sign": (Decimal(sign) / avg_d).quantize(Decimal("0.01")),
             "caliber": "人均回款 = 当年回款合计（银行到账日口径）/ 平均在职人数（月末在职人数平均）；人均签约额同理"}
 
 
-def analysis(db: Session, period: str | None = None) -> dict:
+def analysis(db: Session, period: str | None = None, *, viewer=None) -> dict:
     period = period or f"{today():%Y-%m}"
     start, end = month_range(period)
     on = min(end, today())
-    return {"period": period, "headcount": headcount(db, int(period[:4]), on), "turnover": turnover(db, period),
-            "structure": structure(db, on), "efficiency": efficiency(db, int(period[:4]))}
+    return {"period": period, "headcount": headcount(db, int(period[:4]), on, viewer=viewer),
+            "turnover": turnover(db, period, viewer=viewer), "structure": structure(db, on, viewer=viewer),
+            "efficiency": efficiency(db, int(period[:4]), viewer=viewer)}
 
 
 def analysis_brief(db: Session, period: str) -> str:
     a = analysis(db, period)
     hc, tm, ef = a["headcount"], a["turnover"]["rows"][-1], a["efficiency"]
     short = [r for r in hc["rows"] if r["gap"] > 0]
-    s = (f"人力摘要：在职 {hc['actual']} 人 / 编制 {hc['planned']} 人（满编率 {hc['rate'] * 100:.1f}%），"
+    if not ef["available"]:
+        return "人力摘要：暂无足够的人事档案计算本期人效。"
+    fill = f"（满编率 {hc['rate'] * 100:.1f}%）" if hc["rate"] is not None else ""
+    s = (f"人力摘要：在职 {hc['actual']} 人 / 编制 {hc['planned']} 人{fill}，"
          f"{period} 入职 {tm['hires']} 人、离职 {tm['leaves']} 人（离职率 {tm['leave_rate'] * 100:.1f}%）；"
          f"{ef['year']} 年人均回款 {ef['per_capita_payment'] / 10000:.1f} 万元。")
     if short:
@@ -171,6 +219,8 @@ def build_ppt(db: Session, period: str, user_id: int | None = None) -> SysFile:
               RGBColor(0xC9, 0xB4, 0x8A)]
     a = analysis(db, period)
     hc, to, st, ef = a["headcount"], a["turnover"], a["structure"], a["efficiency"]
+    if not st["total"] or not ef["available"]:
+        raise bad_request("当前月份缺少在职人事档案，请先建档再生成人力分析")
     summ = att.summary_rows(db, period)
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
@@ -409,7 +459,8 @@ def scan_alerts(db: Session, notify: bool = True) -> dict:
     sent = 0
     unsent = [(r, e) for r, e in hits if not r.alert_sent and not r.handled]
     if notify and unsent:
-        hr_users = notify_service.users_by_roles(db, ["RS-01"])
+        hr_users = [u for u in notify_service.users_by_roles(db, ["RS-01"])
+                    if eligible_notice(build_principal(u), "hr_alert")]
         lines = [_alert_line(r, e) for r, e in unsent]
         notify_service.send(db, hr_users, "hr_alert", f"合同/试用期到期预警（{len(unsent)} 人）",
                             "\n".join(f"- {x}" for x in lines), link="/hr?tab=alerts", ref_type="hr_alert",
@@ -423,10 +474,10 @@ def scan_alerts(db: Session, notify: bool = True) -> dict:
             leaders = [u for u in dept_leaders(db, dept) if u.id not in hr_ids
                        and all(u.id != e.user_id for _, e in items)]
             if leaders:
-                notify_service.send(db, leaders, "hr_alert", f"本部门员工到期提醒（{len(items)} 人）",
-                                    "\n".join(f"- {_alert_line(r, e)}" for r, e in items) +
-                                    "\n\n请与人事部沟通续签/转正评估意见。", link="/portal", ref_type="hr_alert",
-                                    ref_id=f"{t}:{dept}")
+                # 部门负责人不一定获授权浏览档案，仅发送协作提示，不包含姓名、人数、日期及合同内容。
+                notify_service.send(db, leaders, "hr_alert", "人事工作提醒",
+                                    "请与人事部沟通本部门近期人事安排。", link="/portal",
+                                    ref_type="hr_coordination", ref_id=f"{t}:{dept}")
                 sent += len(leaders)
         for r, _ in unsent:
             r.alert_sent = True
@@ -441,10 +492,10 @@ def _alert_line(r: HrContractAlert, e: HrEmployee) -> str:
     return f"{dept} {e.user.name}：{kind} {r.due_date}（剩 {(r.due_date - today()).days} 天）"
 
 
-def alert_rows(db: Session, status: str = "pending") -> list[dict]:
+def alert_rows(db: Session, status: str = "pending", *, viewer=None) -> list[dict]:
     rule = alert_rule(db)
     t = today()
-    q = select(HrContractAlert)
+    q = select(HrContractAlert).where(HrContractAlert.user_id.in_(visible_user_ids(viewer)))
     if status == "pending":
         q = q.where(HrContractAlert.handled.is_(False), HrContractAlert.due_date >= t)
     elif status == "handled":
@@ -576,7 +627,6 @@ def answer(db: Session, user: SysUser, question: str) -> dict:
             parts.append(f"你的劳动合同期限 {e.contract_start_date} 至 {e.contract_end_date}" +
                          (f"，试用期至 {e.probation_end_date}" if e.employ_type == "试用" else "，已转正") + "。")
     # 制度出处：知识库优先，内置 FAQ 兜底
-    from app.core.deps import build_principal
     kb = _kb_search(db, q, viewer=build_principal(user))
     for k in kb[:3]:
         sources.append({"doc_id": k.get("doc_id"), "title": k.get("title"), "url": k.get("url"), "heading": k.get("heading"),
@@ -601,26 +651,45 @@ def answer(db: Session, user: SysUser, question: str) -> dict:
 
 
 # =============== 概览 ===============
-def overview(db: Session) -> dict:
+def overview(db: Session, *, viewer=None) -> dict:
     t = today()
     cur = f"{t:%Y-%m}"
-    hc = headcount(db)
-    to = turnover(db, cur, 12)
-    st = structure(db)
-    last = att.latest_import(db, cur) and cur or prev_month(cur)
-    exc_cnt = db.scalar(select(func.coalesce(func.sum(HrAttendanceSummary.late_times + HrAttendanceSummary.early_times +
-                                                      HrAttendanceSummary.missing_times + HrAttendanceSummary.absent_times), 0))
-                        .where(HrAttendanceSummary.period == last)) or 0
-    alerts = alert_rows(db)
-    funnel = Counter(c.stage for c in db.scalars(select(HrCandidate)).all())
-    return {"as_of": t, "kpi": {"active": hc["actual"], "planned": hc["planned"], "fill_rate": hc["rate"],
+    hc = headcount(db, viewer=viewer)
+    to = turnover(db, cur, 12, viewer=viewer)
+    st = structure(db, viewer=viewer)
+    users = visible_user_ids(viewer)
+    profiled = select(HrEmployee.user_id).where(HrEmployee.user_id.in_(users))
+    profiles = db.scalar(select(func.count()).select_from(profiled.subquery())) or 0
+    missing = db.scalar(select(func.count()).select_from(SysUser).where(
+        SysUser.id.in_(users), SysUser.status == 1, ~SysUser.id.in_(profiled),
+        ~SysUser.roles.any(SysRole.role_code == "ADMIN-01"))) or 0
+    hint = "当前范围暂无人事档案。" if not profiles else ""
+    if missing:
+        hint += f"有 {missing} 个在用账号尚未建档。"
+    last = exc_cnt = candidates = None
+    if not viewer or viewer.has_section("hr", "attendance"):
+        last = db.scalar(select(func.max(HrAttendanceSummary.period)).where(
+            HrAttendanceSummary.user_id.in_(users), HrAttendanceSummary.period <= cur))
+        if last:
+            exc_cnt = db.scalar(select(func.sum(HrAttendanceSummary.late_times + HrAttendanceSummary.early_times +
+                                               HrAttendanceSummary.missing_times + HrAttendanceSummary.absent_times))
+                                .where(HrAttendanceSummary.period == last, HrAttendanceSummary.user_id.in_(users))) or 0
+    show_alerts = not viewer or viewer.has_section("hr", "alerts")
+    alerts = alert_rows(db, viewer=viewer) if show_alerts else []
+    if not viewer or recruit_service.can_view(viewer):
+        candidates = db.scalar(select(func.count(HrCandidate.id))) or 0
+    if viewer and not viewer.has_section("hr", "analysis"):
+        for row in to["rows"]:
+            row.pop("leavers", None)
+    return {"as_of": t, "profile_count": profiles, "pending_profile_count": missing, "profile_hint": hint,
+            "data_scope": viewer.data_scope if viewer else "all", "kpi": {"active": hc["actual"], "planned": hc["planned"], "fill_rate": hc["rate"],
                                 "month_hires": to["rows"][-1]["hires"], "month_leaves": to["rows"][-1]["leaves"],
-                                "attendance_period": last, "attendance_exceptions": int(exc_cnt),
-                                "alerts": len(alerts), "candidates": sum(funnel.values()),
+                                "attendance_period": last, "attendance_exceptions": exc_cnt,
+                                "alerts": len(alerts) if show_alerts else None, "candidates": candidates,
                                 "year_leave_rate": to["year"]["leave_rate"]},
             "structure": st, "turnover": to["rows"], "headcount": hc["rows"], "alerts": alerts[:6]}
 
 
-def attendance_summary(db: Session, period: str | None = None) -> dict:
+def attendance_summary(db: Session, period: str | None = None, *, viewer=None) -> dict:
     """MCP hr.attendance_summary 入口（转发 attendance_service.attendance_summary）。"""
-    return att.attendance_summary(db, period)
+    return att.attendance_summary(db, period, viewer=viewer)

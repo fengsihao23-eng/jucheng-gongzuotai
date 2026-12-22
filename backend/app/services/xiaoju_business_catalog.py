@@ -49,6 +49,8 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    # 部门档案仅通过服务器生成的本人核对卡操作，模型不能调用终审接口。
+    "hr_entries.roster_preview", "hr_entries.roster_read", "hr_entries.roster_revise", "hr_entries.roster_confirm",
     # Evidence and administrator audit exports stay in the dedicated, read-only UI.
     "operation_records.ui_event", "operation_records.options", "operation_records.export",
     "operation_records.listing", "operation_records.detail",
@@ -802,6 +804,18 @@ class _AccountCatalog:
             return None
         if op.mcp_code:
             return self._mcp(op)
+        if op.module == "hr":
+            # 复用接口 Depends，避免小聚目录与实际可执行分区不一致。
+            for dep in op.route.dependant.dependencies:
+                if not inspect.isfunction(dep.call):
+                    continue
+                guards = inspect.getclosurevars(dep.call).nonlocals
+                if "section" in guards and not p.has_section("hr", guards["section"]):
+                    return None
+                if guards.get("company") and p.data_scope != "all":
+                    return None
+                if dep.call.__name__ == "_personal" and p.sections and "hr" in p.sections and "qa" not in p.sections["hr"]:
+                    return None
         if op.module == "operations":
             if not self.operations_access.project_count and "operations" not in self.pages:
                 return None

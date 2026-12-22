@@ -104,7 +104,7 @@ def _batch(db, batch_id, actor, lock=False):
 
 def _actor(db, user_id):
     u = db.get(SysUser, user_id)
-    if not u or u.status != 1 or u.is_deleted:
+    if not u or u.status != 1 or u.is_deleted or not u.workbench_enabled:
         raise forbidden('账号已停用，不能继续整理或导入')
     return build_principal(u)
 
@@ -124,7 +124,8 @@ def _visible_duplicate(db, p, batch, doc_id=None):
 def _signature(p):
     from app.services.xiaoju_business import digest
     return digest({'id':p.id,'menus':sorted(p.menus),'buttons':sorted(p.buttons),'scope':p.data_scope,
-                   'dept':p.dept_code,'password':p.user.password_hash})
+                   'dept':p.dept_code,'sections':p.sections,'roles':sorted(p.role_codes),'enabled':p.workbench_enabled,
+                   'password':p.user.password_hash})
 
 
 def _business_category(db):
@@ -147,6 +148,41 @@ def _writable(p, target):
         target == 'payment' and p.has_menu('contracts') and (p.can('contracts:write') or p.can('contracts:archive'))) or (
         target == 'opportunity' and p.has_menu('opportunities') and p.can('opp:write')) or (
         target == 'project' and p.has_menu('projects') and (p.can('milestone:write') or p.can('project:key')))
+
+
+def chat_ledger_allowed(p, target):
+    menu = {"opportunity": "opportunities", "contract": "contracts", "payment": "contracts",
+            "project": "projects"}.get(target)
+    return bool(menu and p.has_menu(menu) and p.has_menu("imports") and _writable(p, target))
+
+
+def _check_ledger_rows(db, p, target, rows):
+    """聊天导入不能代填超范围负责人或关联不可见记录。"""
+    from app.core.deps import owner_scope
+    from app.models import BizProject, BizContract
+    from app.services import project_service
+    if not chat_ledger_allowed(p, target):
+        raise forbidden("当前账号无目标台账写入权限")
+    eligible = [r for r in rows if r.get("_status") in ("ok", "fixed")]
+    owners = {r["owner_id"] for r in eligible if r.get("owner_id")}
+    if owners:
+        visible = set(db.scalars(select(SysUser.id).where(SysUser.id.in_(owners), SysUser.status == 1,
+                      SysUser.is_deleted.is_(False), owner_scope(SysUser.id, p))))
+        if owners != visible:
+            raise forbidden("存在无法确认的负责人，未写入，请核对人员范围")
+    projects = {r["project_code"] for r in eligible if r.get("project_code") and target != "project"}
+    if projects:
+        visible = project_service.visible_query(p).where(BizProject.project_code.in_(projects))
+        if set(db.scalars(visible.with_only_columns(BizProject.project_code))) != projects:
+            raise forbidden("存在无法确认的关联项目，请核对项目权限")
+    if target == "payment":
+        contracts = {r.get("contract_no") for r in eligible}
+        visible = set(db.scalars(select(BizContract.contract_no).where(BizContract.contract_no.in_(contracts),
+                          BizContract.is_deleted.is_(False), owner_scope(BizContract.owner_id, p))))
+        if visible != contracts:
+            raise forbidden("存在无法确认的关联合同，请核对合同权限")
+    if target in {"project", "contract"} and p.data_scope != "all" and any(not r.get("owner_id") for r in eligible):
+        raise bad_request("请明确填写授权范围内的负责人后再导入")
 
 
 def start(db, p, batch_id):
@@ -173,6 +209,9 @@ def start(db, p, batch_id):
     return b
 
 
+LEDGER_TOOLS = {"read_source", "ledger_fields", "prepare_table", "prepare_records", "finalize"}
+
+
 class Planner:
     def __init__(self,batch_id,user_id):
         self.batch_id,self.user_id=batch_id,user_id
@@ -184,6 +223,7 @@ class Planner:
         with SessionLocal() as db:
             p=_actor(db,user_id); b=_batch(db,batch_id,p)
             self.signature=_signature(p)
+            self.ledger_only = b.channel == "xiaoju"
             self.filename,self.purpose,self.file_id=b.filename,b.purpose,b.file_id
             self.data=read_bytes(db.get(SysFile,b.file_id))
             self.text=b.content or ''
@@ -208,8 +248,9 @@ class Planner:
                 db.commit()
                 raise forbidden(PRIVATE_NOTICE)
             b.content=self.text
-            _business_category(db)
-            self.tree=kb.category_tree(db,p)
+            if not self.ledger_only:
+                _business_category(db)
+            self.tree=[] if self.ledger_only else kb.category_tree(db,p)
             b.suggestion={**(b.suggestion or {}),'extract':self.extract}
             db.commit()
 
@@ -223,6 +264,9 @@ class Planner:
             if _signature(p)!=self.signature or b.status!='processing':
                 raise forbidden('账号权限或资料状态已变化，整理已停止')
         if name=='check_session_scope': return {'ok':True}
+        if self.ledger_only:
+            if name not in LEDGER_TOOLS or (args.get("target") and not chat_ledger_allowed(p, args["target"])):
+                raise forbidden("本轮只允许整理当前账号获准写入的业务台账")
         if name not in {s['name'] for s in TOOLS}: raise bad_request('没有这个整理工具')
         from jsonschema import Draft202012Validator
         definition=next(s for s in TOOLS if s['name']==name)
@@ -270,6 +314,8 @@ class Planner:
             if any(c.get('field') and c['col'] in blocked for c in mapping):
                 raise bad_request('源表含附件、关联或公式等复杂列，请忽略这些列；不能把未展开的复杂值直接导入台账')
             out,stats=clean.clean_rows(db,target,rows,idx,mapping,tpl,derived)
+            if self.ledger_only:
+                _check_ledger_rows(db, p, target, out)
             seen={}
             for prior in self.steps:
                 if prior.get('kind')!='ledger' or prior.get('target')!=target or prior.get('source')==source: continue
@@ -488,7 +534,9 @@ def analyze(batch_id,user_id):
                 'source_warnings':(planner.external or {}).get('warnings',[]),'blocked_source_columns':(planner.external or {}).get('complex_columns',[]),
                 'knowledge_categories':[{'name':c['name'],'children':[s['name'] for s in c['children']]} for c in planner.tree]},ensure_ascii=False)
             runtime=pi_bridge.run(directory=settings.storage_dir.parent/'intake-agent'/str(batch_id)/planner.version,
-                       system=SYSTEM,message=message,specs=TOOLS,execute=planner.execute)
+                       system=(SYSTEM + "\n本次仅整理台账，禁止归档原件至知识库，禁止准备其他业务或转交。出现错误时具体说明行号、字段与原因。"
+                               if planner.ledger_only else SYSTEM), message=message,
+                       specs=[t for t in TOOLS if not planner.ledger_only or t["name"] in LEDGER_TOOLS],execute=planner.execute)
             if not planner.final: raise bad_request('小聚尚未完成可执行清单，未导入任何业务数据，请重新整理')
             with SessionLocal() as db:
                 p=_actor(db,user_id);b=_batch(db,batch_id,p,True)
@@ -583,6 +631,8 @@ def decide(db,p,batch_id,version,approve):
                     and not _visible_duplicate(db, p, b, step.get('duplicate_doc_id'))):
                 raise conflict('知识资料已变化，请重新整理后确认')
         blocked=[s['title'] for s in plan['steps'] if s['kind']=='ledger' and s.get('stats',{}).get('importable',0) and not _writable(p,s['target'])]
+        if b.channel == "xiaoju" and (blocked or any(s["kind"] != "ledger" for s in plan["steps"])):
+            raise forbidden("本轮没有相应台账权限，未执行或转交")
         if blocked:
             from app.services.import_service import _notify_pool
             plan.update(state='attention',error='已提交授权整理人确认：'+ '、'.join(sorted(set(blocked))))
@@ -631,6 +681,8 @@ def _execute_plan(batch_id,user_id,version):
                     if not job.stats.get('importable'):
                         step['state']='duplicate' if job.stats.get('duplicate') else 'skipped'
                     else:
+                        if b.channel == "xiaoju":
+                            _check_ledger_rows(db, p, job.target, job.rows)
                         clean.import_job(db,job,p.id)
                         if job.stats.get('import_failed'): raise conflict('部分记录未写入，已回滚本台账，请刷新核对')
                         _contract_links(db,b,job)
@@ -669,7 +721,11 @@ def _execute_plan(batch_id,user_id,version):
             p=_actor(db,user_id);b=_batch(db,batch_id,p,True)
             plan=copy.deepcopy(b.suggestion['agent_plan']);plan.update(state='completed',completed_at=utcnow().isoformat())
             b.suggestion={**b.suggestion,'agent_plan':plan};b.status='done';b.handler_id=p.id;b.handled_at=utcnow()
-            b.note='已按确认清单处理，台账与经营看板已同步；知识文档按分类审核规则发布'
+            if b.channel == "xiaoju":
+                count = sum(step.get("imported", 0) for step in plan["steps"])
+                b.note = f"已按确认清单写入 {count} 条台账记录。"
+            else:
+                b.note='已按确认清单处理，台账与经营看板已同步；知识文档按分类审核规则发布'
             log_op(db,p.id,'import.agent_execute','import_batch',b.id,after={'version':version,'steps':len(plan['steps'])})
             db.commit()
     except Exception as exc:

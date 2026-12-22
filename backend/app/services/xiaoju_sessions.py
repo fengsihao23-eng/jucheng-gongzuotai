@@ -407,7 +407,9 @@ def index_status(value, task):
     if guarded:
         value["feedback_task_ids"] = sorted(guarded)
     own = [a for a in actions if a.get("state") == "pending"]
-    if own:
+    if task.get("roster_id") and task["state"] == "awaiting_confirmation":
+        pending[task_id] = {"state": "confirm", "expires_at": task["roster_expires"]}
+    elif own:
         pending[task_id] = {"state": "confirm", "expires_at": own[-1]["expires_at"]}
     elif task.get("selection") and task["state"] == "waiting_input":
         pending[task_id] = {"state": "choose", "expires_at": task["updated_at"] + 86400}
@@ -427,6 +429,11 @@ def finish(user_id, session_id, task_id, message):
                 message = task.get("message") or message
         except BizError:
             pass
+        if task.get("roster_id"):
+            message = task["message"]
+            for turn in value["messages"]:
+                if turn.get("task_id") == task_id and turn["role"] == "assistant":
+                    turn["text"] = redact(message)
         if not any(m.get("task_id") == task_id and m["role"] == "assistant" for m in value["messages"]):
             # 若上一轮的 finally 晚于下一轮入队，回复仍应排在原问题后。
             index = max((i + 1 for i, m in enumerate(value["messages"]) if m.get("task_id") == task_id),

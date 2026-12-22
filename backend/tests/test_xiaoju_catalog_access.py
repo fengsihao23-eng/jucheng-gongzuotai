@@ -47,9 +47,12 @@ def test_hidden_modules_do_not_reappear_via_catalog_or_mcp(db):
     assert "market.remove_key_project_member" not in catalog.operations()
     assert not any("password" in op.schema["body"].get("properties", {}) for op in catalog.operations().values())
     starter = replace(p, role_codes=[STARTER_ROLE], menus={"imports", "mcp", "kb"})
-    assert catalog.available(starter, db) == {}
+    starter_ops = catalog.available(starter, db)
+    assert {"imports.upload", "kb.search", "attachments.preview"} <= starter_ops.keys()
+    assert not {"hr.employees", "hr.import_attendance", "operations.operation_feedback",
+                "service.register", "tender.upload", "contracts.create"} & starter_ops.keys()
     with pytest.raises(BizError):
-        catalog.get("imports.upload", starter, db)
+        catalog.get("hr.employees", starter, db)
 
 
 def test_feedback_requires_team_and_button_in_same_visible_project(db):

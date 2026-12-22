@@ -1,5 +1,5 @@
 <template>
-  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync', 'kb-layout': ['kb', 'imports'].includes(route.name) }">
+  <div class="shell" :class="{ 'operations-layout': route.meta.menu === 'operations', 'admin-layout': route.meta.menu === 'admin', 'personal-work-layout': route.name === 'portal', 'workbook-layout': !!route.meta.workbookView, 'project-layout': projectLayout, 'technical-orders-layout': route.name === 'technical-orders', 'sync-layout': route.name === 'wecom-sync', 'kb-layout': ['kb', 'imports', 'hr'].includes(route.name) }">
     <aside class="side jc-noprint">
       <router-link to="/" class="brand"><JcLogo :size="50" /></router-link>
       <nav>

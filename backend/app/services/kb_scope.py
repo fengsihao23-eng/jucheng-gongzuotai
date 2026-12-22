@@ -13,7 +13,11 @@ def _directory(db):
     if tx and cached and cached[0] is tx:
         return cached[1]
     rows = list(db.scalars(select(SysDepartment).order_by(SysDepartment.sort, SysDepartment.id)))
-    result = {d.dept_code: d for d in rows}
+    archived = {d.id for d in rows if d.dept_code == "DDEMO" or d.name == "演示归档"
+                or d.name.startswith(("（演示）", "(演示)"))}
+    while children := {d.id for d in rows if d.parent_id in archived and d.id not in archived}:
+        archived.update(children)
+    result = {d.dept_code: d for d in rows if d.id not in archived}
     db.info["kb_directory"] = (db.get_transaction(), result)
     return result
 

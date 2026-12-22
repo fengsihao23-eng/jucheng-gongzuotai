@@ -9,12 +9,13 @@
       <el-tab-pane label="文档库" name="docs">
         <div class="jc-grid c3">
           <Panel v-if="meta.can_write" title="上传文档" sub="docx / txt / md；PDF 请先另存为 Word">
-            <el-form label-width="72px" size="default">
+            <el-form label-width="72px" size="default" :disabled="uploading">
               <el-form-item label="类型">
                 <el-segmented v-model="up.doc_type" :options="docTypeOptions" />
               </el-form-item>
               <el-form-item label="标题"><el-input v-model="up.title" placeholder="默认取文件名" /></el-form-item>
-              <el-form-item label="文件"><UploadBox ref="ub" accept=".docx,.txt,.md,.pdf" tip="单个文件不超过 50MB" @change="(f) => (up.file = f)" /></el-form-item>
+              <el-form-item label="文件"><UploadBox ref="ub" :disabled="uploading" style="width: 100%" accept=".docx,.txt,.md,.pdf"
+                tip="单份不超过 50 MB，逐份核对类型和标题" @change="selectUpload" /></el-form-item>
               <el-form-item><el-button type="primary" :loading="uploading" :disabled="!up.file" @click="upload">上传并解析条款</el-button></el-form-item>
             </el-form>
           </Panel>
@@ -297,12 +298,17 @@ async function openDoc(id, clauseNo = null) {
   kindFilter.value = ''
   focusClause.value = clauseNo
 }
+function selectUpload(file) {
+  if (up.file !== null) up.title = ''
+  up.file = file
+}
 async function upload() {
+  if (!up.file || uploading.value) return
   uploading.value = true
   try {
     const d = await api.upload('/tender/docs/upload', up.file, { doc_type: up.doc_type, title: up.title || undefined })
     ElMessage.success(`已解析 ${d.clause_count} 条条款（★ ${d.star_count}）`)
-    up.file = null; up.title = ''; ub.value?.reset()
+    ub.value?.advance()
     await loadDocs()
     openDoc(d.id)
   } finally { uploading.value = false }

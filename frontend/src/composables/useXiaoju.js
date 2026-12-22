@@ -6,6 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { getToken, renewSession } from '@/api/client'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
+import { canRoster } from '@/views/hr/roster'
 import { taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
@@ -34,6 +35,9 @@ export function useXiaoju() {
   const importingProvider = ref('')
   const lastInstruction = ref('')
   const automaticMode = computed(() => catalog.value.runtime?.available)
+  const rosterOnly = computed(() => !automaticMode.value && canRoster(auth) &&
+    !!catalog.value.runtime?.features?.includes('roster_preview'))
+  const taskRefresh = new Map()
   const STATE_LABELS = { queued: '正在准备', running: '正在执行', stopping: '正在停止', succeeded: '已完成', partial: '部分完成', awaiting_confirmation: '等待你核对执行单', waiting_input: '等待授权或业务资料', waiting_admin: '等待公司管理员统一授权', failed: '未完成', cancelled: '已停止' }
   const TERMINAL = new Set(['succeeded', 'partial', 'awaiting_confirmation', 'waiting_input', 'waiting_admin', 'failed', 'cancelled'])
   const drafts = new Map()
@@ -58,6 +62,7 @@ export function useXiaoju() {
   const busy = computed(() => loading.value || restoring.value || chatting.value || working.value || testing.value || saving.value || executing.value || uploading.value)
   const input = ref('')
   const webSearch = ref(false)
+  const uploads = ref([])
   const messages = ref([])
   const conversations = ref([])
   const sessionId = ref('')
@@ -270,7 +275,7 @@ export function useXiaoju() {
     manualMode.value = false
     scrollDown()
     try {
-      if (automaticMode.value) {
+      if (automaticMode.value || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
         const payload = { message, web_search: search, reference: files.reference.value?.request, context: context.value,
           history: sessionId.value ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
           thinking: selectedThinking.value, action, attachment_ids: attachments.value.map(file => file.id),
@@ -283,7 +288,14 @@ export function useXiaoju() {
         if (outOfDate()) return
         pendingSend = null
         webSearch.value = false
-        messages.value[messages.value.length - 1].task_id = task.id
+        uploads.value = []
+        const submitted = messages.value[messages.value.length - 1]
+        submitted.task_id = task.id
+        if (task.personnel || task.roster_plan) {
+          submitted.text = attachments.value.length ? `核对员工档案（${attachments.value.length} 份附件）` : '核对员工档案（文字录入）'
+          submitted.attachments = []
+          lastInstruction.value = ''
+        }
         attachments.value = []
         files.reference.value = null
         trackTask(task)
@@ -527,23 +539,31 @@ export function useXiaoju() {
   }
   async function uploadFiles(files) {
     files = Array.from(files || [])
-    if (busy.value || !files.length || !automaticMode.value) return
-    if (files.length + attachments.value.length > 20) { ElMessage.warning('一次最多上传 20 个文件'); return }
-    if (files.some((file) => file.size > 50 * 1024 * 1024)) { ElMessage.warning('每个文件不能超过 50MB'); return }
+    if (busy.value || !files.length || !(automaticMode.value || rosterOnly.value)) return
+    if (rosterOnly.value && files.some(file => !/\.(xlsx|csv)$/i.test(file.name))) {
+      return ElMessage.warning('本地员工档案仅支持 XLSX 或 CSV 文件。')
+    }
+    if (files.length + attachments.value.length + uploads.value.filter(item => !files.includes(item.file)).length > 20) { ElMessage.warning('一次最多上传 20 个文件'); return }
     const generation = pollGeneration
-    const failed = []
+    const selected = files.map(file => ({ file, state: '等待上传' }))
+    uploads.value = [...uploads.value.filter(item => !files.includes(item.file)), ...selected]
     uploading.value = true
     try {
-      for (const file of files) {
-        if (generation !== pollGeneration) break
+      for (const item of uploads.value.filter(item => item.state === '等待上传')) {
+        if (generation !== pollGeneration) return
+        item.state = '上传中'
         try {
-          const uploaded = await api.upload('/assistant/business/files', file, {}, { silent: true })
-          if (generation === pollGeneration) attachments.value.push(uploaded)
-        } catch (error) { failed.push(file.name + '（' + (error.message || '上传失败') + '）') }
+          if (item.file.size > 50 * 1024 ** 2 || !item.file.size) throw new Error('文件为空或超过 50 MB')
+          const uploaded = await api.upload('/assistant/business/files', item.file, {}, { silent: true })
+          if (generation !== pollGeneration) return
+          attachments.value.push(uploaded)
+          uploads.value = uploads.value.filter(entry => entry !== item)
+        } catch (error) {
+          item.state = '上传失败'
+          item.error = error.message || '上传失败'
+        }
       }
-      if (failed.length && generation === pollGeneration) ElMessage.error('未能上传 ' + failed.join('、'))
-    }
-    finally { uploading.value = false }
+    } finally { uploading.value = false }
   }
   async function uploadBusinessFiles(event) {
     const files = Array.from(event.target.files || [])
@@ -561,6 +581,8 @@ export function useXiaoju() {
   async function handleDecision(decision, approved, id = execution.value?.id) {
     if (decision?.result) refreshBusiness([{ ...decision.result, reused: decision.reused }])
     if (!id) return
+    const generation = (taskRefresh.get(id) || 0) + 1
+    taskRefresh.set(id, generation)
     const current = id === execution.value?.id ? execution.value : taskCache[id]
     if (decision?.action) cardDrafts.delete(decision.action.id)
     if (decision?.action && current) {
@@ -568,7 +590,7 @@ export function useXiaoju() {
     }
     try {
       const updated = await api.get('/assistant/tasks/' + id, null, { silent: true })
-      if (updated.session_id !== sessionId.value) return
+      if (updated.session_id !== sessionId.value || generation !== taskRefresh.get(id)) return
       updateTask(updated)
     } catch { ElMessage.warning('暂时无法刷新回执，请重新打开小聚查看') }
     if (decision?.continuation_error) ElMessage.warning('上一步已完成，后续任务未启动。' + decision.continuation_error)
@@ -610,6 +632,7 @@ export function useXiaoju() {
     result.value = null
     activeKey.value = ''
     webSearch.value = false
+    uploads.value = []
     input.value = ''
     attachments.value = []
   }
@@ -672,7 +695,7 @@ export function useXiaoju() {
     fromPage.value = drawer ? route.fullPath : typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
     await loadCatalog()
     if (obsolete()) return
-    if (automaticMode.value || routeSessionId) {
+    if (automaticMode.value || rosterOnly.value || routeSessionId) {
       try {
         await refreshConversations().catch(() => {})
         if (obsolete()) return
@@ -723,11 +746,13 @@ export function useXiaoju() {
     }
   }
   function dispose() {
+    uploads.value = []
     initGeneration++
     detach()
     sessionRefresh++
     clearTimeout(backgroundTimer)
     drafts.clear()
+    taskRefresh.clear()
     cardDrafts.clear()
     stopBindTimers()
     if (bindObjectUrl) URL.revokeObjectURL(bindObjectUrl)
@@ -767,11 +792,13 @@ export function useXiaoju() {
     importingProvider,
     lastInstruction,
     automaticMode,
+    rosterOnly,
     STATE_LABELS,
     TERMINAL,
     busy,
     input,
     webSearch,
+    uploads,
     messages,
     conversations,
     sessionId,

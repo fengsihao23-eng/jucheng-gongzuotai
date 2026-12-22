@@ -50,7 +50,10 @@ def _visible_notifications(db: Session, p: Principal):
     refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
                       SysNotify.channel == "inapp", SysNotify.ref_type == "import_batch").distinct())
     visible_imports = [ref for ref in refs if kb_privacy.eligible_import_notice(db, p, ref)]
-    scoped_refs = ("import_batch", "kb_document", "ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
+    from app.services import hr_service
+    hr_kinds = ("hr_alert", "hr_monthly")
+    allowed_hr = [kind for kind in hr_kinds if hr_service.eligible_notice(p, kind)]
+    scoped_refs = (*hr_kinds, "import_batch", "kb_document", "ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
         key_projects.REF, key_projects.GENERAL_REF, key_projects.TEAM_REF, "biz_project", "milestone",
         "project_weekly", "morning_report", record_followups.NOTICE, collection_followups.REF_TYPE, collection_reminders.REF)
     visible_project = exists(select(OpsProject.id).where(
@@ -80,6 +83,7 @@ def _visible_notifications(db: Session, p: Principal):
     q = select(SysNotify).where(SysNotify.user_id == p.id, SysNotify.channel == "inapp", _current_milestones(db, p),
         or_(SysNotify.ref_type.is_(None) & (SysNotify.msg_type != "project_weekly"), ~SysNotify.ref_type.in_(scoped_refs),
             visible_project_task,
+            SysNotify.ref_type.in_(allowed_hr),
             (SysNotify.ref_type == "import_batch") & SysNotify.ref_id.in_(visible_imports),
             (SysNotify.ref_type == "kb_document") & SysNotify.ref_id.in_(visible_kb),
             SysNotify.ref_type.in_((key_projects.TEAM_REF, "biz_project", "project_weekly")) & visible_team_notice,

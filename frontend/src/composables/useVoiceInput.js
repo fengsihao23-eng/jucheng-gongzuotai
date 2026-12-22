@@ -82,6 +82,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
     if (!text?.trim()) return fail(session, NO_SPEECH)
     cancel()
     onFinalText?.(text.trim())
+    return true
   }
 
   function begin(session) {
@@ -105,7 +106,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       const result = await api.upload('/assistant/voice/transcribe', file, {}, {
         signal: session.controller.signal, silent: true, timeout: 90000,
       })
-      finish(session, result?.text)
+      return finish(session, result?.text)
     } catch (error) {
       if (session !== current) return
       fail(session, error.message || '语音转文字暂时不可用，请稍后重试。')
@@ -232,7 +233,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
         const channel = decoded.getChannelData(n)
         for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / decoded.numberOfChannels
       }
-      await transcribe(session, mono, decoded.sampleRate)
+      return await transcribe(session, mono, decoded.sampleRate)
     } catch {
       fail(session, '当前浏览器无法读取该录音，请改用 WAV 或 M4A 文件。')
     }

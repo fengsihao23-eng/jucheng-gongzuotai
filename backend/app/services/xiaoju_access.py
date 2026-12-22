@@ -23,7 +23,7 @@ _ALIASES = {
 
 
 def can_access(p):
-    return p.workbench_enabled and (not p.starter_access or p.has_menu("portal") or p.has_menu("xiaoju"))
+    return p.workbench_enabled and p.user.status == 1 and not p.user.is_deleted
 
 
 def require_access(p):

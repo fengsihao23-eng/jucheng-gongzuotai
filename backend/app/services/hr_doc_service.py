@@ -13,11 +13,11 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.permissions import COMPANY
-from app.core.response import BizError
+from app.core.response import BizError, forbidden
 from app.core.storage import file_brief, save_bytes
 from app.core.timeutil import today
 from app.models import HrDocument, HrEmployee, SysFile, SysUser
@@ -84,6 +84,30 @@ FIELD_LABELS = {
     "score": "满意度评分", "highlights": "亮点", "improvements": "改进项", "attendees": "参会人",
     "raw_text": "纪要原文", "skills": "关键技能", "education": "学历要求", "years": "工作年限",
 }
+
+
+RECRUIT_DOCUMENTS = ("jd", "offer")
+
+
+def document_scope(p):
+    """文书按目标员工当前归属过滤，招聘件及未绑定员工的公司文书须全公司范围。"""
+    from app.services.hr_service import visible_user_ids
+    scoped = HrDocument.target_user_id.in_(visible_user_ids(p))
+    if p.data_scope == "all":
+        scoped = or_(scoped, HrDocument.target_user_id.is_(None))
+    return and_(scoped, or_(
+        and_(p.has_section("hr", "docs"), HrDocument.doc_type.notin_(RECRUIT_DOCUMENTS)),
+        and_(p.has_section("hr", "recruit") and p.data_scope == "all", HrDocument.doc_type.in_(RECRUIT_DOCUMENTS))))
+
+
+def require_target(db, viewer, doc_type, user_id):
+    from app.services import hr_service
+    if doc_type in RECRUIT_DOCUMENTS:
+        hr_service.require_access(viewer, "recruit", company=True)
+    if (user_id is None or doc_type == "minutes") and viewer.data_scope != "all":
+        raise forbidden("请在可见范围内选择目标员工，公司文书需全公司权限")
+    if user_id is not None:
+        hr_service.require_target(db, viewer, user_id)
 
 
 def catalog() -> list[dict]:
@@ -576,13 +600,15 @@ def onboarding_pack(db: Session, params: dict, user_id: int | None = None, creat
     return {"package": doc_row(db, row, zf), "documents": docs, "risks": risks, "disclaimer": DISCLAIMER}
 
 
-def doc_row(db: Session, d: HrDocument, f: SysFile | None = None) -> dict:
+def doc_row(db: Session, d: HrDocument, f: SysFile | None = None, *, viewer=None) -> dict:
     f = f or (db.get(SysFile, d.file_id) if d.file_id else None)
     u = db.get(SysUser, d.target_user_id) if d.target_user_id else None
     c = db.get(SysUser, d.created_by) if d.created_by else None
     return {"id": d.id, "doc_type": d.doc_type, "type_name": DOC_TYPES.get(d.doc_type, {}).get("name", "入职资料包"),
             "title": d.title, "target_name": u.name if u else d.params.get("name"), "risk_count": len(d.risk_hints or []),
-            "risk_hints": d.risk_hints, "file": file_brief(f), "created_by": c.name if c else None, "created_at": d.created_at}
+            "risk_hints": d.risk_hints, "file": file_brief(f) if not viewer or viewer.can("hr:write") else None,
+            "created_by": c.name if c and (not viewer or viewer.data_scope == "all" or c.id == viewer.id) else None,
+            "created_at": d.created_at}
 
 
 # ---------------- 会议纪要行动项 ----------------

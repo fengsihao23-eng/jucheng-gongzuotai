@@ -1,5 +1,7 @@
 import { Calendar, Coin, Collection, DataAnalysis, EditPen, Files, List, Notebook, Reading, Search } from '@element-plus/icons-vue'
 
+import { canRoster, rosterPrompt } from '../hr/roster'
+
 export const officePrompts = [
   { title: '查资料', icon: Search, web: true, text: '请整理公开资料，优先核对权威来源，附发布日期和原文链接。\n主题：' },
   { title: '处理文件', icon: Files, text: '请阅读我提供的文件，提炼要点，列出关键数据、出处和待确认项。' },
@@ -13,6 +15,8 @@ export function officeSubject(text) {
 // 入口以用户当前能打开的页面和小聚实际开放的操作为准。项目成员有独立入口，
 // 不能只比较角色名称，也不能用一个业务菜单推断已获得另一个业务的权限。
 export function quickActions(auth, catalog, from, drawer = false) {
+  const roster = { title: '录入员工档案', desc: '导入登记表，核对后写入人事中心', icon: Files, text: rosterPrompt }
+  if (!catalog.runtime?.available && catalog.runtime?.features?.includes('roster_preview') && canRoster(auth)) return [roster]
   const allowed = new Set(catalog.business_operations || [])
   const has = (...ids) => ids.every(id => allowed.has(id))
   const path = (from || '').split(/[?#]/)[0]
@@ -44,13 +48,14 @@ export function quickActions(auth, catalog, from, drawer = false) {
   add('/performance', menu('performance') && has('performance.overview'), '业绩概览', '梳理本月业绩变化', DataAnalysis, '请根据本月业绩概览整理关键数据、变化和下一步建议。')
   add('/opportunities', menu('opportunities') && has('opportunities.list_'), '商机盘点', '汇总当前商机和跟进重点', List, '请按阶段整理当前商机，列出需要优先跟进的机会。')
   add('/profit', menu('profit') && has('reports.profit'), '项目利润排行', '按项目对比可见利润数据', DataAnalysis, '请查询本月我可见的项目利润，绘制排行图并注明统计口径。')
+  add('/service', service && has('service.register'), '登记工单', '核对故障描述后提交', List, '请登记一张客服工单，整理好之后等我确认。\n故障描述：')
   add('/service', service && has('cs_workbench.consult_summary', 'cs_workbench.consult_pending'), '日常咨询分析', '查看咨询分类和待处理记录', Collection, '请汇总本月日常咨询数量和类型，列出高频问题和待处理记录。')
   add('/service/xft', service && has('cs_workbench.xft_summary'), '校付通咨询', '查看本月咨询分布与变化', DataAnalysis, '请查询本月校付通咨询，按类别汇总成图表。')
   add('/service/performance', service && has('cs_workbench.performance'), '客服绩效', '核对本月客服指标与口径', DataAnalysis, '整理本月客服绩效，注明各项指标统计口径并导出 Excel。')
   add('/service', service && has('service.tickets'), '客服工单', '按类别梳理未完成工单', List, '请整理尚未完成的客服工单，列出问题类别和跟进重点。')
   add('/technical-orders', menu('technical_orders') && has('technical_orders.monthly_orders'), '技术工单', '汇总本月接单和完成情况', List, '请汇总我能查看的本月技术工单，列出接单和完成情况。')
   add('/hr', menu('hr') && has('hr.exceptions'), '考勤异常', '按异常类型汇总本月考勤', Calendar, '请统计本月考勤异常，按类型汇总并列出需要核实的事项。')
-  add('/hr', menu('hr') && has('hr.alerts'), '到期预警', '列出待处理的人事提醒', List, '请按日期整理待处理的人事到期预警。')
+  add('/hr', auth.hasSection('hr', 'alerts') && has('hr.alerts'), '到期预警', '列出待处理的人事提醒', List, '请按日期整理待处理的人事到期预警。')
   add('/journal', menu('journal') && has('journal.view'), '出纳日记账', '核对今日收支与余额', Coin, '请根据今天的出纳日记账汇总收支和余额，注明账目来源。')
   add('/expenses', menu('expenses') && has('expenses.list_expenses'), '报销汇总', '按类别整理本月报销记录', Coin, '请汇总本月已审批的报销记录，列出主要费用类别与金额。')
   add('/reports', menu('reports') && has('reports.list_reports'), '查找报表', '查看本月可用的报表', Reading, '请列出我能查看的本月报表、生成时间和对应期间。')
@@ -72,6 +77,7 @@ export function quickActions(auth, catalog, from, drawer = false) {
   const local = choices.filter(item => item.local)
   const other = choices.filter(item => !item.local)
   const ordered = drawer ? [...local, ...personal] : [...personal, ...local]
+  if (canRoster(auth)) ordered.unshift(roster)
   if (!drawer) ordered.unshift({ title: '分析文件', desc: '提取要点、核对多份资料', icon: Files, upload: true })
   return [...ordered, ...other, ...common].slice(0, drawer ? 3 : 4)
 }

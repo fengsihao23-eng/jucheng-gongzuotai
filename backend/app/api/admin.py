@@ -249,8 +249,8 @@ def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depe
     feedback_denial = operation_scope(db, target).feedback_denial if active else None
     if not u.workbench_enabled:
         access_notes.append("当前账号无法查看和使用工作台；请单独配置权限并开启工作台使用权限。")
-    if active and not xiaoju_enabled:
-        access_notes.append("基础账号可单独勾选「小聚」，也可随「工作台」开通。")
+    if xiaoju_enabled:
+        access_notes.append("小聚已启用，按本账号的业务权限办理。")
     if active and target.has_menu("operations") and "operations" not in runtime["menus"]:
         access_notes.append("尚未加入运营项目，侧栏暂时隐藏运营入口。可在个人权限中明确勾选该菜单。")
     if active and ops.can_manage_all(target) and target.sections is not None and "operations" in target.sections:

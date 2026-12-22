@@ -451,15 +451,27 @@ def summarize(db: Session, period: str) -> list[HrAttendanceSummary]:
     return rows
 
 
-def summary_rows(db: Session, period: str, user_id: int | None = None) -> list[dict]:
+def _visible_ids(viewer):
+    from app.services.hr_service import visible_user_ids
+    return visible_user_ids(viewer)
+
+
+def full_export(viewer):
+    return viewer is None or (viewer.has_section("hr", "attendance")
+                              and viewer.data_scope == "all" and viewer.can("hr:attendance"))
+
+
+def summary_rows(db: Session, period: str, user_id: int | None = None, *, viewer=None) -> list[dict]:
     rule = get_rule(db)
     start, end = month_range(period)
-    q = select(HrAttendanceSummary).where(HrAttendanceSummary.period == period)
-    if user_id:
+    q = select(HrAttendanceSummary).where(HrAttendanceSummary.period == period,
+                                           HrAttendanceSummary.user_id.in_(_visible_ids(viewer)))
+    if user_id is not None:
         q = q.where(HrAttendanceSummary.user_id == user_id)
     sums = db.scalars(q).all()
     users = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_([s.user_id for s in sums])))}
-    recs = db.scalars(select(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end))).all()
+    recs = db.scalars(select(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end),
+                                                       HrAttendanceRecord.user_id.in_(users))).all()
     actual, absent_days = Counter(), defaultdict(lambda: D0)
     for r in recs:
         if r.check_in or r.check_out:
@@ -482,12 +494,13 @@ def summary_rows(db: Session, period: str, user_id: int | None = None) -> list[d
 
 
 def exception_rows(db: Session, period: str, user_id: int | None = None, types: list[str] | None = None,
-                   include_info: bool = False) -> list[dict]:
+                   include_info: bool = False, *, viewer=None) -> list[dict]:
     """异常清单（默认只含迟到/早退/缺卡/旷工；include_info=True 时含请假/加班）。"""
     start, end = month_range(period)
     q = select(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end),
-                                         HrAttendanceRecord.exception_type.is_not(None))
-    if user_id:
+                                         HrAttendanceRecord.exception_type.is_not(None),
+                                         HrAttendanceRecord.user_id.in_(_visible_ids(viewer)))
+    if user_id is not None:
         q = q.where(HrAttendanceRecord.user_id == user_id)
     recs = db.scalars(q.order_by(HrAttendanceRecord.work_date, HrAttendanceRecord.user_id)).all()
     users = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_({r.user_id for r in recs})))}
@@ -507,31 +520,33 @@ def exception_rows(db: Session, period: str, user_id: int | None = None, types: 
                     "check_out": r.check_out.strftime("%H:%M") if r.check_out else None,
                     "types": ts, "late_minutes": r.late_minutes, "early_minutes": r.early_minutes,
                     "overtime_hours": r.overtime_hours, "leave_type": r.leave_type, "leave_hours": r.leave_hours,
-                    "source_row": r.source_row})
+                    "source_row": r.source_row if full_export(viewer) else None})
     return out
 
 
 # ---------------- 跨表核对 ----------------
-def active_employees(db: Session, on: date, *, since: date | None = None) -> list[HrEmployee]:
+def active_employees(db: Session, on: date, *, since: date | None = None, viewer=None) -> list[HrEmployee]:
     """on 当日在职（或 since~on 期间任意一天在职）的员工。"""
     since = since or on
-    emps = db.scalars(select(HrEmployee)).all()
+    emps = db.scalars(select(HrEmployee).where(HrEmployee.user_id.in_(_visible_ids(viewer)))).all()
     return [e for e in emps if e.hire_date <= on and (e.leave_date is None or e.leave_date >= since)
             and e.user and not e.user.is_deleted]
 
 
 def crosscheck(db: Session, period: str, unknown: list[dict] | None = None,
-               approvals: dict | None = None) -> list[dict]:
+               approvals: dict | None = None, *, viewer=None) -> list[dict]:
     """考勤 × 花名册 × 请假审批 比对。返回问题项 [{kind, name, message, ...}]。"""
     rule = get_rule(db)
     start, end = month_range(period)
     pend = _period_end(period)
-    recs = db.scalars(select(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end))).all()
+    ids = _visible_ids(viewer)
+    recs = db.scalars(select(HrAttendanceRecord).where(HrAttendanceRecord.work_date.between(start, end),
+                                                       HrAttendanceRecord.user_id.in_(ids))).all()
     by_user = defaultdict(list)
     for r in recs:
         by_user[r.user_id].append(r)
     out: list[dict] = []
-    emps = active_employees(db, pend, since=start)
+    emps = active_employees(db, pend, since=start, viewer=viewer)
     emp_by_uid = {e.user_id: e for e in emps}
     for e in emps:
         u = e.user
@@ -542,14 +557,14 @@ def crosscheck(db: Session, period: str, unknown: list[dict] | None = None,
             out.append({"kind": "no_punch", "user_id": u.id, "name": u.name, "dept_name": u.department.name if u.department else "",
                         "message": f"{u.name}：花名册在职，但本期 {len(need)} 个工作日均无考勤记录"})
     grouped: dict[tuple, list] = defaultdict(list)
-    for x in unknown or []:
+    for x in (unknown or []) if full_export(viewer) else []:
         grouped[(x.get("name") or "", x.get("account") or "")].append(x)
     for (name, acct), xs in grouped.items():
         rows_ = [x.get("row") for x in xs]
         out.append({"kind": "not_in_roster", "name": name, "account": acct, "row": rows_[0], "rows": rows_,
                     "message": f"打卡人「{name or acct}」不在员工花名册（{len(xs)} 条打卡，第 {'、'.join(map(str, rows_[:5]))} 行）"})
     # 离职后仍有打卡
-    all_emps = {e.user_id: e for e in db.scalars(select(HrEmployee)).all()}
+    all_emps = {e.user_id: e for e in db.scalars(select(HrEmployee).where(HrEmployee.user_id.in_(ids)))}
     for uid, rs in by_user.items():
         e = all_emps.get(uid)
         if e and e.leave_date:
@@ -568,16 +583,17 @@ def crosscheck(db: Session, period: str, unknown: list[dict] | None = None,
                             "date": r.work_date.isoformat(),
                             "message": f"{r.work_date} 全天{r.leave_type}，但上下班均有打卡，请核实审批单"})
     # 企微请假审批（若已接入 leave 模板）与考勤表审批列比对
-    sp = db.scalars(select(SyncWecomApproval).where(SyncWecomApproval.template_key == "leave",
-                                                    SyncWecomApproval.status == 2)).all()
-    for a in sp:
+    sp = db.execute(select(SyncWecomApproval, SysUser.id).join(
+        SysUser, SysUser.wecom_userid == SyncWecomApproval.applicant_userid).where(
+            SyncWecomApproval.template_key == "leave", SyncWecomApproval.status == 2, SysUser.id.in_(ids)))
+    for a, applicant_id in sp:
         det = a.detail or {}
         d = _parse_date(det.get("leave_date") or det.get("开始时间"))
         if not d or not (start <= d <= end):
             continue
-        has = any(r.work_date == d and r.leave_hours for r in by_user.get(a.applicant_id, []))
+        has = any(r.work_date == d and r.leave_hours for r in by_user.get(applicant_id, []))
         if not has:
-            out.append({"kind": "approval_missing", "user_id": a.applicant_id, "date": d.isoformat(),
+            out.append({"kind": "approval_missing", "user_id": applicant_id, "date": d.isoformat(),
                         "message": f"企微请假审批 {a.sp_no} 已通过，但考勤表当日无请假记录"})
     return out
 
@@ -661,7 +677,7 @@ CROSS_LABELS = {"no_punch": "在职无打卡", "not_in_roster": "打卡人不在
 
 
 # ---------------- MCP 复用 ----------------
-def attendance_summary(db: Session, period: str | None = None) -> dict:
+def attendance_summary(db: Session, period: str | None = None, *, viewer=None) -> dict:
     """MCP hr.attendance_summary：考勤汇总表 + 异常清单 + 人力分析摘要。"""
     from app.core.timeutil import prev_month
     period = period or prev_month(f"{today():%Y-%m}")
@@ -670,30 +686,35 @@ def attendance_summary(db: Session, period: str | None = None) -> dict:
     imp = latest_import(db, period)
     if not imp:
         raise BizError(40401, f"{period} 尚未导入考勤，请先在人事中心「考勤核对」上传企微考勤导出文件，或从企业微信打卡拉取")
-    rows = summary_rows(db, period)
-    excs = exception_rows(db, period)
-    first = db.scalar(select(HrAttendanceSummary).where(HrAttendanceSummary.period == period).limit(1))
-    f = db.get(SysFile, first.report_file_id) if first and first.report_file_id else None
-    if f is None:
-        f = export_summary(db, period)
+    rows = summary_rows(db, period, viewer=viewer)
+    if not rows and viewer and viewer.data_scope != "all":
+        raise BizError(40401, "当前范围没有该月考勤")
+    excs = exception_rows(db, period, viewer=viewer)
+    full = full_export(viewer)
+    f = None
+    if full:
+        first = db.scalar(select(HrAttendanceSummary).where(HrAttendanceSummary.period == period).limit(1))
+        f = db.get(SysFile, first.report_file_id) if first and first.report_file_id else None
+        if f is None:
+            f = export_summary(db, period)
     tot = {k: sum(r[k] for r in rows) for k in ("late_times", "early_times", "missing_times", "absent_times")}
     tot["overtime_hours"] = sum((r["overtime_hours"] for r in rows), D0)
     tot["leave_days"] = sum((r["leave_days"] for r in rows), D0)
     top = sorted(rows, key=lambda r: -r["abnormal"])[:5]
-    cross = [x for x in imp.errors if x.get("kind") != "row_error"]
+    cross = ([x for x in imp.errors if x.get("kind") != "row_error"] if full else
+             crosscheck(db, period, viewer=viewer))
     lines = [f"{period} 考勤核对：{len(rows)} 人，迟到 {tot['late_times']} 次、早退 {tot['early_times']} 次、"
              f"缺卡 {tot['missing_times']} 次、旷工 {tot['absent_times']} 次；请假 {tot['leave_days']} 天，加班 {tot['overtime_hours']} 小时。"]
     if top and top[0]["abnormal"]:
         lines.append("异常较多：" + "、".join(f"{r['name']}（{r['abnormal']} 次）" for r in top if r["abnormal"]) + "。")
     if cross:
         lines.append(f"跨表核对发现 {len(cross)} 项待核实（如{cross[0]['message']}）。")
-    try:
+    if viewer is None or (viewer.data_scope == "all" and viewer.has_section("hr", "analysis")):
         from app.services import hr_service
         lines.append(hr_service.analysis_brief(db, period))
-    except Exception:  # noqa: BLE001
-        pass
     return {"period": period, "summary_rows": rows, "exceptions": excs, "crosscheck": cross, "totals": tot,
             "analysis": "\n".join(lines), "file": file_brief(f),
             "import": {"id": imp.id, "filename": imp.filename, "total_rows": imp.total_rows,
                        "exception_rows": imp.exception_rows,
-                       "row_errors": [x for x in imp.errors if x.get("kind") == "row_error"]}}
+                       "row_errors": [x for x in imp.errors if x.get("kind") == "row_error"]} if full else
+                      {"id": None, "filename": None, "total_rows": None, "exception_rows": len(excs), "row_errors": []}}

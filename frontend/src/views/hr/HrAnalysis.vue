@@ -9,7 +9,7 @@
         </div>
         <div class="jc-row">
           <FileLink v-if="ppt" :file="ppt" />
-          <el-button v-if="auth.can('hr:write')" type="primary" :loading="building" @click="buildPpt">生成月度人力分析 PPT</el-button>
+          <el-button v-if="canExport" type="primary" :loading="building" @click="buildPpt">生成月度人力分析 PPT</el-button>
         </div>
       </div>
     </Panel>
@@ -17,8 +17,8 @@
       <div class="jc-grid c4">
         <Kpi label="满编率" :value="(a.headcount.rate * 100).toFixed(1)" unit="%" :hint="`实际 ${a.headcount.actual} / 编制 ${a.headcount.planned}`" :progress="a.headcount.rate" />
         <Kpi label="年度离职率" :value="(a.turnover.year.leave_rate * 100).toFixed(1)" unit="%" :hint="`入职 ${a.turnover.year.hires} · 离职 ${a.turnover.year.leaves} · 平均在职 ${a.turnover.year.avg_headcount}`" />
-        <Kpi label="人均回款" :value="wanNum(a.efficiency.per_capita_payment)" unit="万" :hint="`${a.efficiency.year} 年回款 ${wan(a.efficiency.payment_total)}`" />
-        <Kpi label="人均签约额" :value="wanNum(a.efficiency.per_capita_sign)" unit="万" :hint="`${a.efficiency.year} 年签约 ${wan(a.efficiency.sign_total)}`" />
+        <Kpi v-if="a.efficiency.available !== false" label="人均回款" :value="wanNum(a.efficiency.per_capita_payment)" unit="万" :hint="`${a.efficiency.year} 年回款 ${wan(a.efficiency.payment_total)}`" />
+        <Kpi v-if="a.efficiency.available !== false" label="人均签约额" :value="wanNum(a.efficiency.per_capita_sign)" unit="万" :hint="`${a.efficiency.year} 年签约 ${wan(a.efficiency.sign_total)}`" />
       </div>
       <div class="jc-grid c2">
         <Panel title="编制 vs 实际"><Chart :option="hcOpt" height="300px" /></Panel>
@@ -45,6 +45,8 @@ import { baseGrid } from '@/utils/chart'
 import { wan, wanNum } from '@/utils/format'
 
 const auth = useAuth()
+const canExport = computed(() => auth.profile?.data_scope === 'all' && auth.can('hr:write') &&
+  auth.hasSection('hr', 'alerts') && auth.hasSection('hr', 'attendance'))
 const period = ref(dayjs().subtract(1, 'month').format('YYYY-MM'))
 const a = ref(null)
 const ppt = ref(null)

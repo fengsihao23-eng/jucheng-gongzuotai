@@ -5,8 +5,8 @@
       <template #extra>
         <el-segmented v-model="status" :options="[{ label: '待处理', value: 'pending' }, { label: '已处理', value: 'handled' }, { label: '全部', value: 'all' }]" @change="load" />
         <span class="jc-muted jc-small">提前量：合同 {{ rule.contract_lead_days }} 天 · 试用期 {{ rule.probation_lead_days }} 天</span>
-        <el-button v-if="canWrite" @click="ruleOpen = true">配置提前量</el-button>
-        <el-button v-if="canWrite" type="primary" :loading="scanning" @click="scan">立即扫描并通知</el-button>
+        <el-button v-if="canManage" @click="ruleOpen = true">配置提前量</el-button>
+        <el-button v-if="canManage" type="primary" :loading="scanning" @click="scan">立即扫描并通知</el-button>
       </template>
       <el-table :data="items" :row-class-name="({ row }) => (!row.handled && row.days_left <= 7 ? 'is-alert' : '')" @row-contextmenu="alertMenu">
         <el-table-column prop="employee_no" label="工号" width="90" />
@@ -32,7 +32,7 @@
         <el-table-column v-if="canWrite" label="" width="150" align="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openHandle(row)">{{ row.handled ? '备注' : '处理' }}</el-button>
-            <el-button v-if="row.alert_type === 'contract'" link @click="toDoc(row)">续签合同</el-button>
+            <el-button v-if="row.alert_type === 'contract' && auth.hasSection('hr','docs')" link @click="toDoc(row)">续签合同</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -76,6 +76,7 @@ import { useAuth } from '@/store/auth'
 const auth = useAuth()
 const router = useRouter()
 const canWrite = computed(() => auth.can('hr:write'))
+const canManage = computed(() => canWrite.value && auth.profile?.data_scope === 'all')
 const alertMenu = rowDeletion(row => auth.canDelete('hr:write') && recordRemoval('hr-alert', row.id, row.name, load, { title: '删除人事预警' }))
 const status = ref('pending')
 const items = ref([])

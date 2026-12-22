@@ -31,7 +31,7 @@ async function fixture({ width = 1300, menus = [], operations = ops, profile = {
     const ok = data => r.fulfill({ json: { code: 0, data } })
     if (endpoint === '/auth/me') return ok({ id: 1, name: '测试同事', buttons: [], ...profile,
       menus: state === 'starter' ? ['imports'] : state === 'staff' ? ['portal'] : menus,
-      permission_revision: 'test-' + revision, starter_access: state === 'starter' })
+      permission_revision: 'test-' + revision, starter_access: state === 'starter', workbench_enabled: state !== 'disabled' })
     if (endpoint === '/assistant/catalog') return ok({
       business_operations: state === 'staff' ? ['notify.my_notifications'] : operations, connectors: [{ name: '企业微信', key: 'wecom', can_configure: false, state_label: '演示模式' }],
       runtime: { available: true, model: '本地模型', thinking: 'high' },
@@ -155,6 +155,9 @@ try {
     await card.waitFor()
     check(await editor.inputValue() === '原权限测试反馈', name + '恢复权限重新读取卡片，不恢复旧草稿')
     await refresh('starter')
+    await page.locator(compact ? '.dr-chip' : '.hero .card').first().waitFor()
+    check(!await card.count() && await access.isVisible() && !(await f.titles()).includes('梳理待办'), name + '启用的基础账号保留小聚，不增加运营入口')
+    await refresh('disabled')
     if (compact) await page.locator('.xj-entry-group').waitFor({ state: 'detached' })
     else await page.waitForURL(web + '/403')
     check(!await card.count() && !await access.count() && !await page.locator('.dr-shell,.xj-entry-group,.xj').count() && !actions, name + '失去入口权限后移除对话与确认单，未执行写入')

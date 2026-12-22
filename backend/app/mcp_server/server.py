@@ -415,7 +415,8 @@ def t_attendance(db, p, period: str | None = None):
     from app.core.timeutil import month_of, prev_month, today
     from app.services import hr_service
     period = period or prev_month(month_of(today()))
-    r = hr_service.attendance_summary(db, period)
+    hr_service.require_access(p, "attendance")
+    r = hr_service.attendance_summary(db, period, viewer=p)
     f = r.get("file")
     return {"summary": r.get("analysis"), "data": {k: v for k, v in r.items() if k not in ("file",)},
             "files": _files(f["id"] if isinstance(f, dict) else f) if f else []}

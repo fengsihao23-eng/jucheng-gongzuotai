@@ -423,8 +423,10 @@ def _(c: Ctx):
 @card("hr_attendance", "metric", "考勤异常待核对", menu="hr")
 def _(c: Ctx):
     from app.models import HrAttendanceRecord
+    from app.services.hr_service import visible_user_ids
     ms = c.T.replace(day=1)
     n = c.db.scalar(select(func.count()).select_from(HrAttendanceRecord).where(
+        HrAttendanceRecord.user_id.in_(visible_user_ids(c.p)),
         HrAttendanceRecord.work_date >= ms, HrAttendanceRecord.exception_type.is_not(None),
         HrAttendanceRecord.exception_type != "")) or 0
     return {"value": n, "unit": "条", "hint": "本月考勤异常（迟到/缺卡/旷工等）", "to": {"path": "/hr", "query": {"tab": "attendance"}}}
@@ -433,11 +435,12 @@ def _(c: Ctx):
 @card("hr_alerts", "reminder", "合同 / 试用期到期预警", menu="hr")
 def _(c: Ctx):
     from app.models import HrEmployee, SysUser
+    from app.services.hr_service import visible_user_ids
     rule = dict_service.get(c.db, "alert_rule", "hr") or {}
     cl, pl = int(rule.get("contract_lead_days", 30)), int(rule.get("probation_lead_days", 15))
     items = []
     for e, u in c.db.execute(select(HrEmployee, SysUser).join(SysUser, SysUser.id == HrEmployee.user_id)
-                             .where(SysUser.status == 1)).all():
+                             .where(SysUser.status == 1, HrEmployee.user_id.in_(visible_user_ids(c.p)))).all():
         if e.contract_end_date and 0 <= (e.contract_end_date - c.T).days <= cl:
             items.append({"text": f"{u.name} 劳动合同 {e.contract_end_date:%m-%d} 到期", "level": "warn",
                           "days": (e.contract_end_date - c.T).days})
@@ -459,9 +462,14 @@ def _(c: Ctx):
 
 @card("hr_entry", "shortcut", "快捷入口", menu="hr")
 def _(c: Ctx):
-    return {"items": [{"label": "考勤导入", "desc": "月度考勤汇总", "to": {"path": "/hr", "query": {"tab": "attendance"}}},
-                      {"label": "入职资料包", "desc": "文书生成", "to": {"path": "/hr", "query": {"tab": "docs"}}},
-                      {"label": "汇报提交", "desc": "周报月报提交率", "to": {"path": "/submissions"}}]}
+    items = []
+    if c.p.has_section("hr", "attendance"):
+        items.append({"label": "考勤核对", "desc": "月度考勤汇总", "to": {"path": "/hr", "query": {"tab": "attendance"}}})
+    if c.p.has_section("hr", "docs") and c.p.can("hr:write"):
+        items.append({"label": "入职资料包", "desc": "文书生成", "to": {"path": "/hr", "query": {"tab": "docs"}}})
+    if c.p.has_menu("submissions"):
+        items.append({"label": "汇报提交", "desc": "周报月报提交率", "to": {"path": "/submissions"}})
+    return {"items": items}
 
 
 # ---------- 项目部 ----------
@@ -679,6 +687,10 @@ def cards(p: Principal = Depends(require_menu("portal")), db: Session = Depends(
         d = CARDS[x["key"]]
         if not _menu_ok(p, d["menu"]):
             continue
+        if d["menu"] == "hr":
+            section = {"hr_attendance": "attendance", "hr_alerts": "alerts", "hr_recruit_funnel": "recruit"}.get(x["key"])
+            if section and (not p.has_section("hr", section) or section == "recruit" and p.data_scope != "all"):
+                continue
         item = {"key": x["key"], "type": d["type"], "title": x.get("title") or d["title"],
                 "span": x.get("span") or d["span"], "hidden": x["key"] in hidden}
         if not item["hidden"]:

@@ -4,7 +4,7 @@
 """
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
@@ -13,7 +13,7 @@ from app.core.deps import Principal, client_ip, get_principal, require_button, r
 from app.core.response import BizError, ok
 from app.core.storage import file_brief
 from app.core.timeutil import prev_month, today
-from app.models import HrAttendanceImport, HrCandidate, HrContractAlert, HrDocument, HrEmployee, SysFile
+from app.models import HrAttendanceImport, HrAttendanceSummary, HrCandidate, HrContractAlert, HrDocument, HrEmployee, SysFile
 from app.services import attendance_service as att
 from app.services import dict_service, hr_doc_service, hr_service, recruit_service
 
@@ -25,21 +25,30 @@ def _period(period: str | None) -> str:
     return period or prev_month(f"{today():%Y-%m}")
 
 
-def _need(p: Principal, button: str) -> None:
-    if not p.can(button):
-        raise BizError(40301, "无此操作权限")
+def _access(section, action=None, *, company=False):
+    def check(p: Principal = HR, _=Depends(require_button(action)) if action else HR):
+        return hr_service.require_access(p, section, company=company)
+    return Depends(check)
+
+
+def _personal(p: Principal = Depends(get_principal)):
+    # 未配置人事中心的普通员工仍可查看本人的信息。显式关闭自助分区则遵守配置。
+    if p.sections and "hr" in p.sections and "qa" not in p.sections["hr"]:
+        raise BizError(40301, "未授权员工自助答疑")
+    return p
 
 
 # ================= 概览 / 花名册 =================
 @router.get("/overview")
-def overview(p: Principal = HR, db: Session = Depends(get_db)):
-    return ok(hr_service.overview(db))
+def overview(p: Principal = _access("overview"), db: Session = Depends(get_db)):
+    return ok(hr_service.overview(db, viewer=p))
 
 
 @router.get("/employees")
-def employees(keyword: str = "", p: Principal = HR, db: Session = Depends(get_db)):
+def employees(keyword: str = "", p: Principal = _access("employees"), db: Session = Depends(get_db)):
     rows = []
-    for e in db.scalars(select(HrEmployee).order_by(HrEmployee.employee_no)).all():
+    q = select(HrEmployee).where(HrEmployee.user_id.in_(hr_service.visible_user_ids(p)))
+    for e in db.scalars(q.order_by(HrEmployee.employee_no)):
         u = e.user
         if not u or u.is_deleted or (keyword and keyword not in u.name and keyword not in u.wecom_userid):
             continue
@@ -54,13 +63,13 @@ def employees(keyword: str = "", p: Principal = HR, db: Session = Depends(get_db
 
 # ================= 考勤 =================
 @router.get("/attendance/rule")
-def get_rule(p: Principal = HR, db: Session = Depends(get_db)):
+def get_rule(p: Principal = _access("attendance"), db: Session = Depends(get_db)):
     rule = att.get_rule(db)
     return ok({"rule": rule, "labels": att.RULE_LABELS, "text": att.rule_text(rule), "template": att.get_template(db)})
 
 
 @router.put("/attendance/rule")
-def put_rule(body: dict = Body(...), request: Request = None, p: Principal = Depends(require_button("hr:attendance")),
+def put_rule(body: dict = Body(...), request: Request = None, p: Principal = _access("attendance", "hr:attendance", company=True),
              db: Session = Depends(get_db)):
     before = att.get_rule(db)
     rule = att.put_rule(db, body.get("rule", body))
@@ -70,7 +79,7 @@ def put_rule(body: dict = Body(...), request: Request = None, p: Principal = Dep
 
 
 @router.put("/attendance/template")
-def put_template(body: dict = Body(...), p: Principal = Depends(require_button("hr:attendance")),
+def put_template(body: dict = Body(...), p: Principal = _access("attendance", "hr:attendance", company=True),
                  db: Session = Depends(get_db)):
     before = att.get_template(db)
     cols = body.get("columns") or {}
@@ -85,7 +94,7 @@ def put_template(body: dict = Body(...), p: Principal = Depends(require_button("
 
 @router.post("/attendance/import")
 async def import_attendance(file: UploadFile = File(...), period: str | None = Form(None), request: Request = None,
-                            p: Principal = Depends(require_button("hr:attendance")), db: Session = Depends(get_db)):
+                            p: Principal = _access("attendance", "hr:attendance", company=True), db: Session = Depends(get_db)):
     content = await file.read()
     if not content:
         raise BizError(40001, "文件为空")
@@ -93,12 +102,12 @@ async def import_attendance(file: UploadFile = File(...), period: str | None = F
     log_op(db, p.id, "hr.attendance_import", "hr_attendance_import", imp.id,
            after={"period": imp.period, "filename": imp.filename, "rows": imp.total_rows}, ip=client_ip(request))
     db.commit()
-    return ok(att.attendance_summary(db, imp.period))
+    return ok(att.attendance_summary(db, imp.period, viewer=p))
 
 
 @router.post("/attendance/pull-wecom")
 def pull_wecom_attendance(period: str = Body(embed=True), request: Request = None,
-                          p: Principal = Depends(require_button("hr:attendance")),
+                          p: Principal = _access("attendance", "hr:attendance", company=True),
                           db: Session = Depends(get_db)):
     """从企业微信打卡拉取本期原始记录，替代手工导出 Excel。"""
     from app.services import wecom_checkin_service
@@ -107,11 +116,11 @@ def pull_wecom_attendance(period: str = Body(embed=True), request: Request = Non
            after={"period": period, "records": result["records"], "exception_rows": result["exception_rows"]},
            ip=client_ip(request))
     db.commit()
-    return ok({**att.attendance_summary(db, period), "pull": result})
+    return ok({**att.attendance_summary(db, period, viewer=p), "pull": result})
 
 
 @router.post("/attendance/recheck")
-def recheck(period: str = Body(embed=True), p: Principal = Depends(require_button("hr:attendance")),
+def recheck(period: str = Body(embed=True), p: Principal = _access("attendance", "hr:attendance", company=True),
             db: Session = Depends(get_db)):
     r = att.recheck(db, period)
     log_op(db, p.id, "hr.attendance_recheck", "hr_attendance", period, after={"exception_rows": r["exception_rows"]})
@@ -120,7 +129,13 @@ def recheck(period: str = Body(embed=True), p: Principal = Depends(require_butto
 
 
 @router.get("/attendance/periods")
-def periods(p: Principal = HR, db: Session = Depends(get_db)):
+def periods(p: Principal = _access("attendance"), db: Session = Depends(get_db)):
+    if not att.full_export(p):
+        a = HrAttendanceSummary
+        rows = db.execute(select(a.period, func.sum(a.late_times + a.early_times + a.missing_times + a.absent_times))
+                          .where(a.user_id.in_(hr_service.visible_user_ids(p))).group_by(a.period).order_by(a.period.desc()))
+        return ok([{"period": period, "import_id": None, "filename": None, "total_rows": None,
+                    "exception_rows": count, "created_at": None, "source": None} for period, count in rows])
     rows = db.scalars(select(HrAttendanceImport).order_by(HrAttendanceImport.id.desc())).all()
     seen, out = set(), []
     for r in rows:
@@ -134,31 +149,31 @@ def periods(p: Principal = HR, db: Session = Depends(get_db)):
 
 
 @router.get("/attendance/summary")
-def summary(period: str | None = None, p: Principal = HR, db: Session = Depends(get_db)):
-    return ok(att.attendance_summary(db, _period(period)))
+def summary(period: str | None = None, p: Principal = _access("attendance"), db: Session = Depends(get_db)):
+    return ok(att.attendance_summary(db, _period(period), viewer=p))
 
 
 @router.get("/attendance/exceptions")
-def exceptions(period: str | None = None, type: str = "", include_info: bool = False, p: Principal = HR,
+def exceptions(period: str | None = None, type: str = "", include_info: bool = False, p: Principal = _access("attendance"),
                db: Session = Depends(get_db)):
     types = [t for t in type.split(",") if t]
-    return ok(att.exception_rows(db, _period(period), types=types or None, include_info=include_info))
+    return ok(att.exception_rows(db, _period(period), types=types or None, include_info=include_info, viewer=p))
 
 
 @router.get("/attendance/crosscheck")
-def crosscheck(period: str | None = None, p: Principal = HR, db: Session = Depends(get_db)):
+def crosscheck(period: str | None = None, p: Principal = _access("attendance"), db: Session = Depends(get_db)):
     period = _period(period)
-    imp = att.latest_import(db, period)
+    imp = att.latest_import(db, period) if att.full_export(p) else None
     stored = [{"name": x.get("name"), "account": x.get("account"), "row": r}
               for x in (imp.errors if imp else []) if x.get("kind") == "not_in_roster"
               for r in (x.get("rows") or [x.get("row")])]
-    live = att.crosscheck(db, period, unknown=stored)
+    live = att.crosscheck(db, period, unknown=stored, viewer=p)
     return ok({"period": period, "items": live, "labels": att.CROSS_LABELS,
                "row_errors": [x for x in (imp.errors if imp else []) if x.get("kind") == "row_error"]})
 
 
 @router.get("/attendance/export")
-def export(period: str | None = None, request: Request = None, p: Principal = HR, db: Session = Depends(get_db)):
+def export(period: str | None = None, request: Request = None, p: Principal = _access("attendance", "hr:attendance", company=True), db: Session = Depends(get_db)):
     period = _period(period)
     if not att.latest_import(db, period):
         raise BizError(40401, f"{period} 尚未导入考勤")
@@ -170,14 +185,17 @@ def export(period: str | None = None, request: Request = None, p: Principal = HR
 
 # ================= 人力分析 =================
 @router.get("/analysis")
-def analysis(period: str | None = None, p: Principal = HR, db: Session = Depends(get_db)):
-    return ok(hr_service.analysis(db, period or f"{today():%Y-%m}"))
+def analysis(period: str | None = None, p: Principal = _access("analysis"), db: Session = Depends(get_db)):
+    return ok(hr_service.analysis(db, period or f"{today():%Y-%m}", viewer=p))
 
 
 @router.post("/analysis/ppt")
 def analysis_ppt(period: str | None = Body(None, embed=True), request: Request = None,
-                 p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+                 p: Principal = _access("analysis", "hr:write", company=True), db: Session = Depends(get_db)):
     period = _period(period)
+    # PPT 同时包含考勤异常人员、合同预警与分析，下载时也复核这些分区。
+    hr_service.require_access(p, "attendance")
+    hr_service.require_access(p, "alerts")
     f = hr_service.build_ppt(db, period, p.id)
     log_op(db, p.id, "hr.analysis_ppt", "report", f.id, after={"period": period}, ip=client_ip(request))
     db.commit()
@@ -186,12 +204,12 @@ def analysis_ppt(period: str | None = Body(None, embed=True), request: Request =
 
 # ================= 到期预警 =================
 @router.get("/alerts")
-def alerts(status: str = "pending", p: Principal = HR, db: Session = Depends(get_db)):
-    return ok({"rule": hr_service.alert_rule(db), "items": hr_service.alert_rows(db, status)})
+def alerts(status: str = "pending", p: Principal = _access("alerts"), db: Session = Depends(get_db)):
+    return ok({"rule": hr_service.alert_rule(db), "items": hr_service.alert_rows(db, status, viewer=p)})
 
 
 @router.post("/alerts/scan")
-def alerts_scan(notify: bool = Body(True, embed=True), p: Principal = Depends(require_button("hr:write")),
+def alerts_scan(notify: bool = Body(True, embed=True), p: Principal = _access("alerts", "hr:write", company=True),
                 db: Session = Depends(get_db)):
     r = hr_service.scan_alerts(db, notify=notify)
     db.commit()
@@ -199,7 +217,7 @@ def alerts_scan(notify: bool = Body(True, embed=True), p: Principal = Depends(re
 
 
 @router.put("/alerts/rule")
-def alerts_rule(body: dict = Body(...), request: Request = None, p: Principal = Depends(require_button("hr:write")),
+def alerts_rule(body: dict = Body(...), request: Request = None, p: Principal = _access("alerts", "hr:write", company=True),
                 db: Session = Depends(get_db)):
     before = hr_service.alert_rule(db)
     rule = dict(before)
@@ -219,8 +237,9 @@ def alerts_rule(body: dict = Body(...), request: Request = None, p: Principal = 
 
 @router.put("/alerts/{alert_id}")
 def alert_handle(alert_id: int, handled: bool = Body(True, embed=True), note: str | None = Body(None, embed=True),
-                 p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+                 p: Principal = _access("alerts", "hr:write"), db: Session = Depends(get_db)):
     a = get_or_404(db, HrContractAlert, alert_id, "预警")
+    hr_service.require_target(db, p, a.user_id)
     before = {"handled": a.handled, "handle_note": a.handle_note}
     a.handled, a.handle_note = handled, (note or a.handle_note)
     log_op(db, p.id, "hr.alert_handle", "hr_contract_alert", a.id, before, {"handled": handled, "handle_note": a.handle_note})
@@ -236,19 +255,24 @@ class DocIn(BaseModel):
 
 
 @router.get("/docs/types")
-def doc_types(p: Principal = HR):
-    return ok({"types": hr_doc_service.catalog(), "onboarding_pack": hr_doc_service.ONBOARD_PACK,
+def doc_types(p: Principal = _access("docs")):
+    types = [x for x in hr_doc_service.catalog()
+             if (x["type"] not in hr_doc_service.RECRUIT_DOCUMENTS or recruit_service.can_view(p))
+             and (x["type"] != "minutes" or p.data_scope == "all")]
+    return ok({"types": types, "onboarding_pack": hr_doc_service.ONBOARD_PACK,
                "disclaimer": hr_doc_service.DISCLAIMER})
 
 
 @router.post("/docs/risk-check")
-def risk_check(body: DocIn, p: Principal = HR, db: Session = Depends(get_db)):
+def risk_check(body: DocIn, p: Principal = _access("docs"), db: Session = Depends(get_db)):
+    hr_doc_service.require_target(db, p, body.doc_type, body.user_id)
     prm = hr_doc_service.resolve_params(db, body.doc_type, body.params, body.user_id)
     return ok({"risks": hr_doc_service.check_risks(body.doc_type, prm), "disclaimer": hr_doc_service.DISCLAIMER})
 
 
 @router.post("/docs/generate")
-def doc_generate(body: DocIn, p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+def doc_generate(body: DocIn, p: Principal = _access("docs", "hr:write"), db: Session = Depends(get_db)):
+    hr_doc_service.require_target(db, p, body.doc_type, body.user_id)
     r = hr_doc_service.generate(db, body.doc_type, body.params, body.user_id, p.id)
     log_op(db, p.id, "hr.doc_generate", "hr_document", r["document"]["id"], after={"doc_type": body.doc_type})
     db.commit()
@@ -256,7 +280,8 @@ def doc_generate(body: DocIn, p: Principal = Depends(require_button("hr:write"))
 
 
 @router.post("/docs/onboarding-pack")
-def doc_pack(body: dict = Body(...), p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+def doc_pack(body: dict = Body(...), p: Principal = _access("docs", "hr:write"), db: Session = Depends(get_db)):
+    hr_doc_service.require_target(db, p, "onboarding_pack", body.get("user_id"))
     r = hr_doc_service.onboarding_pack(db, body.get("params") or {}, body.get("user_id"), p.id)
     log_op(db, p.id, "hr.onboarding_pack", "hr_document", r["package"]["id"])
     db.commit()
@@ -264,7 +289,7 @@ def doc_pack(body: dict = Body(...), p: Principal = Depends(require_button("hr:w
 
 
 @router.post("/docs/minutes")
-def doc_minutes(body: dict = Body(...), p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+def doc_minutes(body: dict = Body(...), p: Principal = _access("docs", "hr:write", company=True), db: Session = Depends(get_db)):
     if not (body.get("raw_text") or "").strip():
         raise BizError(40001, "请粘贴会议纪要原文")
     r = hr_doc_service.generate(db, "minutes", body, None, p.id)
@@ -273,16 +298,16 @@ def doc_minutes(body: dict = Body(...), p: Principal = Depends(require_button("h
 
 
 @router.get("/docs")
-def docs(doc_type: str = "", p: Principal = HR, db: Session = Depends(get_db)):
-    q = select(HrDocument).order_by(HrDocument.id.desc()).limit(200)
+def docs(doc_type: str = "", p: Principal = _access("docs"), db: Session = Depends(get_db)):
+    q = select(HrDocument).where(hr_doc_service.document_scope(p)).order_by(HrDocument.id.desc()).limit(200)
     if doc_type:
         q = q.where(HrDocument.doc_type == doc_type)
-    return ok([hr_doc_service.doc_row(db, d) for d in db.scalars(q).all()])
+    return ok([hr_doc_service.doc_row(db, d, viewer=p) for d in db.scalars(q).all()])
 
 
 # ================= 招聘 =================
 @router.post("/recruit/jd")
-def recruit_jd(body: dict = Body(...), p: Principal = Depends(require_button("hr:write")), db: Session = Depends(get_db)):
+def recruit_jd(body: dict = Body(...), p: Principal = _access("recruit", "hr:write", company=True), db: Session = Depends(get_db)):
     if not body.get("position"):
         raise BizError(40001, "请填写岗位名称")
     r = recruit_service.generate_jd(body)
@@ -296,7 +321,7 @@ def recruit_jd(body: dict = Body(...), p: Principal = Depends(require_button("hr
 @router.post("/recruit/screen")
 async def recruit_screen(files: list[UploadFile] = File(...), position: str = Form(...), keywords: str = Form(""),
                          min_education: str = Form("本科"), min_years: int = Form(0), pass_score: int = Form(60),
-                         bonus: str = Form(""), p: Principal = Depends(require_button("hr:write")),
+                         bonus: str = Form(""), p: Principal = _access("recruit", "hr:write", company=True),
                          db: Session = Depends(get_db)):
     split = lambda s: [x.strip() for x in s.replace("，", ",").replace("、", ",").split(",") if x.strip()]  # noqa: E731
     payload = [(f.filename or "resume.txt", await f.read()) for f in files]
@@ -308,7 +333,7 @@ async def recruit_screen(files: list[UploadFile] = File(...), position: str = Fo
 
 
 @router.get("/recruit/candidates")
-def candidates(position: str = "", stage: str = "", p: Principal = HR, db: Session = Depends(get_db)):
+def candidates(position: str = "", stage: str = "", p: Principal = _access("recruit", company=True), db: Session = Depends(get_db)):
     q = select(HrCandidate).order_by(HrCandidate.screen_score.desc().nulls_last(), HrCandidate.id)
     if position:
         q = q.where(HrCandidate.position == position)
@@ -319,7 +344,7 @@ def candidates(position: str = "", stage: str = "", p: Principal = HR, db: Sessi
 
 
 @router.put("/recruit/candidates/{cid}/stage")
-def cand_stage(cid: int, stage: str = Body(embed=True), p: Principal = Depends(require_button("hr:write")),
+def cand_stage(cid: int, stage: str = Body(embed=True), p: Principal = _access("recruit", "hr:write", company=True),
                db: Session = Depends(get_db)):
     c = get_or_404(db, HrCandidate, cid, "候选人")
     before = c.stage
@@ -330,7 +355,7 @@ def cand_stage(cid: int, stage: str = Body(embed=True), p: Principal = Depends(r
 
 
 @router.post("/recruit/candidates/{cid}/interview")
-def cand_interview(cid: int, body: dict = Body(...), p: Principal = Depends(require_button("hr:write")),
+def cand_interview(cid: int, body: dict = Body(...), p: Principal = _access("recruit", "hr:write", company=True),
                    db: Session = Depends(get_db)):
     c = get_or_404(db, HrCandidate, cid, "候选人")
     ev = recruit_service.evaluate(body.get("scores") or {}, body.get("interviewer") or p.user.name, body.get("comment"))
@@ -343,7 +368,7 @@ def cand_interview(cid: int, body: dict = Body(...), p: Principal = Depends(requ
 
 
 @router.post("/recruit/candidates/{cid}/offer")
-def cand_offer(cid: int, body: dict = Body(...), p: Principal = Depends(require_button("hr:write")),
+def cand_offer(cid: int, body: dict = Body(...), p: Principal = _access("recruit", "hr:write", company=True),
                db: Session = Depends(get_db)):
     c = get_or_404(db, HrCandidate, cid, "候选人")
     if c.stage not in ("interview", "offer"):
@@ -355,25 +380,25 @@ def cand_offer(cid: int, body: dict = Body(...), p: Principal = Depends(require_
 
 
 @router.get("/recruit/funnel")
-def recruit_funnel(position: str = "", p: Principal = HR, db: Session = Depends(get_db)):
+def recruit_funnel(position: str = "", p: Principal = _access("recruit", company=True), db: Session = Depends(get_db)):
     return ok(recruit_service.funnel(db, position or None))
 
 
 # ================= 员工自助答疑（全员） =================
 @router.post("/qa")
-def qa(question: str = Body(embed=True), p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def qa(question: str = Body(embed=True), p: Principal = Depends(_personal), db: Session = Depends(get_db)):
     return ok(hr_service.answer(db, p.user, question))
 
 
 @router.get("/qa/suggestions")
-def qa_suggestions(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def qa_suggestions(p: Principal = Depends(_personal), db: Session = Depends(get_db)):
     return ok({"questions": ["我还有几天年假？", "我这个月迟到几次？", "病假怎么请？需要什么证明？", "社保公积金什么时候缴？",
                              "加班可以调休吗？", "离职需要提前多久申请？"],
                "faq": [{"title": f["title"], "url": f["url"]} for f in hr_service.FAQ]})
 
 
 @router.get("/me")
-def my_profile(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def my_profile(p: Principal = Depends(_personal), db: Session = Depends(get_db)):
     """员工个人人事信息（年假余额、本人最近考勤），供门户/个人中心使用。"""
     e = db.scalar(select(HrEmployee).where(HrEmployee.user_id == p.id))
     cur = f"{today():%Y-%m}"

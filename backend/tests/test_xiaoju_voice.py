@@ -30,7 +30,10 @@ def test_voice_permission(client, db):
     from tests.test_business_owner_access import make_user
     assert client.get(BASE + "/status").status_code == 401
     assert send(client, {}, wav()).status_code == 401
-    _, limited = make_user(db, "未开通语音", role=STARTER_ROLE, menus=["operations"])
+    user, limited = make_user(db, "基础员工", role=STARTER_ROLE, menus=["operations"])
+    assert client.get(BASE + "/status", headers=limited).status_code == 200
+    user.workbench_enabled = False
+    db.commit()
     assert client.get(BASE + "/status", headers=limited).status_code == 403
     assert send(client, limited, wav()).status_code == 403
     _, grant = make_user(db, "已开通语音", role=STARTER_ROLE, menus=["xiaoju"])

@@ -28,7 +28,7 @@ http.interceptors.request.use((cfg) => {
   if (sessionChanged()) throw staleError()
   cfg.sessionRevision = currentRevision
   const t = getToken()
-  if (/^\/(?:imports|kb|files|auth\/me)(?:[/?]|$)/.test(cfg.url)) cfg.headers['Cache-Control'] = 'no-store'
+  if (/^\/(?:imports|kb|hr|files|auth\/me)(?:[/?]|$)/.test(cfg.url)) cfg.headers['Cache-Control'] = 'no-store'
   if (t) cfg.headers.Authorization = `Bearer ${t}`
   return cfg
 })

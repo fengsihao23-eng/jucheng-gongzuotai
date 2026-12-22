@@ -40,6 +40,11 @@ JD_TEMPLATES = {
 }
 
 
+def can_view(viewer):
+    # 候选人表没有人员、经办人或所属部门字段，不能凭职位名称推断归属。
+    return viewer.has_section("hr", "recruit") and viewer.data_scope == "all"
+
+
 def jd_text(p: dict) -> str:
     pos = str(p.get("position") or "岗位")
     tpl = next((v for k, v in JD_TEMPLATES.items() if k in pos), None) or {

@@ -13,7 +13,7 @@ const auth = useAuth()
 const route = useRoute()
 const accountKey = computed(() => [
   auth.sessionEpoch, auth.profile?.id,
-  ['xiaoju', 'imports', 'kb'].includes(route.name) ? auth.profile?.permission_revision : '',
+  ['xiaoju', 'imports', 'kb', 'hr'].includes(route.name) ? auth.profile?.permission_revision : '',
 ].join('/'))
 usePermissionRefresh()
 </script>

@@ -182,9 +182,10 @@
     </el-tabs>
 
     <!-- 上传 -->
-    <el-dialog v-model="up.open" title="上传网银流水" width="520px">
+    <el-dialog v-model="up.open" title="上传网银流水" width="min(520px, 94vw)" :show-close="!up.saving"
+      :close-on-click-modal="!up.saving" :close-on-press-escape="!up.saving">
       <div class="jc-stack">
-        <UploadBox ref="ub" accept=".xlsx,.csv" tip="支持招商 / 工商 / 建设银行网银导出 xlsx、csv；自动识别表头" @change="(f) => (up.file = f)" />
+        <UploadBox ref="ub" :disabled="up.saving" accept=".xlsx,.csv" tip="支持招商 / 工商 / 建设银行网银导出 xlsx、csv；自动识别表头" @change="(f) => (up.file = f)" />
         <div class="jc-row">
           <el-select v-model="up.template" placeholder="银行模板（默认自动识别）" clearable style="flex:1">
             <el-option v-for="t in templates" :key="t.key" :label="t.name" :value="t.key" />
@@ -196,7 +197,7 @@
         <div class="jc-muted jc-small">去重口径：账号 + 日期 + 方向 + 金额 + 摘要 + 对方 + 交易流水号/余额；重复导入不会产生重复记录。</div>
       </div>
       <template #footer>
-        <el-button @click="up.open = false">取消</el-button>
+        <el-button :disabled="up.saving" @click="up.open = false">取消</el-button>
         <el-button type="primary" :disabled="!up.file" :loading="up.saving" @click="doUpload">解析入库</el-button>
       </template>
     </el-dialog>
@@ -232,6 +233,7 @@
         </el-table>
       </div>
       <template #footer>
+        <el-button v-if="up.file" @click="rep.open = false; up.open = true">继续上传下一份</el-button>
         <el-button @click="rep.open = false">关闭</el-button>
         <el-button type="primary" @click="rep.open = false; tab = 'workbench'; loadWb()">去核对</el-button>
       </template>
@@ -371,10 +373,16 @@ const ub = ref()
 const rep = reactive({ open: false, data: null })
 const allErrors = computed(() => [...(rep.data?.errors || []), ...(rep.data?.balance_check?.accounts || []).flatMap((a) => a.breaks)].sort((a, b) => a.row - b.row))
 async function doUpload() {
+  if (!up.file || up.saving) return
   up.saving = true
   try {
     rep.data = await api.upload('/flows/import', up.file, { template: up.template, account: up.account })
-    up.open = false; up.file = null; ub.value?.reset(); rep.open = true
+    up.open = false
+    ub.value?.advance()
+    // 下一份可能属于另一家银行或账户，须重新确认手选项。
+    up.account = ''
+    up.template = ''
+    rep.open = true
     loadAccounts(); loadWb(); if (tab.value === 'imports') loadImports(1)
   } finally { up.saving = false }
 }

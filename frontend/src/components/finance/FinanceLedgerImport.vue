@@ -1,6 +1,11 @@
 <template>
   <el-dialog v-model="open" :title="dialogTitle" :width="draft && !receipt ? 'min(1160px, 96vw)' : 'min(590px, 94vw)'"
     top="6vh" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" append-to-body @closed="closed">
+    <div v-if="files.length > 1" class="import-queue" role="status">
+      <span class="jc-ellipsis" :title="files[1].name">下一份 · {{ files[1].name }}</span>
+      <span>另有 {{ files.length - 1 }} 份待核对</span>
+      <el-button v-if="!receipt && !draft" link :disabled="busy" @click="nextFile">跳过当前</el-button>
+    </div>
     <div v-if="receipt" class="import-receipt">
       <el-icon><CircleCheckFilled /></el-icon>
       <strong>已入账 {{ receipt.inserted }} 笔</strong>
@@ -28,12 +33,12 @@
             @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="dropFile">
             <el-icon :size="32"><UploadFilled /></el-icon>
             <strong>选择文件或拖到这里</strong>
-            <span>Excel、CSV、文档、PDF、图片 · 单份最大 20 MB</span>
+            <span>支持多选 Excel、CSV、文档、PDF、图片 · 单份最大 20 MB</span>
             <span v-if="kind === 'cash_journal'">可上传整张现金表，自动识别收入、支出和结转</span>
           </button>
-          <input ref="picker" type="file" class="visually-hidden" tabindex="-1" aria-label="选择账表文件"
+          <input ref="picker" type="file" multiple class="visually-hidden" tabindex="-1" aria-label="选择账表文件"
             accept=".xlsx,.xlsm,.csv,.tsv,.txt,.md,.markdown,.docx,.pdf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
-            @change="selectFile($event.target.files[0])" />
+            @change="addFiles($event.target.files)" />
         </template>
         <el-input v-else ref="pasteInput" v-model="pasted" type="textarea" :rows="7" aria-label="粘贴账表内容"
           placeholder="把从 Excel、在线表格或消息里复制的内容粘贴到这里。" />
@@ -163,16 +168,22 @@
     <template v-if="receipt || draft || pasteMode || (prepareError && file)" #footer>
       <div class="intake-footer">
         <template v-if="receipt">
-          <el-button @click="viewHistory">查看导入记录</el-button>
-          <el-button type="primary" @click="open = false">完成</el-button>
+          <el-button v-if="files.length > 1" type="primary" @click="nextFile">核对下一份</el-button>
+          <template v-else>
+            <el-button @click="viewHistory">查看导入记录</el-button>
+            <el-button type="primary" @click="open = false">完成</el-button>
+          </template>
         </template>
         <template v-else-if="draft">
           <div class="selection-summary"><strong>已选 {{ selectedRows.size }} 笔</strong>
             <span v-if="draft.counts.error">{{ draft.counts.error }} 笔待核对。修正后可勾选导入。</span>
           </div>
           <div class="preview-actions">
-            <el-button text :disabled="busy" @click="reset">换一份文件</el-button>
-            <el-button :disabled="busy" @click="open = false">稍后核对</el-button>
+            <el-button v-if="files.length > 1" text :disabled="busy" @click="nextFile">保留预览，核对下一份</el-button>
+            <template v-else>
+              <el-button text :disabled="busy" @click="reset">换一份文件</el-button>
+              <el-button :disabled="busy" @click="open = false">稍后核对</el-button>
+            </template>
             <el-button type="primary" :loading="busy" :disabled="!selectedRows.size || !!config || !!accountConfig" @click="confirm">确认导入 {{ selectedRows.size }} 笔</el-button>
           </div>
         </template>
@@ -209,12 +220,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { CircleCheckFilled, Document, DocumentCopy, Loading, Setting, UploadFilled } from '@element-plus/icons-vue'
 import api from '@/api/client'
+import { useFileQueue } from '@/composables/useFileQueue'
 import { money } from '@/utils/format'
 
 const props = defineProps({ kind: { type: String, required: true }, ledgers: { type: Object, required: true }, resumeId: String })
 const open = defineModel({ type: Boolean, default: false })
 const emit = defineEmits(['confirmed', 'history', 'finished'])
 const pasteMode = ref(false), file = ref(null), picker = ref(null), pasted = ref(''), pasteInput = ref(null)
+const { files, add, advance, reset: clearQueue } = useFileQueue(selectFile)
 const resuming = ref(false)
 const useXiaoju = ref(true), prepareError = ref(''), prepareTrace = ref(''), dragging = ref(false), accountInput = ref(null)
 const draft = ref(null), receipt = ref(null), groupID = ref(''), config = ref(null), previewPage = ref(1), busy = ref(false)
@@ -282,10 +295,15 @@ watch(groupID, () => {
 })
 
 function reset() {
+  clearQueue()
+  useXiaoju.value = true
+  resetCurrent()
+}
+
+function resetCurrent() {
   file.value = null
   pasted.value = ''
   pasteMode.value = false
-  useXiaoju.value = true
   prepareError.value = ''
   prepareTrace.value = ''
   dragging.value = false
@@ -302,9 +320,22 @@ function reset() {
   excluded.value.clear()
 }
 
-function selectFile(next) {
-  if (!next || busy.value) return
+function addFiles(list) {
+  if (busy.value || !list?.length) return
+  const retry = !!files.value.length && !!prepareError.value
+  add(list)
   if (picker.value) picker.value.value = ''
+  if (retry) nextFile()
+}
+
+function nextFile() {
+  if (busy.value) return
+  advance()
+}
+
+function selectFile(next) {
+  resetCurrent()
+  if (!next) return
   if (next.size > 20 * 1024 * 1024) {
     file.value = null
     prepareTrace.value = ''
@@ -318,13 +349,7 @@ function selectFile(next) {
 
 function dropFile(event) {
   dragging.value = false
-  if (event.dataTransfer.files.length > 1) {
-    file.value = null
-    prepareTrace.value = ''
-    prepareError.value = '每次可以核对一份文件。'
-    return
-  }
-  selectFile(event.dataTransfer.files[0])
+  addFiles(event.dataTransfer.files)
 }
 
 async function togglePaste() {
@@ -339,10 +364,9 @@ async function togglePaste() {
 
 async function pasteFromClipboard(event) {
   if (busy.value || pasteMode.value) return
-  const [attachment] = event.clipboardData.files
-  if (attachment) {
+  if (event.clipboardData.files.length) {
     event.preventDefault()
-    selectFile(attachment)
+    addFiles(event.clipboardData.files)
     return
   }
   const content = event.clipboardData.getData('text/plain')
@@ -501,12 +525,15 @@ function viewHistory() {
 }
 
 function closed() {
+  clearQueue()
   if (showHistory) emit('history')
   else if (receipt.value) emit('finished')
 }
 </script>
 
 <style scoped>
+.import-queue { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--jc-brand-50); }
+.import-queue .jc-ellipsis { flex: 1 1 180px; min-width: 0; }
 .intake-form, .preview { display: grid; gap: 13px; }
 .intake-destination { display: flex; align-items: baseline; gap: 9px; font-size: 13px; color: var(--jc-ink-2); }
 .intake-destination strong { font-size: 14px; color: var(--jc-ink); }

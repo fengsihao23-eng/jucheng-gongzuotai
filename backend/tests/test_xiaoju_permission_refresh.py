@@ -150,7 +150,7 @@ def test_starter_can_receive_only_assistant_without_extra_menus(client, db, logi
     admin = login("admin")
     original = data(client.get(path + "/effective-permissions", headers=admin))
     initial = data(client.get("/api/v1/auth/me", headers=headers))
-    assert not initial["xiaoju_enabled"] and client.get(API + "/catalog", headers=headers).status_code == 403
+    assert initial["xiaoju_enabled"] and client.get(API + "/catalog", headers=headers).status_code == 200
 
     def save(before, menus):
         return data(client.put(path + "/permissions", headers=admin, json={
@@ -169,7 +169,7 @@ def test_starter_can_receive_only_assistant_without_extra_menus(client, db, logi
     assert client.get("/api/v1/portal/cards", headers=headers).status_code == 403
     assert not XiaoJuTools(user.id).execute("prepare_personal_workbuddy", {})["ok"]
     session = data(client.post(API + "/sessions", headers=headers, json={}))
-    assert not save(changed, ["operations"])["xiaoju_enabled"]
+    assert save(changed, ["operations"])["xiaoju_enabled"]
     assert client.get(API + "/sessions/" + session["id"], headers=headers).status_code == 403
     with pytest.raises(BizError):
         sessions.load(user.id, session["id"])

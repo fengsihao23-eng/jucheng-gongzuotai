@@ -31,7 +31,7 @@ def test_starter_gets_kb_alongside_imports_and_mcp(db, client):
     _, headers = make_user(db, "验收基础账号", role=STARTER_ROLE)
     profile = data(client.get("/api/v1/auth/me", headers=headers))
     assert profile["workbench_enabled"] and profile["menus"] == ["kb", "imports", "mcp"] and profile["buttons"] == []
-    assert profile["starter_access"] and not profile["xiaoju_enabled"]
+    assert profile["starter_access"] and profile["xiaoju_enabled"]
     meta = data(client.get("/api/v1/kb/meta", headers=headers))
     assert meta["departments"] == [] and not meta["can_manage"]
     assert client.post("/api/v1/kb/categories", headers=headers, json={"name": "新分类"}).status_code == 403

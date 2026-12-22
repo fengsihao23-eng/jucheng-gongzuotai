@@ -21,6 +21,8 @@
     <!-- 交互式 ECharts 图表与 KPI/CSV 报表工件 -->
     <ArtifactDeck v-if="task.artifacts?.length" :artifacts="task.artifacts" :compact="compact" />
 
+    <RosterReview v-if="task.roster_plan && canRoster(auth)" :key="task.roster_plan.id" :initial="task.roster_plan"
+      :disabled="x.busy" @updated="updateRoster" @decided="x.handleDecision(null, false, task.id)" />
     <TaskChoice v-if="task.selection?.matches?.length && task.state === 'waiting_input'" :task="task" :selection="task.selection" />
     <div v-if="task.business_actions?.length || task.business_results?.length || task.business_errors?.length" class="biz">
       <BusinessActionCard v-for="a in (task.business_actions || []).filter(item => !item.task_id || item.task_id === task.id || (item.state === 'pending' && !x.taskCache[item.task_id]))" :key="a.id" :action="a" :disabled="x.busy" @decision="(result, approved) => x.handleDecision(result, approved, a.task_id || task.id)" />
@@ -42,18 +44,25 @@
 
 <script setup>
 import { inject } from 'vue'
+import { useAuth } from '@/store/auth'
+import { canRoster } from '../hr/roster'
+import RosterReview from '../hr/RosterReview.vue'
 import TaskChoice from './TaskChoice.vue'
 import FileCards from './FileCards.vue'
 import BusinessActionCard from '@/components/BusinessActionCard.vue'
 import BusinessResultCard from '@/components/BusinessResultCard.vue'
 import ArtifactDeck from './ArtifactDeck.vue'
 
-defineProps({
+const props = defineProps({
   task: { type: Object, required: true },
   part: { type: String, default: 'business' },
   compact: Boolean,
 })
 const x = inject('xiaoju')
+const auth = useAuth()
+function updateRoster(plan) {
+  if (canRoster(auth)) x.updateTask({ ...props.task, roster_plan: plan })
+}
 // 折叠时的摘要：去重后的回执标题，最多三个
 const receiptTitles = (t) => {
   const names = [...new Set((t.business_results || []).map((r) => (r.title || '').split(' · ')[0]).filter(Boolean))]

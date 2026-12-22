@@ -22,22 +22,30 @@
         <button type="button" @click="voice.cancel(); box?.focus()">改用键盘听写</button>
       </div>
     </div>
-    <input v-if="voice.errorMessage.value && voice.canImport.value" ref="audioFile" type="file" accept="audio/*" hidden aria-label="选择录音文件" @change="chooseAudio" />
+    <input v-if="voice.errorMessage.value && voice.canImport.value" ref="audioFile" type="file" multiple accept="audio/*" hidden aria-label="选择录音文件" @change="chooseAudio" />
 
     <div v-if="x.reference" class="citation">
       <button type="button" @click="x.openPreview(x.reference.file)">引用 · {{ x.reference.file.filename }} {{ x.reference.location }}</button>
       <button type="button" aria-label="取消引用" @click="x.reference = null">×</button>
     </div>
+    <div v-if="x.uploads.length" class="upload-progress" role="status">
+      <div v-for="(item, i) in x.uploads" :key="i">
+        <span>{{ item.file.name }}</span><small>{{ item.error || item.state }}</small>
+        <button v-if="item.error" type="button" :disabled="!canAttach" @click="x.uploadFiles([item.file])">重试</button>
+        <button v-if="item.error" type="button" aria-label="移除失败文件" @click="x.uploads.splice(i,1)">×</button>
+      </div>
+    </div>
     <div v-if="attachments.length" class="files">
       <span v-for="f in attachments" :key="f.id" class="file">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
         <button type="button" class="fn" :title="'预览 ' + f.filename" :aria-label="'预览 ' + f.filename" @click="x.openPreview(uploadFile(f))">{{ f.filename }}</button>
+        <small>已上传</small>
         <button type="button" aria-label="移除附件" @click="$emit('remove', f.id)">×</button>
       </span>
     </div>
 
     <div v-if="attachments.length && !model.trim()" class="file-prompts">
-      <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; box?.focus()">{{ item.label }}</button>
+      <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; x.webSearch = false; box?.focus()">{{ item.label }}</button>
     </div>
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
@@ -125,7 +133,7 @@
       <button v-if="executing" type="button" :disabled="x.cancelling" class="send stop" title="停止" aria-label="停止执行" @click="$emit('stop')">
         <span class="sq" />
       </button>
-      <button v-if="!executing || model.trim()" type="submit" class="send" :disabled="disabled || voice.busy.value || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
+      <button v-if="!executing || model.trim()" type="submit" class="send" :disabled="disabled || voice.busy.value || !!x.uploads.length || !model.trim()" :title="executing ? '补充要求' : '发送'" aria-label="发送需求">
         <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 15.5v-11M5.5 9L10 4.5 14.5 9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
@@ -136,6 +144,8 @@
 <script setup>
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
+import { useAuth } from '@/store/auth'
+import { canRoster, rosterPrompt } from '../hr/roster'
 import { useVoiceInput } from '@/composables/useVoiceInput'
 
 const THINK = { off: '快速', medium: '标准', high: '深入' }
@@ -161,7 +171,11 @@ const drag = ref(false)
 const audioFile = ref()
 
 const x = inject('xiaoju')
-const filePrompts = computed(() => [
+const auth = useAuth()
+const filePrompts = computed(() => x.rosterOnly ? [{ label: '录入员工档案', text: rosterPrompt }] : [
+  ...(auth.hasMenu('imports') && x.catalog.business_operations?.includes('imports.upload')
+    ? [{ label: '核对业务台账', text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
+  ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt }] : []),
   { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
   props.attachments.length > 1
     ? { label: '对比差异', text: '请按共同字段对齐这些附件，列出新增、缺失、重复及数值差异，保留原文件位置并生成 Excel 差异表。' }
@@ -211,10 +225,20 @@ function formatDuration(sec) {
 const voiceLabel = computed(() => voice.listening.value ? '停止语音输入' : voice.busy.value ? '取消转写' : '开始语音输入')
 function toggleVoice() { voice.toggle() }
 function stopVoice() { voice.stop() }
-function chooseAudio(event) {
-  const file = event.target.files?.[0]
+async function chooseAudio(event) {
+  const selected = Array.from(event.target.files || [])
   event.target.value = ''
-  if (!props.disabled) voice.importRecording(file)
+  const session = x.sessionId
+  for (const [index, file] of selected.entries()) {
+    if (props.disabled || session !== x.sessionId) break
+    const ok = await voice.importRecording(file)
+    if (!ok || voice.errorMessage.value) {
+      if (voice.errorMessage.value && selected.length > 1) {
+        voice.errorMessage.value = `第 ${index + 1} 份录音处理停止。${voice.errorMessage.value} 后续录音未处理。`
+      }
+      break
+    }
+  }
 }
 watch(() => x.sessionId, voice.cancel, { flush: 'sync' })
 watch(() => x.restoring, value => { if (value) voice.cancel() }, { flush: 'sync' })
@@ -234,7 +258,7 @@ function onEnter(e) {
 }
 function send() {
   if (voice.listening.value) { stopVoice(); return }
-  if (!voice.busy.value && model.value.trim() && !props.disabled) emit('send')
+  if (!voice.busy.value && model.value.trim() && !props.disabled && !x.uploads.length) emit('send')
 }
 function onDrop(e) { drag.value = false; if (props.canAttach && e.dataTransfer?.files?.length) emit('files', e.dataTransfer.files) }
 function onPaste(e) {
@@ -344,6 +368,11 @@ textarea::placeholder { color: var(--jc-ink-3); }
 .send:not(:disabled):active { transform: scale(.94); }
 .send.stop { background: var(--jc-ink); }
 .sq { width: 10px; height: 10px; border-radius: 2px; background: #fff; }
+.upload-progress { max-height: 90px; overflow-y: auto; font-size: 12px; }
+.upload-progress div { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px; overflow-wrap: anywhere; }
+.upload-progress span { flex: 1; }
+.upload-progress button { border: 0; padding: 3px; color: var(--jc-brand); background: none; cursor: pointer; }
+.upload-progress small, .file small { color: #536581; flex: none; }
 .files { max-height: 106px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
 .file { display: inline-flex; align-items: center; gap: 5px; max-width: min(240px, 100%); padding: 4px 6px 4px 8px; border: 1px solid var(--jc-line-2); border-radius: 8px; background: var(--jc-surface-2); color: var(--jc-ink-2); font-size: 12px; }
 .citation { display: flex; gap: 6px; align-items: center; background: #eef3fc; padding: 6px 10px; border-left: 2px solid var(--jc-brand); border-radius: 5px; }

@@ -126,13 +126,18 @@
     </template>
 
     <!-- 归档上传 → 解析结果确认 -->
-    <el-dialog v-model="archiveOpen" title="合同归档" width="920px" @closed="resetArchive">
-      <template v-if="!parsed">
-        <UploadBox ref="ub" accept=".docx,.txt,.pdf,.doc" title="拖拽合同原件到此处，或点击选择"
+    <el-dialog v-model="archiveOpen" title="合同归档" width="min(920px, 96vw)" @closed="resetArchive"
+      :show-close="!archiveBusy" :close-on-click-modal="!archiveBusy" :close-on-press-escape="!archiveBusy">
+      <div v-show="!parsed">
+        <UploadBox ref="ub" :disabled="archiveBusy" accept=".docx,.txt,.pdf,.doc" title="拖拽合同原件到此处，或点击选择"
                    tip="支持 docx / txt（自动读取付款条款）；pdf / doc 仅归档，需另存为 docx 才能解析" @change="(f) => (file = f)" />
-        <div class="jc-muted jc-small mt-8">归档后：原件按版本保存 → 规则识别付款条款生成回款计划 → 自动匹配该客户未核对的到账流水并通知财务与市场负责人。</div>
-      </template>
-      <template v-else>
+        <p class="jc-small mt-8">当前合同 <b>{{ c?.contract_no }} {{ c?.name }}</b></p>
+        <p class="jc-muted jc-small">只选择这份合同的原件。每次上传都会保存一个版本，识别回款计划、匹配到账流水并通知财务与市场负责人。</p>
+      </div>
+      <template v-if="parsed">
+        <p v-if="parsed.file" class="jc-small">已归档 v{{ parsed.file.version }} · {{ parsed.file.filename }}
+          <span v-if="ub?.count" class="jc-muted"> · 还有 {{ ub.count }} 份待处理</span>
+        </p>
         <el-alert v-for="w in parsed.parsed.warnings" :key="w" :title="w" type="warning" :closable="false" show-icon class="mb-8" />
         <el-alert v-if="parsed.linked.length" type="success" :closable="false" show-icon class="mb-8"
                   :title="`已自动关联到账流水 ${parsed.linked.length} 笔：` + parsed.linked.map((x) => `${x.trade_date} ${money(x.amount, 0)} → ${x.stage_name}`).join('；')" />
@@ -164,11 +169,12 @@
       </template>
       <template #footer>
         <template v-if="!parsed">
-          <el-button @click="archiveOpen = false">取消</el-button>
+          <el-button :disabled="archiveBusy" @click="archiveOpen = false">取消</el-button>
           <el-button type="primary" :disabled="!file" :loading="uploading" @click="doArchive">上传并解析</el-button>
         </template>
         <template v-else>
-          <el-button @click="archiveOpen = false">关闭</el-button>
+          <el-button :disabled="archiveBusy" @click="archiveOpen = false">关闭</el-button>
+          <el-button v-if="ub?.count" :disabled="archiveBusy" @click="nextArchive">保留现有计划，查看下一份</el-button>
           <el-button type="primary" :disabled="!planDraft.length" :loading="savingPlans" @click="savePlans">确认回款计划</el-button>
         </template>
       </template>
@@ -241,12 +247,22 @@ const overdueHint = computed(() => {
 // ---------- 归档 ----------
 const archiveOpen = ref(false); const file = ref(null); const uploading = ref(false); const ub = ref()
 const parsed = ref(null); const planDraft = ref([]); const savingPlans = ref(false)
+const archiveBusy = computed(() => uploading.value || savingPlans.value)
+function nextArchive() {
+  parsed.value = null
+  planDraft.value = []
+  if (!file.value) archiveOpen.value = false
+}
 const toDraft = (s) => ({ stage_name: s.stage_name, pct: s.ratio != null ? +(num(s.ratio) * 100).toFixed(2) : null,
                           amount: num(s.amount), due_date: s.due_date, condition_text: s.condition_text, due_basis: s.due_basis })
 async function doArchive() {
+  if (!file.value || archiveBusy.value || parsed.value) return
+  const contractId = route.params.id
   uploading.value = true
   try {
     const r = await api.upload(`/contracts/${route.params.id}/archive`, file.value)
+    if (contractId !== route.params.id) return
+    ub.value?.advance()
     parsed.value = r
     planDraft.value = (r.parsed.stages.length ? r.parsed.stages : r.plans).map(toDraft)
     ElMessage.success(`已归档（v${r.file.version}）`)
@@ -264,15 +280,18 @@ const amountTotal = computed(() => +planDraft.value.reduce((s, r) => s + num(r.a
 function onPct(row) { row.amount = +(num(c.value.amount) * num(row.pct) / 100).toFixed(2) }
 function addStage() { planDraft.value.push({ stage_name: '付款', pct: 0, amount: 0, due_date: dayjs().format('YYYY-MM-DD'), condition_text: '人工补充' }) }
 async function savePlans() {
+  if (archiveBusy.value || !planDraft.value.length) return
+  const contractId = route.params.id
   savingPlans.value = true
   try {
     const stages = planDraft.value.map((r) => ({ stage_name: r.stage_name, ratio: r.pct != null ? r.pct / 100 : null,
                                                  amount: String(r.amount), due_date: r.due_date, condition_text: r.condition_text }))
     const r = await api.put(`/contracts/${route.params.id}/plans`, { stages })
+    if (contractId !== route.params.id) return
     r.warnings.forEach((w) => ElMessage.warning(w))
     if (r.linked.length) ElMessage.success(`自动关联到账流水 ${r.linked.length} 笔`)
     ElMessage.success('回款计划已保存')
-    archiveOpen.value = false
+    nextArchive()
     load()
   } finally { savingPlans.value = false }
 }
@@ -290,7 +309,11 @@ async function savePay() {
   } finally { paying.value = false }
 }
 
-watch(() => route.params.id, (v) => v && load())
+watch(() => route.params.id, (v) => {
+  archiveOpen.value = false
+  resetArchive()
+  if (v) load()
+})
 onMounted(load)
 </script>
 

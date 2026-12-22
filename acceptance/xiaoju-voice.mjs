@@ -166,6 +166,9 @@ try {
   await denied.page.getByLabel('选择录音文件').setInputFiles({name:'voice.wav',mimeType:'audio/wav',buffer: wav(62,32000)})
   await denied.page.getByText(/请选择 60 秒以内的录音/).waitFor()
   check(denied.stats.uploads.length===1,'超长文件不上传')
+  await denied.page.getByLabel('选择录音文件').setInputFiles(['a.wav','b.wav'].map(name=>({ name, mimeType:'audio/wav', buffer:wav() })))
+  await denied.page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(el=>el.value.includes('核对本月回款 核对本月回款 核对本月回款')))
+  check(denied.stats.uploads.length===3, '多份录音依次转写并追加，不自动发送')
   await denied.ctx.close()
 
   const cancel=await fixture({ mode:'delay' })

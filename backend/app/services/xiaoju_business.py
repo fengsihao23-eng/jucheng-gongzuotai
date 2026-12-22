@@ -27,7 +27,7 @@ from app.services import xiaoju_business_state as state
 from app.services import xiaoju_drafts as drafts, xiaoju_assignment as assignment
 from app.services.xiaoju_tools import redact, safe_value
 
-WRITE_TERMS = ("写入", "入库", "存入", "存到", "新建", "收录", "补充到", "填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
+WRITE_TERMS = ("建档", "录到", "归到", "整理到", "放进", "导入", "上传到", "记入", "开一张", "写入", "入库", "存入", "存到", "新建", "收录", "补充到", "填写", "写个反馈", "写反馈", "添加", "登记", "新增", "创建", "修改", "更新", "提交", "归档", "录入", "导入", "处理", "推进", "标记", "维护", "分配", "归集",
                "重算", "发送", "通知", "删除", "撤销", "取消", "运行", "执行", "改成", "调整", "安排", "派单", "布置", "发布", "反馈进展",
                "记一下", "开一张", "确认开票", "开具发票", "核销", "红冲", "更正", "入账", "同步", "拉取", "解除", "通过审核", "退回", "催交",
                "设为", "改为", "标为", "完成任务", "完成节点", "保存", "回复")
@@ -192,7 +192,10 @@ def validate(op, request, user_id):
             if field not in properties: raise bad_request("该业务不支持指定的文件字段")
             ids = values if isinstance(values, list) else [values]
             if not ids or len(ids) > 20: raise bad_request("一次最多处理 20 个附件")
-            names = [state.attachment(record_id, user_id)[0]["filename"] for record_id in ids]
+            metas = [state.attachment(record_id, user_id)[0] for record_id in ids]
+            if any(meta.get("personnel") for meta in metas):
+                raise forbidden("人事档案只允许在员工档案核对单中处理")
+            names = [meta["filename"] for meta in metas]
             schema = properties[field]
             merged[field] = names if schema.get("type") == "array" else names[0] if len(names) == 1 else None
         _validate_schema(merged, op.schema["body"], "body")
@@ -290,6 +293,8 @@ def invoke(op, request, user_id, *, confirmed=False):
 def preview_file(file_id, user_id, page=1, sheet=0):
     from app.services.xiaoju_preview import preview
     meta, target = state.attachment(file_id, user_id)
+    if meta.get("personnel"):
+        raise forbidden("请使用员工档案核对单，仅在本地核对人事资料")
     result = preview(meta["filename"], target.read_bytes(), page=page, sheet=sheet, agent=True, user_id=user_id)
     if result["kind"] == "table":
         names = result.pop("sheets")
@@ -372,6 +377,13 @@ def _concrete_targets(op, request, user_id):
             if body.get("tags"):
                 targets["标签"] = "、".join(body["tags"])
             return request, targets
+    if request["files"]:
+        names = [state.attachment(i, user_id)[0]["filename"] for values in request["files"].values()
+                 for i in (values if isinstance(values, list) else [values])]
+        targets = {"原件": "、".join(names), "去向": op.title}
+        if op.id == "hr.import_attendance":
+            targets.update(期间=(request["body"] or {}).get("period") or "按文件识别", 提醒="同一期间再次导入将覆盖原明细")
+        return request, targets
     if op.id in assignment.CREATES:
         return request, assignment.target(op.id, request, user_id)
     if op.id in {"operations.record_project_progress", "operations.record_project_progress_entries"}:
@@ -420,6 +432,14 @@ def _concrete_targets(op, request, user_id):
         plan = data.get("agent_plan") or {}
         if plan.get("version") != request["body"]["version"] or plan.get("state") not in {"draft", "attention"}:
             raise conflict("导入清单已变化，请读取最新清单后再办理")
+        if request["body"]["approve"]:
+            from app.services.intake_agent import _writable
+            p = principal(user_id)
+            for step in plan.get("steps", []):
+                if step.get("kind") == "ledger" and not _writable(p, step.get("target")):
+                    raise forbidden("当前账号缺少目标台账写入权限，资料不会自动转交")
+                if step.get("kind") == "business":
+                    current_operation(step["operation_id"], user_id)
         return request, {"文件": data["filename"], "决定": "按清单导入" if request["body"]["approve"] else "拒绝剩余导入",
                          "摘要": plan.get("summary"), "统计": plan.get("totals"), "去向": [step["title"] for step in plan.get("steps", [])]}
     if op.id == "admin.addressbook_sync" and (request.get("body") or {}).get("preview_id"):
@@ -823,6 +843,8 @@ def confirm(action_id, user_id, approve=True, version=0):
 
 def _draft(op):
     name = op.id.rsplit(".", 1)[-1]
+    if op.id in {"tender.upload", "tender.text", "hr.import_attendance", "hr.recruit_screen"}:
+        return False
     if op.module == 'imports' and name in {'upload', 'analyze'}: return True
     return op.source == "mcp" and op.mcp_code in {"fin.daily_expense_report", "fin.project_profit", "board.executive_daily", "kb.bid_check", "hr.attendance_summary", "market.weekly_report"} or any(
         word in name for word in ("generate", "export", "preview", "risk_check", "brief", "suggestion", "doc_", "analysis_ppt", "recruit_jd", "cand_interview", "cand_offer", "remap", "bid_check", "start_check")) or op.module == "tender"
@@ -950,7 +972,8 @@ class BusinessExecutor:
         request = validate(op, request or {}, self.user_id)
         effect = "query" if op.mcp_code == "proj.milestone_update" and (request["body"] or {}).get("action", "query") == "query" else op.effect
         if self.read_only and effect != "query": raise forbidden("本次任务只允许查询，不能修改记录或重新生成业务数据")
-        if effect == "execute" and not _draft(op) and not write_requested(self.intent):
+        if effect == "execute" and not _draft(op) and not write_requested(self.intent) and not (
+                self.confirm_writes and op.id in {"hr.import_attendance", "tender.upload"} and request["files"]):
             raise forbidden("用户尚未要求这项记录变更，请先说明目标和拟修改内容")
         if effect == "execute" and self.confirm_writes and not _draft(op):
             effect = "confirm"

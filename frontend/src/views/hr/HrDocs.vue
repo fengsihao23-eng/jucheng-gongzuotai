@@ -17,7 +17,7 @@
         <el-form label-position="top" class="frm">
           <div v-if="needsUser" class="jc-grid c2">
             <el-form-item label="选择员工（自动带出姓名/部门/岗位/入职与合同日期）">
-              <el-select v-model="userId" filterable clearable placeholder="可不选，手工填写" @change="riskCheck">
+              <el-select v-model="userId" filterable clearable :placeholder="scoped ? '请选择员工' : '可不选，手工填写'" @change="riskCheck">
                 <el-option v-for="e in employees" :key="e.user_id" :label="`${e.name} · ${e.dept_name} · ${e.position || ''}`" :value="e.user_id" />
               </el-select>
             </el-form-item>
@@ -51,8 +51,8 @@
         <div v-else-if="checked" class="ok jc-small">未识别到规则库中的用工风险点。{{ disclaimer }}</div>
 
         <div class="jc-row mt-16">
-          <el-button v-if="auth.can('hr:write')" type="primary" :loading="busy" @click="generate">{{ cur === 'pack' ? '一键生成入职资料包' : '生成文书' }}</el-button>
-          <el-button @click="riskCheck">风险检查</el-button>
+          <el-button v-if="auth.can('hr:write')" type="primary" :disabled="missingTarget" :loading="busy" @click="generate">{{ cur === 'pack' ? '一键生成入职资料包' : '生成文书' }}</el-button>
+          <el-button :disabled="missingTarget" @click="riskCheck">风险检查</el-button>
           <template v-if="result">
             <FileLink :file="result.file" />
             <template v-for="d in result.docs || []" :key="d.id"><FileLink :file="d.file" :label="d.type_name" /></template>
@@ -78,7 +78,7 @@
         <el-table-column label="对象" width="100"><template #default="{ row }">{{ row.target_name || '—' }}</template></el-table-column>
         <el-table-column label="风险点" width="90"><template #default="{ row }"><StatusPill :text="row.risk_count" :tone="row.risk_count ? 'warn' : 'up'" /></template></el-table-column>
         <el-table-column prop="created_by" label="生成人" width="90" />
-        <el-table-column label="文件" min-width="200"><template #default="{ row }"><FileLink :file="row.file" /></template></el-table-column>
+        <el-table-column v-if="auth.can('hr:write')" label="文件" min-width="200"><template #default="{ row }"><FileLink :file="row.file" /></template></el-table-column>
       </el-table>
     </Panel>
   </div>
@@ -125,6 +125,8 @@ const visibleFields = computed(() => {
   return fs.filter((f) => !(userId.value && ['name', 'dept', 'position'].includes(f.key)))
 })
 const needsUser = computed(() => USER_DOCS.includes(cur.value))
+const scoped = computed(() => auth.profile?.data_scope !== 'all')
+const missingTarget = computed(() => scoped.value && !userId.value)
 const isDate = (k) => k.endsWith('_date') || ['date', 'contract_start', 'report_date', 'valid_until'].includes(k)
 const docType = () => (cur.value === 'pack' ? 'labor_contract' : cur.value)
 
@@ -138,7 +140,7 @@ function pick(t) {
   if (!USER_DOCS.includes(t)) userId.value = null
 }
 async function riskCheck() {
-  if (cur.value === 'minutes') return
+  if (cur.value === 'minutes' || missingTarget.value) return
   const r = await api.post('/hr/docs/risk-check', { doc_type: docType(), user_id: userId.value, params: form.value }, { silent: true })
   risks.value = r.risks
   checked.value = true
@@ -166,12 +168,12 @@ async function generate() {
 }
 async function loadHistory() { history.value = await api.get('/hr/docs') }
 onMounted(async () => {
-  const [t, e] = await Promise.all([api.get('/hr/docs/types'), api.get('/hr/employees')])
-  types.value = t.types
+  const [t, e] = await Promise.all([api.get('/hr/docs/types'), auth.hasSection('hr','employees') ? api.get('/hr/employees') : []])
+  types.value = scoped.value ? t.types.filter(t => USER_DOCS.includes(t.type)) : t.types
   disclaimer.value = t.disclaimer
   employees.value = e.filter((x) => x.status === 1 || x.leave_date)
-  if (route.query.doc) pick(route.query.doc)
-  if (route.query.user) userId.value = Number(route.query.user)
+  if (types.value.some(t => t.type === route.query.doc)) pick(route.query.doc)
+  if (employees.value.some(e => e.user_id === Number(route.query.user))) userId.value = Number(route.query.user)
   loadHistory()
 })
 </script>

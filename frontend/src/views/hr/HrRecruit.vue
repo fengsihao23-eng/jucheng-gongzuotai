@@ -31,8 +31,8 @@
         <el-select v-model="sc.min_education"><el-option v-for="x in ['大专', '本科', '硕士']" :key="x" :label="`学历 ≥ ${x}`" :value="x" /></el-select>
         <div class="jc-row"><span class="jc-small jc-muted">年限≥</span><el-input-number v-model="sc.min_years" :min="0" :max="20" size="small" /></div>
       </div>
-      <div class="jc-row mt-8">
-        <input ref="fi" type="file" multiple accept=".txt,.docx,.xlsx" @change="(e) => (files = [...e.target.files])" />
+      <HrFilePicker v-if="canWrite" v-model="files" :busy="scBusy" :failed="failed" class="mt-8" title="选择或拖入多份简历" accept=".txt,.docx,.xlsx" tip="支持 TXT、Word（.docx）或 Excel（.xlsx）" />
+      <div class="jc-row wrap mt-8">
         <span class="jc-small jc-muted">通过线</span><el-input-number v-model="sc.pass_score" :min="0" :max="100" size="small" />
         <el-button v-if="canWrite" type="primary" :disabled="!files.length || !sc.position" :loading="scBusy" @click="screen">开始初筛</el-button>
       </div>
@@ -116,6 +116,7 @@ import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
+import HrFilePicker from './HrFilePicker.vue'
 import { useAuth } from '@/store/auth'
 import { PALETTE } from '@/utils/chart'
 
@@ -139,7 +140,7 @@ const jdRes = ref(null)
 const jdBusy = ref(false)
 const sc = ref({ position: '', keywords: '', min_education: '本科', min_years: 3, pass_score: 60 })
 const files = ref([])
-const fi = ref()
+const failed = ref(false)
 const scRes = ref(null)
 const scBusy = ref(false)
 const candOpen = ref(false)
@@ -185,10 +186,10 @@ async function screen() {
     Object.entries(sc.value).forEach(([k, v]) => fd.append(k, v ?? ''))
     scRes.value = await api.post('/hr/recruit/screen', fd, { timeout: 180000 })
     ElMessage.success(`初筛 ${scRes.value.total} 人，通过 ${scRes.value.passed} 人`)
-    if (fi.value) fi.value.value = ''
+    failed.value = false
     files.value = []
     load()
-  } finally { scBusy.value = false }
+  } catch { failed.value = true } finally { scBusy.value = false }
 }
 function openCand(c) {
   cand.value = c

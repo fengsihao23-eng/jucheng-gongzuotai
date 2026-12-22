@@ -1,4 +1,5 @@
 """人事定时任务：合同/试用期到期扫描（PRD 6.5 hr_contract_alert）、月度考勤汇总 + 人力分析 PPT。"""
+from app.core.deps import build_principal
 from app.core.storage import file_brief
 from app.core.timeutil import prev_month, today
 from app.jobs.registry import job
@@ -19,7 +20,8 @@ def hr_contract_alert(db, params):
      idempotency=lambda p: f"hr_monthly:{p.get('period') or prev_month(f'{today():%Y-%m}')}")
 def hr_monthly_analysis(db, params):
     period = params.get("period") or prev_month(f"{today():%Y-%m}")
-    hr_users = notify_service.users_by_roles(db, ["RS-01"])
+    hr_users = [u for u in notify_service.users_by_roles(db, ["RS-01"])
+                if hr_service.eligible_notice(build_principal(u), "hr_monthly")]
     ppt = hr_service.build_ppt(db, period)
     lines = [f"**{period} 月度人力分析**", hr_service.analysis_brief(db, period)]
     att_file = None
