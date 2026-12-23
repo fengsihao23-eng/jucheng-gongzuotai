@@ -9,7 +9,7 @@
           <KnowledgeShare v-slot="{ open }">
             <el-button class="share-entry" :icon="Connection" @click="open()">跨部门申请</el-button>
           </KnowledgeShare>
-          <el-button :icon="Upload" @click="openUpload(category, subcategory)">上传文档</el-button>
+          <el-button :icon="Upload" :disabled="!meta.departments" @click="openUpload(category, subcategory)">上传文档</el-button>
           <el-button type="primary" :icon="Plus" @click="newEntry">新建知识</el-button>
         </div>
       </header>

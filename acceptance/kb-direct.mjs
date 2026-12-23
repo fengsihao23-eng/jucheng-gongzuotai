@@ -28,6 +28,8 @@ await ctx.addInitScript(() => localStorage.setItem('jc_token', 'fixture-only'))
 const page = await ctx.newPage()
 page.setDefaultTimeout(7000)
 const errors = [], writes = [], suggestions = [], downloads = []
+let releaseMeta
+const metaReady = new Promise(resolve => { releaseMeta = resolve })
 page.on('pageerror', e => errors.push(e.message))
 let owner = 1, review = false, failOnce = true, slow, privateFile
 const dept = { code: 'OPS', name: '项目部' }
@@ -40,6 +42,7 @@ await ctx.route('**/api/v1/**', async route => {
   const ok = data => route.fulfill({ json: { code: 0, data } })
   if (endpoint === '/auth/me') return ok({ id: owner, name: '合成账号', menus: ['kb'], roles: [],
     buttons: [], dept_name: dept.name, dept_code: dept.code, workbench_enabled:true, permission_revision:String(owner) })
+  if (endpoint === '/kb/meta') await metaReady
   if (endpoint === '/kb/meta') return ok({ departments: owner === 1 ? [dept,company] : [dept],
     can_manage:false, total_docs:0, my_uploads:0, import_review_enabled:review })
   if (endpoint === '/kb/tree') return ok([main])
@@ -94,7 +97,10 @@ async function submit(label) {
   await dlg.waitFor({state:'hidden'})
 }
 try {
-  await page.goto(web+'/kb')
+  await page.goto(web+'/kb', { waitUntil:'domcontentloaded' })
+  await button('上传文档').waitFor()
+  pass('慢网下在部门信息返回前不打开无归属的上传弹窗',await button('上传文档').isDisabled())
+  releaseMeta()
   await open()
   pass('默认关闭 AI 智能整理',!await toggle.isChecked())
   await input.setInputFiles(large)
