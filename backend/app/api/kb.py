@@ -171,16 +171,11 @@ def direct(request: Request, file: UploadFile = File(...), department_code: str 
            db: Session = Depends(get_db)):
     receipt = kb_direct.submit(db, p, _read_upload(file), file.filename, department_code, category, subcategory)
     if not receipt["duplicate"]:
-        resource = "sys_file" if receipt["status"] == "private" else "kb_document"
-        log_op(db, p.id, "kb.upload", resource, receipt["id"], after={"status": receipt["status"], "direct": True},
+        log_op(db, p.id, "kb.upload", "kb_document", receipt["id"],
+               after={"status": receipt["status"], "direct": True, "original_only": receipt["original_only"]},
                ip=client_ip(request))
     db.commit()
     return ok(receipt, headers={"Cache-Control": "private, no-store"})
-
-
-@router.get("/direct/private")
-def direct_private(p: Principal = User, db: Session = Depends(get_db)):
-    return ok({"items": kb_direct.list_originals(db, p)}, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/suggest")
@@ -234,7 +229,7 @@ def update_doc(doc_id: int, request: Request, body: dict = Body(...), p: Princip
     allowed = {"title", "category", "subcategory", "tags", "summary", "visibility", "visible_depts", "visible_roles"}
     fields = {k: v for k, v in body.items() if k in allowed}
     d = kb_service.update_meta(db, p, doc_id, **fields)
-    log_op(db, p.id, "kb.update", "kb_document", d.id, after={k: fields[k] for k in fields if k != "summary"},
+    log_op(db, p.id, "kb.update", "kb_document", d.id, after={"fields": sorted(fields)},
            ip=client_ip(request))
     db.commit()
     return ok(_document_result(db, p, d))
@@ -244,7 +239,7 @@ def update_doc(doc_id: int, request: Request, body: dict = Body(...), p: Princip
 def review(doc_id: int, request: Request, approve: bool = Body(...), note: str | None = Body(None),
            p: Principal = User, db: Session = Depends(get_db)):
     d = kb_service.review(db, p, doc_id, approve, note)
-    log_op(db, p.id, "kb.review", "kb_document", d.id, after={"status": d.status, "note": d.review_note},
+    log_op(db, p.id, "kb.review", "kb_document", d.id, after={"status": d.status},
            ip=client_ip(request))
     db.commit()
     return ok(_document_result(db, p, d))

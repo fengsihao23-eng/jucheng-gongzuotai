@@ -32,10 +32,6 @@ VISION_SYSTEM = """你是企业文档数字化助手，负责把扫描件、照�
 如果这一页主要是照片或图纸，用一两句话描述画面并转录图中出现的文字。只输出转录结果，不要解释。"""
 
 
-class LocalTextUnavailable(BizError):
-    """Valid document requiring non-local recognition or lacking usable text."""
-
-
 @dataclass
 class Extracted:
     text: str
@@ -248,7 +244,7 @@ def _images(data: bytes) -> Extracted:
     return Extracted(text, "vision", len(frames), len(frames), note)
 
 
-def _pdf(data: bytes, *, allow_vision: bool = True) -> Extracted:
+def _pdf(data: bytes, *, allow_vision: bool = True, text_layer_only: bool = False) -> Extracted:
     """文字层按页读取；无文字层的页渲染成图片交给大模型，混合型 PDF 也逐页判断。"""
     import pymupdf
 
@@ -263,6 +259,11 @@ def _pdf(data: bytes, *, allow_vision: bool = True) -> Extracted:
         if total == 0:
             raise bad_request("PDF 没有页面")
         raw_pages = [(page.get_text("text") or "").strip() for page in doc]
+        if text_layer_only:
+            # A scanned appendix must not discard the searchable pages of a mixed tender.
+            missing = any(not page_text for page_text in raw_pages)
+            return Extracted("\n\n".join(filter(None, raw_pages)), "text", total, 0,
+                             "部分页面没有文字层" if missing else None)
         total_chars = sum(len(re.sub(r"\s", "", t)) for t in raw_pages)
         sparse = total_chars / total < 30  # 与旧版「每页平均不足 30 字视为扫描件」保持一致
         page_text: dict[int, str] = {}
@@ -277,7 +278,7 @@ def _pdf(data: bytes, *, allow_vision: bool = True) -> Extracted:
                 page_text[page_no] = ""
                 continue
             if not allow_vision:
-                raise LocalTextUnavailable(40001, "自动同步仅接收可核对的文字层 PDF，请先转换扫描件")
+                raise bad_request("自动同步仅接收可核对的文字层 PDF，请先转换扫描件")
             jobs.append((page_no, _prepare_image(image)))
     finally:
         doc.close()
@@ -324,8 +325,11 @@ def vision_available() -> bool:
     return llm.vision_enabled()
 
 
-def extract_document(data: bytes, filename: str, *, allow_vision: bool = True) -> Extracted:
+def extract_document(data: bytes, filename: str, *, allow_vision: bool = True,
+                     allow_original: bool = False) -> Extracted:
     """返回正文及识别方式；不支持、无文字或识别失败时抛 bad_request（文案直接给上传人看）。"""
+    if allow_original and allow_vision:
+        raise ValueError("Original-only uploads cannot use vision")
     if len(data) > MAX_BYTES:
         raise bad_request("文件超过 50MB，请拆分后再上传")
     validate_archive(data)
@@ -340,7 +344,7 @@ def extract_document(data: bytes, filename: str, *, allow_vision: bool = True) -
         elif ext == ".docx":
             result = Extracted(_docx(data), "text")
         elif ext == ".pdf":
-            result = _pdf(data, allow_vision=allow_vision)
+            result = _pdf(data, allow_vision=allow_vision, text_layer_only=allow_original)
         elif ext == ".pptx":
             result = Extracted(_pptx(data), "text")
         elif ext in (".xlsx", ".xlsm"):
@@ -355,9 +359,7 @@ def extract_document(data: bytes, filename: str, *, allow_vision: bool = True) -
     except Exception as exc:  # noqa: BLE001
         raise bad_request(f"文件解析失败，可能已损坏或格式不符：{type(exc).__name__}") from None
     text = re.sub(r"[ \t　]+\n", "\n", result.text or "").strip()
-    if len(re.sub(r"\s", "", text)) < 10:
-        if not allow_vision:
-            raise LocalTextUnavailable(40001, "没有从文件里读到正文内容")
+    if not allow_original and len(re.sub(r"\s", "", text)) < 10:
         raise bad_request("没有从文件里读到正文内容" if result.method == "text" else "没有从图片或扫描件里识别出正文内容")
     result.text = text
     return result

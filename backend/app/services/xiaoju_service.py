@@ -284,6 +284,15 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
     task_id = key or uuid.uuid4().hex
     from app.services import xiaoju_modes as modes
     mode = modes.select_mode(message, web_search, business_enabled, files=bool(attachment_ids or reference))
+    kb_document_id = (reference or {}).get("_kb_document_id")
+    if kb_document_id:
+        from app.services.xiaoju_business import check_documents
+        check_documents(user_id, {kb_document_id})
+        reference = {k: v for k, v in reference.items() if k != "_kb_document_id"}
+        if business_enabled is None and mode == "office":
+            mode = "business"
+        if mode not in modes.BUSINESS:
+            raise bad_request("引用知识库资料需开启公司业务")
     previous = read(resume_task_id, user_id) if resume_task_id else None
     if after_action:
         mode = "business"
@@ -342,6 +351,10 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
         task["continued_from"] = after_action
 
     def initialize(value):
+        if kb_document_id:
+            # 在排队时即登记，首次执行、刷新、会话副本和后续提问沿用同一权限复核。
+            task["reference_doc_id"] = kb_document_id
+            value["knowledge_ids"] = sorted(set(value.get("knowledge_ids", [])) | {kb_document_id})
         value["messages"][-1].update(source_mode=mode, personnel=personnel)
         task.update(model=value["model"], thinking_level=value["thinking"], thinking="")
         private_write(_path(root, task_id), task)

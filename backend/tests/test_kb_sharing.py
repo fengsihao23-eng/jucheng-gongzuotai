@@ -225,3 +225,62 @@ def test_private_documents_not_auto_promoted_or_notified_on_default(ctx,monkeypa
     version=data(c.client.post(f"/api/v1/kb/docs/{item['id']}/version",headers=c.heads["me"],
                                  files={"file":("说明.docx",_docx("项目验收事项更新"+uuid4().hex))}))
     assert version["status"]=="published" and version["version"]=="v2" and version["visibility"]=="private"
+
+
+def test_receiving_colleague_can_match_and_grant_selected_department_text(ctx):
+    c = ctx
+    peer = c.who("zhengyu")
+    assert peer.dept_code == c.owner.dept_code and peer.id != c.owner.id
+    doc = c.make(title="移动与电信固话方案对比及调整策略", category="业务资料", uploader_id=peer.id,
+                 summary="座机资费摘要", content_text="区域通信方案的可用性分析 " + c.marker)
+    assert not kb_service.can_review(c.db, c.owner, doc.category)
+    c.make(title=doc.title, visible_depts=[c.other.dept_code])
+    c.make(title=doc.title, content_text="员工档案 姓名 工号 入职日期")
+    c.make(title=doc.title, status="pending")
+    c.make(title=doc.title, visibility="private")
+    req = data(c.request(assistant=False))
+    url = f"{PATH}/{req['id']}/choices"
+    for key in ("移动", "座机资费", "区域通信", "电信固话"):
+        match = data(c.client.get(url, headers=c.heads["owner"], params={"q": key}))["items"]
+        assert [row["id"] for row in match if row["title"] == doc.title] == [doc.id]
+    selected = next(row for row in match if row["id"] == doc.id)
+    grant = [{"id": doc.id, "revision": selected["revision"]}]
+    assert c.decide(req, user="other", documents=grant).status_code == 404
+    assert c.decide(req, assistant=True, documents=grant).status_code == 400
+    approved = data(c.decide(req, assistant=False, documents=grant, days=3))
+    assert approved["state"] == "approved" and not approved["assistant"]
+    assert kb_sharing.granted_ids(c.db, c.me) == {doc.id}
+    assert not kb_sharing.granted_ids(c.db, c.me, assistant=True)
+    assert not kb_service.can_view(c.db, c.me, doc)
+    doc.content_text += " 修订"
+    c.db.commit()
+    assert not kb_sharing.granted_ids(c.db, c.me)
+
+
+def test_direct_tender_and_embedded_private_attachments_never_leave_the_department(ctx):
+    import io
+    from zipfile import ZipFile
+    from app.models.ext_operation_audit import AuditChange
+    from tests.test_kb_imports import _xlsx, _scan_pdf
+
+    c = ctx
+    buf = io.BytesIO(_docx("项目实施及验收工作方案", heading="测试方案"))
+    with ZipFile(buf, "a") as archive:
+        archive.writestr("word/embeddings/Sheet1.xlsx", _xlsx([["姓名", "工号", "入职日期"]]))
+    req = data(c.request())
+    for name, body in (("投标正文.docx", _docx("附件身份证号码 11010119900101001X")),
+                       ("扫描原件.pdf", _scan_pdf()), ("内嵌文件.docx", buf.getvalue())):
+        receipt = data(c.client.post("/api/v1/kb/direct", files={"file": (c.marker+name, body)},
+                                     headers=c.heads["owner"]))
+        doc = c.db.get(KbDocument, receipt["id"])
+        assert kb_service.can_view(c.db, c.owner, doc)
+        assert doc.id not in {row["id"] for row in c.pick(req)}
+        selection = [{"id": doc.id, "revision": kb_sharing._revision(doc)}]
+        assert c.decide(req, documents=selection).status_code == 404
+        for table, field, key, masked in (
+                ("kb_document", "id", doc.id, {"title", "content_text", "summary", "tags"}),
+                ("kb_chunk", "doc_id", doc.id, {"terms", "heading", "chunk_text"}),
+                ("sys_file", "id", doc.file_id, {"storage_key", "filename", "sha256"})):
+            audit = c.db.scalar(select(AuditChange).where(AuditChange.table_name == table,
+                                AuditChange.after[field].as_integer() == key))
+            assert audit and not masked.intersection(audit.after)

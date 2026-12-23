@@ -198,7 +198,7 @@ def will_publish_upload(db, viewer, category, *, publishing=False):
 
 def _scope_rows(db, viewer, dept_code=None, *, published=True):
     d = KbDocument
-    query = select(d.id, d.title, d.source, d.category, d.subcategory, d.visibility, d.visible_depts,
+    query = select(d.id, d.title, d.source, d.source_doc_id, d.category, d.subcategory, d.visibility, d.visible_depts,
                    d.visible_roles, d.uploader_id, d.status)
     if published:
         query = query.where(d.status == "published")
@@ -578,9 +578,18 @@ def suggest_category(title: str, content: str = "") -> dict:
 
 
 # ---------------------------------------------------------------- 文档：查询
+def original_only(doc):
+    return bool(doc.file_id and not doc.content_text)
+
+
 def _rebuild_chunks(db: Session, doc: KbDocument) -> int:
     db.execute(delete(KbChunk).where(KbChunk.doc_id == doc.id))
     rows = chunk_document(doc.content_text)
+    if kb_scope.is_direct(doc):
+        if not rows:
+            rows = [{"seq": 0, "heading": None, "text": doc.content_text or "仅存原件，未提取到文字。", "terms": []}]
+        # Title-only queries need an inverted index entry even when text is present.
+        rows[0]["terms"] = sorted(set(rows[0]["terms"]) | set(terms_of(doc.title)))
     if rows:
         db.execute(insert(KbChunk), [{"doc_id": doc.id, "seq": c["seq"], "heading": c["heading"],
                                       "chunk_text": c["text"], "terms": c["terms"]} for c in rows])
@@ -597,6 +606,7 @@ def _names(db: Session, ids) -> dict[int, str]:
 def _doc_brief(d: KbDocument, names: dict[int, str] | None = None) -> dict:
     names = names or {}
     return {"id": d.id, "source": d.source, "source_doc_id": d.source_doc_id, "title": d.title,
+            "original_only": original_only(d),
             "category": d.category, "subcategory": d.subcategory, "tags": d.tags or [], "summary": d.summary,
             "url": d.url, "version": d.version, "source_updated_at": d.source_updated_at,
             "updated_at": d.updated_at, "size": len(d.content_text or ""), "status": d.status,
@@ -804,15 +814,31 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     from app.services.kb_extract import extract_document, extract_text
     import hashlib
 
-    kb_privacy.check(filename, title, summary, tags)
-    kb_privacy.check_embedded(data, filename)
-    content = (content or "").strip()
-    if content:
-        if len(re.sub(r"\s", "", content)) < 10:
-            raise bad_request("没有从文件里读到正文内容")
+    dept_only = False
+    if direct:
+        if (visibility != "dept" or len(visible_depts or []) != 1 or not visible_depts[0]
+                or owner is not None or replace_doc_id is not None or content is not None):
+            raise bad_request("直接导入需要选择一个所属部门")
+        kb_scope.select_department(db, viewer, visible_depts[0])
+        extracted = extract_document(data, filename, allow_vision=False, allow_original=True)
+        content = extracted.text
+        # Local checks only limit subsequent cross-department grants, never department access.
+        dept_only = bool(extracted.note or not content or kb_privacy.sensitive(filename, title, summary, tags, content))
+        if not dept_only:
+            try:
+                kb_privacy.check_embedded(data, filename)
+            except kb_privacy.SensitiveDocument:
+                dept_only = True
     else:
-        content = extract_document(data, filename, allow_vision=False).text if direct else extract_text(data, filename)
-    kb_privacy.check(content)
+        kb_privacy.check(filename, title, summary, tags)
+        kb_privacy.check_embedded(data, filename)
+        content = (content or "").strip()
+        if content:
+            if len(re.sub(r"\s", "", content)) < 10:
+                raise bad_request("没有从文件里读到正文内容")
+        else:
+            content = extract_text(data, filename)
+        kb_privacy.check(content)
     sha = hashlib.sha256(data).hexdigest()
     owner = owner or viewer
     # Retries may arrive before the first request commits. Serialize identical captures
@@ -869,7 +895,10 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     publish = will_publish_upload(db, viewer, category, publishing=True)
     now = utcnow()
 
-    sid = old.source_doc_id if old is not None else f"up-{uuid.uuid4().hex[:16]}"
+    prefix = "up-"
+    if direct:
+        prefix = kb_scope.DEPT_ONLY_PREFIX if dept_only else kb_scope.DIRECT_PREFIX
+    sid = old.source_doc_id if old is not None else prefix + uuid.uuid4().hex[:16]
     f = save_bytes(db, data=data, filename=Path(filename).name[:200], category="kb", key=f"kb/{sid}",
                    uploader_id=owner.id)
     d = old
@@ -901,15 +930,21 @@ def update_meta(db: Session, viewer, doc_id: int, **fields) -> KbDocument:
     reviewer = can_review(db, viewer, d.category)
     if not (reviewer or (d.uploader_id == viewer.id and d.status in ("pending", "rejected"))):
         raise forbidden("已发布文档只能由分类审核人修改；你可以上传新版本")
-    kb_privacy.check(fields.get("title"), fields.get("summary"), fields.get("tags"))
+    was_direct = kb_scope.is_direct(d)
+    original_title = d.title
+    if not was_direct:
+        kb_privacy.check(fields.get("title"), fields.get("summary"), fields.get("tags"))
     category = fields.get("category") or d.category
     subcategory = fields["subcategory"] if "subcategory" in fields else d.subcategory
     if category != d.category or subcategory != d.subcategory:
         _check_category(db, category, subcategory or None)
     if "visibility" in fields or "visible_depts" in fields or "visible_roles" in fields:
-        d.visibility, d.visible_depts, d.visible_roles = _space(
+        target = _space(
             db, viewer, fields.get("visibility", d.visibility), fields.get("visible_depts", d.visible_depts),
             fields.get("visible_roles", d.visible_roles))
+        if was_direct and (target[0] != "dept" or target[1] != d.visible_depts):
+            raise forbidden("直接导入的原件不能转移到其他部门")
+        d.visibility, d.visible_depts, d.visible_roles = target
     if fields.get("title"):
         d.title = fields["title"].strip()[:200]
     if "summary" in fields:
@@ -920,13 +955,15 @@ def update_meta(db: Session, viewer, doc_id: int, **fields) -> KbDocument:
     d.category, d.subcategory = category, subcategory or None
     if d.status == "rejected" or (moved and d.status == "published" and not can_review(db, viewer, category)):
         direct = d.source == "upload" and will_publish_upload(db, viewer, category, publishing=True)
-        if direct:
+        if direct and not was_direct:
             kb_privacy.check(d.title, d.content_text, d.summary, d.tags)
         d.status, d.reviewer_id, d.reviewed_at = "published" if direct else "pending", None, None
         if not direct:
             _notify_reviewers(db, d, viewer.user.name)
     d.updated_at = utcnow()
     db.flush()
+    if was_direct and d.title != original_title:
+        _rebuild_chunks(db, d)
     invalidate_index()
     return d
 
@@ -939,7 +976,7 @@ def review(db: Session, viewer, doc_id: int, approve: bool, note: str | None = N
         raise conflict("这篇文档不在待审核状态")
     if not can_review(db, viewer, d.category):
         raise forbidden(f"你不是「{d.category}」分类的审核人")
-    if approve:
+    if approve and not kb_scope.is_direct(d):
         kb_privacy.check(d.title, d.content_text, d.summary)
     if not approve and not (note or "").strip():
         raise bad_request("驳回请写明原因，方便上传人修改")

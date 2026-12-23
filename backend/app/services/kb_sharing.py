@@ -5,7 +5,7 @@ from hashlib import sha256
 import re
 import unicodedata
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
 from app.core.audit import log_op
 from app.core.deps import build_principal
@@ -63,7 +63,9 @@ def _eligible(db, actor, d):
     if (not d or d.status != "published" or d.visibility not in {"dept","roles"} or not d.content_text
             or kb_scope.department_code(db, d) != actor.dept_code or not kb_service.can_view(db, actor, d)):
         return False
-    if d.uploader_id != actor.id and not kb_service.can_review(db, actor, d.category):
+    # The verified recipient may approve ordinary documents from their own department.
+    # An unrecoverable image/embedded-document privacy signal stays with every revision.
+    if (d.source_doc_id or "").startswith(kb_scope.DEPT_ONLY_PREFIX):
         return False
     return not kb_privacy.sensitive(d.title, d.summary, d.tags, d.content_text)
 
@@ -207,10 +209,11 @@ def choices(db, p, request_id, q=""):
     if r.recipient_id != p.id or r.state != "pending" or r.expires_at <= utcnow():
         raise not_found("待核对的资料申请")
     # Legacy role-scoped files may have no visible_depts field. Resolve one department
-    # through the same directory as KB search and recheck ownership in _eligible.
+    # through the same directory as KB search. _eligible also guards decisions and later reads.
     stmt = select(Doc).where(Doc.status == "published", Doc.visibility.in_(("dept", "roles")))
     if q.strip():
-        stmt = stmt.where(Doc.title.icontains(q.strip(), autoescape=True))
+        stmt = stmt.where(or_(*(field.icontains(q.strip(), autoescape=True)
+                                for field in (Doc.title, Doc.summary, Doc.content_text))))
     return [{"id":d.id, "title":d.title, "version":d.version, "category":d.category, "revision":_revision(d)}
             for d in db.scalars(stmt.order_by(Doc.updated_at.desc(), Doc.id)) if _eligible(db, people[1], d)]
 

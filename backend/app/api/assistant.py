@@ -129,9 +129,11 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
             raise forbidden("只能引用当前对话的工作文件")
         if ref.source == "upload" and ref.id not in body.attachment_ids:
             raise bad_request("请重新选择要引用的附件")
-        filename, content = _preview_content(ref, request, p, db)
+        provenance = {}
+        filename, content = _preview_content(ref, request, p, db, provenance=provenance)
         reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout,
                             file_revision=ref.file_revision)
+        reference.update(provenance)
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
                      attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
                      session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id,
@@ -311,11 +313,12 @@ def preview_assistant_file(body: PreviewBody, request: Request, p: Principal = D
               headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def _preview_content(body: PreviewBody, request: Request, p: Principal, db: Session):
+def _preview_content(body: PreviewBody, request: Request, p: Principal, db: Session, *, provenance=None):
     from app.core.storage import file_path
     from app.models import SysFile
     from app.services import xiaoju_business, xiaoju_business_state, xiaoju_workspace, xiaoju_preview
     from app.services.intake_access import require_file_access
+    kb_document_id = None
     if body.source == "workspace":
         content, filename = xiaoju_workspace.read_file(p.id, body.id, body.path)
     else:
@@ -332,14 +335,27 @@ def _preview_content(body: PreviewBody, request: Request, p: Principal, db: Sess
             if not file or entry["filename"] != file.filename:
                 raise not_found("文件")
             require_file_access(db, p, file)
+            if file.category == "kb":
+                # 历史原件与当前版本共用存储键。来源必须来自服务端核验的回执和文档。
+                from sqlalchemy import select
+                from app.models import KbDocument
+                from app.services import kb_receipts
+                kb_document_id = db.scalar(select(KbDocument.id).join(
+                    SysFile, SysFile.id == KbDocument.file_id).where(SysFile.storage_key == file.storage_key))
+                if not kb_document_id or kb_document_id not in kb_receipts.reference_ids(
+                        receipt["operation_id"], receipt["data"]):
+                    raise not_found("回执文件")
+                if provenance is not None:
+                    provenance["_kb_document_id"] = kb_document_id
             filename, target = file.filename, file_path(file)
         if not target.is_file():
             raise not_found("文件")
         if target.stat().st_size > xiaoju_preview.MAX_SIZE:
             raise bad_request("超过 50 MB，请下载原文件查看")
         content = target.read_bytes()
+    origin = {"doc_id": kb_document_id} if kb_document_id else {"filename": filename}
     log_op(db, p.id, "xiaoju.file.preview", "assistant_" + body.source, body.id,
-           after={"filename": filename, "page": body.page, "sheet": body.sheet}, ip=client_ip(request))
+           after={**origin, "page": body.page, "sheet": body.sheet}, ip=client_ip(request))
     db.commit()
     return filename, content
 

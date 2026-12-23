@@ -99,10 +99,21 @@ def _isolated(db):
     return ids
 
 
+DIRECT_PREFIX = "up-direct-"
+DEPT_ONLY_PREFIX = DIRECT_PREFIX + "restricted-"
+
+
+def is_direct(d):
+    # Generated only by the department upload route. A title or category cannot opt in.
+    return (d.source == "upload" and d.visibility == "dept" and len(d.visible_depts or []) == 1
+            and bool(d.visible_depts[0]) and (getattr(d, "source_doc_id", "") or "").startswith(DIRECT_PREFIX))
+
+
 def can_access_doc(db, p, d):
     if not d or (p is not None and not _enabled(p)):
         return False
-    if d.source == "upload" and (kb_privacy.sensitive(getattr(d, "title", "")) or d.id in _isolated(db)):
+    if d.source == "upload" and (d.id in _isolated(db) or (
+            not is_direct(d) and kb_privacy.sensitive(getattr(d, "title", "")))):
         return False
     if p and _all(db, p):
         return True

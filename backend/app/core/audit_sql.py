@@ -66,12 +66,18 @@ BEGIN
            origin,area,act,CASE WHEN origin='database' THEN 'success' ELSE 'running' END,clock_timestamp())
     ON CONFLICT(event_key) DO NOTHING;
   IF TG_TABLE_NAME='sys_file' THEN
-    IF prior->>'storage_key' LIKE 'kb-original/%' THEN
+    IF prior->>'category' = 'kb' THEN
       prior := prior - 'filename' - 'storage_key' - 'sha256';
     END IF;
-    IF following->>'storage_key' LIKE 'kb-original/%' THEN
+    IF following->>'category' = 'kb' THEN
       following := following - 'filename' - 'storage_key' - 'sha256';
     END IF;
+  ELSIF TG_TABLE_NAME='kb_document' THEN
+    prior := prior - ARRAY['title','content_text','summary','tags','review_note','sha256','url'];
+    following := following - ARRAY['title','content_text','summary','tags','review_note','sha256','url'];
+  ELSIF TG_TABLE_NAME='kb_chunk' THEN
+    prior := prior - ARRAY['heading','chunk_text','terms'];
+    following := following - ARRAY['heading','chunk_text','terms'];
   END IF;
   INSERT INTO public.audit_change(event_key,table_name,record_key,operation,before,after,fields,created_at)
     VALUES(trace,TG_TABLE_NAME,ids::text,lower(TG_OP),public.jc_audit_redact(prior),public.jc_audit_redact(following),keys,clock_timestamp());

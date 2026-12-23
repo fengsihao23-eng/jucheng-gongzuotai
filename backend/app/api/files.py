@@ -12,7 +12,6 @@ from app.core.storage import file_brief, file_path
 from app.models import SysFile
 from app.services.feedback_attachments import CATEGORY as FEEDBACK_ATTACHMENTS
 from app.services.intake_access import needs_file_access, require_file_access
-from app.services.kb_direct import is_original
 
 router = APIRouter(prefix="/files", tags=["文件"])
 
@@ -23,7 +22,7 @@ def file_info(file_id: int, p: Principal = Depends(get_principal), db: Session =
     if not f:
         raise not_found("文件")
     require_file_access(db, p, f)
-    headers = {"Cache-Control": "private, no-store"} if f.category == FEEDBACK_ATTACHMENTS else None
+    headers = {"Cache-Control": "private, no-store"} if f.category in {FEEDBACK_ATTACHMENTS, "kb"} else None
     return ok(file_brief(f), headers=headers)
 
 
@@ -37,13 +36,13 @@ def download(file_id: int, exp: int, sig: str, request: Request, db: Session = D
     actor_id = None
     if needs_file_access(f):
         p = get_principal(request, db)
-        require_file_access(db, p, f, original_download=True)
+        require_file_access(db, p, f)
         actor_id = p.id
     details = {"version": f.version}
-    if not is_original(f):
+    if f.category != 'kb':
         details["filename"] = f.filename
     log_op(db, actor_id, "file.download", f.category, f.id, after=details, ip=client_ip(request))
     db.commit()
-    protected = f.category == FEEDBACK_ATTACHMENTS or is_original(f)
+    protected = f.category in {FEEDBACK_ATTACHMENTS, "kb"}
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"} if protected else None
     return FileResponse(file_path(f), media_type=f.content_type, filename=f.filename, headers=headers)

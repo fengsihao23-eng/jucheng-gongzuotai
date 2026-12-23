@@ -40,7 +40,11 @@ await context.route('**/api/v1/**',async route=>{
     row={...form,...writes.at(-1)}
     return send(snapshot())
   }
-  if(path===endpoint+'/7/choices')return send({items:[doc]},owner===2?0:40301)
+  if(path===endpoint+'/7/choices'){
+    const q=url.searchParams.get('q')
+    const matches=!q||[doc.title,'投标交付摘要','服务实施排期正文'].some(text=>text.includes(q))
+    return send({items:matches?[doc]:[]},owner===2?0:40301)
+  }
   if(path===endpoint+'/7/decision'){
     const body=req.postDataJSON()
     writes.push(body)
@@ -86,6 +90,25 @@ try{
   await visit('/kb?share=7')
   await drawer.getByRole('checkbox',{name:/示例投标方案/}).waitFor()
   ck('通知打开原申请，仅接收人可核对')
+  const find=drawer.getByLabel('搜索可授权文档')
+  const search=async text=>{
+    await find.fill(text)
+    await Promise.all([page.waitForResponse(r=>r.url().includes('/choices')&&new URL(r.url()).searchParams.get('q')===text),button('搜索').click()])
+  }
+  ck('搜索可按标题、摘要和正文核对本部门资料',(await find.getAttribute('placeholder')).includes('标题、摘要或正文'))
+  await search('不存在的标题')
+  await drawer.getByText(/仅存原件、含敏感信息或待审核/).waitFor()
+  ck('空结果说明可授权范围并允许清除搜索',await button('核对授权').isDisabled())
+  await shot('empty')
+  await button('查看全部可授权资料').click()
+  await drawer.getByRole('checkbox',{name:/示例投标方案/}).waitFor()
+  ck('清除搜索返回全部可提供文档',(await find.inputValue())==='')
+  for(const term of ['投标交付摘要','实施排期']){
+    await search(term)
+    await drawer.getByRole('checkbox',{name:/示例投标方案/}).waitFor()
+  }
+  ck('同部门收件人可使用摘要或正文关键词选择已发布资料',writes.length===1)
+
   await drawer.getByRole('checkbox',{name:/示例投标方案/}).check()
   await drawer.getByRole('checkbox',{name:/允许对方在小聚中查阅/}).check()
   await drawer.getByLabel('授权天数').fill('4')

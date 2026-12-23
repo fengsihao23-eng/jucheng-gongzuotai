@@ -387,6 +387,8 @@ def index_status(value, task):
     from app.services import xiaoju_business_state as state, xiaoju_drafts as drafts
     from app.services import kb_receipts
     knowledge = set(value.get("knowledge_ids", []))
+    if task.get("reference_doc_id"):
+        knowledge.add(task["reference_doc_id"])
     batches = set(value.get("batch_ids", []))
     vehicles = set(value.get("vehicle_ids", []))
     for receipt in task.get("business_results", []):

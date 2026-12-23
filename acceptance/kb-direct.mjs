@@ -31,7 +31,10 @@ const errors = [], writes = [], suggestions = [], downloads = []
 let releaseMeta
 const metaReady = new Promise(resolve => { releaseMeta = resolve })
 page.on('pageerror', e => errors.push(e.message))
-let owner = 1, review = false, failOnce = true, slow, privateFile
+let owner = 1, review = false, failOnce = true, slow
+const documents = [], reads = []
+const scanName = '投标资料扫描件.pdf'
+const scan = {name:scanName, mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n% synthetic file picker\n%%EOF')}
 const dept = { code: 'OPS', name: '项目部' }
 const company = { code: 'TECH', name: '技术部' }
 const main = { id: 1, name: '方案模板', reviewer_roles: [], children: [{ id: 2, name: '投标文件' }] }
@@ -40,19 +43,29 @@ await ctx.route('**/health', route => route.fulfill({ json: { status: 'ok',mode:
 await ctx.route('**/api/v1/**', async route => {
   const req = route.request(), url = new URL(req.url()), endpoint = url.pathname.slice(7)
   const ok = data => route.fulfill({ json: { code: 0, data } })
+  const available = owner === 1 ? [dept,company] : owner === 2 ? [dept] : [company]
+  const visible = documents.filter(d => available.some(item => d.department_code === item.code))
+  if (req.method()==='GET') reads.push(endpoint)
   if (endpoint === '/auth/me') return ok({ id: owner, name: '合成账号', menus: ['kb'], roles: [],
-    buttons: [], dept_name: dept.name, dept_code: dept.code, workbench_enabled:true, permission_revision:String(owner) })
+    buttons: [], dept_name: available[0].name, dept_code: available[0].code, workbench_enabled:true, permission_revision:String(owner) })
   if (endpoint === '/kb/meta') await metaReady
-  if (endpoint === '/kb/meta') return ok({ departments: owner === 1 ? [dept,company] : [dept],
-    can_manage:false, total_docs:0, my_uploads:0, import_review_enabled:review })
+  if (endpoint === '/kb/meta') return ok({ departments: available,
+    can_manage:false, total_docs:visible.length, my_uploads:visible.filter(d=>d.owner===owner).length, import_review_enabled:review })
   if (endpoint === '/kb/tree') return ok([main])
-  if (endpoint === '/kb/docs' && req.method() === 'GET') return ok([])
+  if (endpoint === '/kb/docs' && req.method() === 'GET') {
+    const scope = url.searchParams.get('scope')
+    return ok(visible.filter(d => scope === 'mine' ? d.owner === owner : d.status === 'published'))
+  }
+  if (endpoint.startsWith('/kb/docs/') && req.method() === 'GET') {
+    const d = visible.find(item => endpoint.endsWith('/' + item.id))
+    if (!d) return route.fulfill({ status:404, json:{code:40401, message:'文档不存在'} })
+    return ok({...d, chunks:[], content_text:'', file:{filename:d.title,url:'/api/v1/files/81/download?exp=1&sig=fixture'}})
+  }
   if (endpoint === '/kb/suggest') {
     suggestions.push(req.method())
     if (suggestions.length === 1) { slow = route; return }
     return ok(suggest)
   }
-  if (endpoint === '/kb/direct/private') return ok({ items: owner === 1 && privateFile ? [privateFile] : [] })
   if (endpoint === '/files/81/download') {
     downloads.push({ owner, authorization:req.headers().authorization })
     return route.fulfill({ status: 200, contentType:'application/octet-stream', headers:{
@@ -70,10 +83,12 @@ await ctx.route('**/api/v1/**', async route => {
       failOnce = false
       return route.fulfill({ status:502, json:{ code:50201, message:'读取中断，请重试' } })
     }
-    const status = name === '原件资料.txt' ? 'private' : review ? 'pending' : 'published'
-    if (status === 'private') privateFile = { id:81, title:'保留原件测试', created_at:'2026-12-23T12:00:00+08:00',
-      size:18, file:{ filename:name, url:'/api/v1/files/81/download?exp=1&sig=fixture' } }
-    return ok({ id:80 + writes.length, title:name, status, duplicate:name === '重复.txt' })
+    const status = review ? 'pending' : 'published'
+    const doc = { id:80 + writes.length, title:name, owner, status, status_name:review?'待审核':'已发布',
+      category:main.name, tags:[], department_code:department, department_name:available.find(d=>d.code===department)?.name,
+      visibility:'dept', original_only:name === scanName, duplicate:name === '重复.txt' }
+    if (!doc.duplicate) documents.push(doc)
+    return ok({id:doc.id,title:name,status,original_only:doc.original_only,duplicate:doc.duplicate})
   }
   return ok({items:[],counts:{pending:0},count:0})
 })
@@ -128,34 +143,48 @@ try {
   await open()
   pass('重新打开弹窗恢复默认且清除旧文件',!await toggle.isChecked() && !await dlg.locator('li.current').count())
   await chooseTech()
-  await input.setInputFiles(['先入库.txt','需重试.txt','原件资料.txt','重复.txt'].map(fixture))
+  await input.setInputFiles([fixture('先入库.txt'),fixture('需重试.txt'),scan,fixture('重复.txt')])
   await button('直接导入 4 份',dlg).click()
   await dlg.getByText(/读取中断/).first().waitFor()
   await button('直接导入',dlg).waitFor()
   pass('批量结束仅保留失败项',await dlg.locator('li.current').count()===1 &&
     await dlg.getByText('需重试.txt',{exact:true}).isVisible() && writes.length===5)
-  pass('批量结果不串部门，显示重复及个人原件统计',writes.slice(1).every(row=>row.department==='TECH') &&
-    /仅本人可见\s*1\s*份/.test(await page.innerText('body')) && /重复\s*1\s*份/.test(await page.innerText('body')))
+  const summary=await dlg.innerText()
+  pass('批量结果按所选部门区分发布、重复与仅保存原件',writes.slice(1).every(row=>row.department==='TECH') &&
+    /技术部.*已发布\s*2\s*份/.test(summary) && /重复\s*1\s*份/.test(summary) && /1 份仅保存原件.*标题/.test(summary))
+  pass('扫描件无正文不误报已识别', !/已识别|智能提取完成|仅本人可见/.test(summary))
   await shot('retry')
   await submit('直接导入')
   pass('重试不会重传已成功的文件',writes.length===6 && writes.at(-1).name==='需重试.txt' &&
     writes.filter(r=>r.name==='先入库.txt').length===1 && suggestions.length===2)
   await page.getByRole('tab',{name:/我上传的/}).click()
-  const mine = page.getByLabel('仅本人可见的原件')
-  await mine.waitFor()
-  pass('仅本人可见的原件区域可访问',/保留原件测试|原件资料.txt/.test(await mine.innerText()))
+  await page.getByText(scanName,{exact:true}).first().waitFor()
+  pass('本人上传的扫描件列在所选部门文档中', await page.locator('.el-table__row').filter({hasText:scanName}).getByText('技术部').first().isVisible())
+  pass('仅使用知识库原文档接口',reads.filter(s=>s.startsWith('/kb/direct/')).length===0)
+  owner=3
+  await page.reload()
+  await page.getByRole('tab',{name:'浏览与检索'}).click()
+  await page.getByLabel('检索知识库').fill('投标资料扫描件')
+  await page.getByRole('button',{name:'阅读 '+scanName}).click()
+  const preview = page.locator('.el-drawer:visible')
+  await preview.getByText(/未提取正文/).waitFor()
+  pass('同部门成员可按标题找到扫描件，详情如实标记原件', (await preview.innerText()).includes(scanName) && !/已识别|仅本人可见/.test(await preview.innerText()))
   const ready = page.waitForEvent('download')
-  await button('下载原件',mine).click()
+  await button('下载原件',preview).click()
   await ready
-  pass('下载原件使用当前会话',downloads.length===1 && downloads[0].owner===1 && downloads[0].authorization==='Bearer fixture-only')
-  await shot('private')
+  pass('原件下载使用当前会话',downloads.length===1 && downloads[0].owner===3 && downloads[0].authorization==='Bearer fixture-only')
+  await shot('original')
+  await page.keyboard.press('Escape')
+  await preview.waitFor({state:'hidden'})
+  await page.getByLabel('检索知识库').fill('模拟项目技术投标文件')
+  await page.getByRole('button',{name:'阅读 '+path.basename(large)}).waitFor()
+  pass('已发布投标文件可在所选部门直接检索',documents.find(d=>d.title===path.basename(large))?.department_code==='TECH')
   review=true
   owner=2
   await page.reload()
-  await page.getByRole('tab',{name:/我上传的/}).click()
-  await page.getByText('暂无',{exact:false}).first().waitFor()
-  pass('切换账号不显示之前的原件',!/(保留原件测试|原件资料.txt)/.test(await page.innerText('body')) &&
-    !await button('下载原件').count())
+  await page.getByText('这里还没有文档',{exact:true}).waitFor()
+  pass('切换至未授权部门，旧原件与受限文档不可见',!(await page.innerText('body')).includes(scanName) &&
+    !(await page.innerText('body')).includes(path.basename(large)) && !await button('下载原件').count())
   await page.setViewportSize({width:320,height:740})
   await open()
   await input.setInputFiles(fixture('移动端测试资料.txt'))

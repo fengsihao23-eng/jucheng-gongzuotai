@@ -6,13 +6,15 @@
         <small>已选 {{ selected.length }} / 10</small>
       </div>
       <form class="search" @submit.prevent="search">
-        <input type="search" v-model.trim="keyword" aria-label="搜索可授权文档" maxlength="100" placeholder="按标题查找本部门文档" />
+        <input type="search" v-model.trim="keyword" aria-label="搜索可授权文档" maxlength="100" placeholder="按标题、摘要或正文搜本部门普通资料" />
         <button type="submit" :disabled="disabled || loading">搜索</button>
       </form>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="loading" role="status">正在核对可授权文档…</p>
-      <div v-else-if="!options.length" class="empty">
-        {{ query ? '未找到匹配的文档，请调整关键词。' : '暂无你可以授权的已发布文档。可先上传，或请申请人联系资料提供人。' }}
+      <div v-else-if="!options.length" class="empty" role="status">
+        <b>{{ query ? '没有匹配的可授权资料，请换个关键词。' : '本部门暂无可授权的普通资料。' }}</b>
+        <p>这里只显示本部门已发布、可跨部门授权的正文。仅存原件、含敏感信息或待审核的文档不会列出。</p>
+        <button v-if="query" type="button" class="clear" :disabled="disabled" @click="keyword = ''; search()">查看全部可授权资料</button>
       </div>
       <div v-else class="docs">
         <label v-for="doc in options" :key="doc.id">
@@ -137,5 +139,8 @@ textarea { display:block; width:100%; margin-top:7px; resize:vertical; }
 .confirm { padding:15px; border-radius:12px; }
 .confirm p { margin:6px 0; }
 .confirm ul { margin:6px 0 0; padding-left:17px; }
+.empty b { color:#3c4b67; font-size:13px; }
+.empty p { margin-top:5px; }
+.clear { background:none; border:0; padding:6px 0 0; color:var(--jc-brand); cursor:pointer; font:inherit; }
 p[role=alert] { color:#9b451c; }
 </style>
