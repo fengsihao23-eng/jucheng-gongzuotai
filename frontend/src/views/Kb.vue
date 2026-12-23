@@ -13,6 +13,12 @@
           <el-button type="primary" :icon="Plus" @click="newEntry">新建知识</el-button>
         </div>
       </header>
+      <div v-if="directReceipt && !formDlg" class="import-receipt" role="status">
+        <el-icon><CircleCheckFilled /></el-icon>
+        <span>{{ directReceipt }}</span>
+        <el-button v-if="tab !== 'mine'" link type="primary" @click="tab = 'mine'; onTab('mine')">查看我的上传</el-button>
+        <button class="dismiss" type="button" aria-label="关闭导入结果" @click="directReceipt = ''"><el-icon><Close /></el-icon></button>
+      </div>
       <el-tabs v-model="tab" @tab-change="onTab">
         <el-tab-pane label="浏览与检索" name="browse" />
         <el-tab-pane :label="`我上传的${meta.my_uploads ? '（' + meta.my_uploads + '）' : ''}`" name="mine" />
@@ -115,10 +121,20 @@
       </template>
 
       <!-- 我上传的 / 待我审核 / 已下架 -->
-      <Panel v-else-if="['mine', 'review', 'archived'].includes(tab)" :title="TAB_TITLE[tab]" :sub="`${docs.length} 篇`" :padding="false" :loading="loadingDocs">
-        <DocTable :rows="docs" show-status @open="(row) => openDoc(row.id)" />
-        <div v-if="!docs.length && !loadingDocs" class="jc-muted empty">{{ tab === 'review' ? '没有待审核的文档' : '暂无' }}</div>
-      </Panel>
+      <template v-else-if="['mine', 'review', 'archived'].includes(tab)">
+        <section v-if="tab === 'mine' && (privateRows.length || privateIssue)" class="private-area" aria-label="仅本人可见的原件" data-audit-private>
+          <h3><el-icon><Lock /></el-icon>仅本人可见的原件 <small>{{ privateRows.length || '' }}</small></h3>
+          <p v-if="privateIssue">{{ privateIssue }} <el-button link type="primary" @click="loadPrivate">重试</el-button></p>
+          <div v-for="row in privateRows" :key="row.id" class="private-item">
+            <span><b>{{ row.title }}</b><small>{{ datetime(row.created_at) }} · {{ row.size < 1024 ? row.size + ' B' : filesize(row.size) }}</small></span>
+            <el-button :icon="Download" link type="primary" :loading="downloading === row.id" :disabled="downloading !== null" @click="downloadPrivate(row)">下载原件</el-button>
+          </div>
+        </section>
+        <Panel v-if="tab !== 'mine' || docs.length || loadingDocs || !privateRows.length" :title="TAB_TITLE[tab]" :sub="`${docs.length} 篇`" :padding="false" :loading="loadingDocs">
+          <DocTable :rows="docs" show-status @open="(row) => openDoc(row.id)" />
+          <div v-if="!docs.length && !loadingDocs" class="jc-muted empty">{{ tab === 'review' ? '没有待审核的文档' : '暂无' }}</div>
+        </Panel>
+      </template>
 
       <!-- 分类管理 -->
       <Panel v-else-if="tab === 'categories'" title="分类管理" sub="一级分类可设置审核人角色；内置一级分类被标书助手、客服等模块引用，不能改名或删除" :padding="false">
@@ -202,7 +218,29 @@
       <el-dialog v-model="formDlg" :title="editing ? '修改文档信息' : '上传文档到知识库'" width="min(620px, 94vw)" destroy-on-close
         :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @close="closeUpload">
         <template v-if="!editing">
-          <UploadBox ref="uploader" :disabled="busy" :accept="ACCEPT" tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB，逐份核对" @change="onPick" />
+          <button type="button" role="switch" aria-label="AI 智能整理" :aria-checked="aiMode"
+                  class="smart-choice" :disabled="busy" @click="toggleAi(!aiMode)">
+            <el-icon><MagicStick /></el-icon>
+            <span><b>AI 智能整理</b><small>{{ aiMode ? '提取标题、摘要和分类，逐份核对' : '按原文件名直接导入，无需填写信息' }}</small></span>
+            <i class="toggle" aria-hidden="true" />
+          </button>
+          <div v-if="!aiMode" class="destination">
+            <span>导入部门</span>
+            <el-select v-model="destination" :disabled="busy" filterable placeholder="选择部门" aria-label="导入部门">
+              <el-option v-for="d in departments" :key="d.code" :label="d.label" :value="d.code" />
+            </el-select>
+            <small v-if="!departments.length">暂无可用部门，请先核对所属部门。</small>
+            <small v-else-if="category">{{ [category,subcategory].filter(Boolean).join(' / ') }}</small>
+          </div>
+          <UploadBox ref="uploader" data-audit-private :disabled="busy" :accept="ACCEPT" tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB" @change="onPick" />
+          <template v-if="!aiMode">
+            <p v-if="directStep" class="direct-progress" role="status">{{ directStep }}</p>
+            <p v-if="directReceipt" class="direct-progress" role="status">{{ directReceipt }}</p>
+            <div v-if="remainingErrors.length" class="upload-problem direct-failures" role="alert" data-audit-private>
+              <b>未完成 {{ remainingErrors.length }} 份，文件已保留</b>
+              <div v-for="(issue,i) in remainingErrors" :key="i">{{ issue.file.name }}　{{ issue.message }}</div>
+            </div>
+          </template>
           <div v-if="suggestion" class="jc-small jc-muted mt-8">读到正文 {{ suggestion.chars }} 字{{ suggestion.source === 'llm' ? '，标题、摘要、标签和分类由 AI 整理，请核对' : '' }}：{{ suggestion.preview.slice(0, 80) }}…</div>
         </template>
         <p v-if="reading" class="jc-muted" role="status">正在提取正文并匹配分类…</p>
@@ -213,7 +251,10 @@
         <KbDocForm :disabled="busy" :allow-private="editing && doc?.visibility === 'private'" v-if="editing || suggestion" v-model="form" class="mt-16" :tree="tree" :meta="meta" :suggestion="suggestion" :roles="myRoles" />
         <template #footer>
           <el-button :disabled="busy" @click="formDlg = false">取消</el-button>
-          <el-button type="primary" :loading="busy" :disabled="!editing && !suggestion" @click="submitForm">{{ editing ? '保存' : uploader?.count > 1 ? '提交当前并核对下一份' : '提交' }}</el-button>
+          <el-button v-if="!editing && !aiMode" type="primary" :loading="busy" :disabled="!directReady" @click="directImport">
+            {{ uploader?.count > 1 ? '直接导入 ' + uploader.count + ' 份' : '直接导入' }}
+          </el-button>
+          <el-button v-else type="primary" :loading="busy" :disabled="!editing && !suggestion" @click="submitForm">{{ editing ? '保存' : uploader?.count > 1 ? '提交当前并核对下一份' : '提交' }}</el-button>
         </template>
       </el-dialog>
 
@@ -243,12 +284,12 @@ import { deleteRecord, rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, resolveComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import api, { openFile } from '@/api/client'
+import api, { openFile, sessionChanged } from '@/api/client'
 import { useAuth } from '@/store/auth'
-import { date, datetime } from '@/utils/format'
+import { date, datetime, filesize } from '@/utils/format'
 import KbDocForm from '@/components/KbDocForm.vue'
 import KnowledgeShare from '@/components/KnowledgeShare.vue'
-import { Connection } from '@element-plus/icons-vue'
+import { Connection, Lock, MagicStick, CircleCheckFilled, Close, Download } from '@element-plus/icons-vue'
 import { EditPen, Files, FolderOpened, Grid, List, Plus, Search, Upload } from '@element-plus/icons-vue'
 import DocumentGallery from './kb/DocumentGallery.vue'
 import EntryEditor from './kb/EntryEditor.vue'
@@ -424,7 +465,37 @@ function chooseGroup(row) {
   setMode('grid')
 }
 function clearFilters() { clearSearch(); pick(null); changeDepartment('') }
+const privateRows = ref([]), privateIssue = ref(''), downloading = ref(null)
+let privateController
+async function loadPrivate() {
+  privateController?.abort()
+  privateRows.value = []
+  privateIssue.value = ''
+  if (tab.value !== 'mine' || sessionChanged()) return
+  const controller = new AbortController()
+  privateController = controller
+  try {
+    const data = await api.get('/kb/direct/private', null, { signal:controller.signal, silent:true })
+    if (!controller.signal.aborted && tab.value === 'mine' && !sessionChanged()) privateRows.value = data.items || []
+  } catch (e) {
+    if (!controller.signal.aborted && !e.staleSession) privateIssue.value = '本人原件列表暂时不可用。'
+  }
+}
+async function downloadPrivate(row) {
+  if (downloading.value !== null || tab.value !== 'mine' || !privateRows.value.includes(row) || sessionChanged()) return
+  let target
+  try { target = new URL(row.file?.url, location.origin) } catch { return ElMessage.warning('下载链接失效，请刷新') }
+  if (target.origin !== location.origin || target.pathname !== '/api/v1/files/' + row.id + '/download') {
+    return ElMessage.warning('下载链接失效，请刷新')
+  }
+  downloading.value = row.id
+  try {
+    await api.download(target.pathname.slice('/api/v1'.length) + target.search, null, row.file.filename)
+  } catch { /* 由客户端处理鉴权及下载错误 */ }
+  finally { downloading.value = null }
+}
 function onTab(t) {
+  loadPrivate()
   docs.value = []
   docsGeneration++
   clearSearch()
@@ -475,8 +546,12 @@ const suggestion = ref(null), reading = ref(false)
 const uploadProblem = ref(''), canRetryPreview = ref(false)
 const uploadLimit = 50 * 1024 * 1024
 const uploadConfig = { timeout: 270000, silent: true }
-let previewController = null
-function closeUpload() {
+const aiMode = ref(false), destination = ref('')
+const directStep = ref(''), directReceipt = ref(''), directIssues = ref([])
+const remainingErrors = computed(() => directIssues.value.filter(r => uploader.value?.files.includes(r.file)))
+const directReady = computed(() => !busy.value && uploader.value?.count && departments.value.some(d => d.code === destination.value))
+let previewController = null, directController = null
+function resetPreview() {
   previewController?.abort()
   previewController = null
   file.value = null
@@ -484,20 +559,107 @@ function closeUpload() {
   suggestion.value = null
   uploadProblem.value = ''
 }
-onBeforeUnmount(closeUpload)
+function closeUpload() {
+  resetPreview()
+  directController?.abort()
+  directController = null
+  directIssues.value = []
+  directStep.value = ''
+}
+onBeforeUnmount(() => {
+  closeUpload()
+  privateController?.abort()
+})
+function toggleAi(value) {
+  if (busy.value || editing.value) return
+  if (!value && suggestion.value && form.value.visible_depts?.[0]) destination.value = form.value.visible_depts[0]
+  aiMode.value = value
+  onPick(uploader.value?.current)
+}
+async function directImport() {
+  if (!directReady.value || !formDlg.value || aiMode.value || editing.value || sessionChanged()) return
+  const files = [...uploader.value.files]
+  const body = { department_code:destination.value }
+  if (category.value) {
+    body.category = category.value
+    if (subcategory.value) body.subcategory = subcategory.value
+  }
+  const actor = auth.profile?.id, epoch = auth.sessionEpoch, revision = auth.profile?.permission_revision
+  const controller = new AbortController()
+  directController = controller
+  uploadProblem.value = ''
+  const valid = () => !controller.signal.aborted && formDlg.value && !sessionChanged() &&
+    actor === auth.profile?.id && epoch === auth.sessionEpoch && revision === auth.profile?.permission_revision
+  busy.value = true
+  directReceipt.value = ''
+  directIssues.value = []
+  const counts = { published:0, pending:0, private:0, duplicate:0 }
+  const labels = { published:'已发布', pending:'待审核', private:'仅本人可见', duplicate:'重复' }
+  let privateReason = ''
+  try {
+    for (const [i, current] of files.entries()) {
+      if (!valid()) return
+      directStep.value = '正在导入 ' + (i + 1) + ' / ' + files.length
+      if (current.size > uploadLimit) {
+        directIssues.value.push({file:current,message:'文件超过 50 MB，请移除后拆分。'})
+        continue
+      }
+      try {
+        const receipt = await api.upload('/kb/direct', current, body, { ...uploadConfig, signal:controller.signal })
+        if (!valid()) return
+        if (!receipt?.id || (receipt.duplicate !== true && !['published','pending','private'].includes(receipt.status))) {
+          throw new Error('未收到完整回执，请先在“我上传的文档”核对。')
+        }
+        counts[receipt.duplicate === true ? 'duplicate' : receipt.status]++
+        if (files.length === 1 && receipt.status === 'private') {
+          privateReason = receipt.duplicate ? '这份原件已保存在本人资料中。' :
+            receipt.reason === 'sensitive' ? '疑似含敏感信息，已保留原件。' :
+            receipt.reason === 'unreadable' ? '未提取到可核对的正文，已保留原件。' : ''
+        }
+        // 只移除拿到持久化回执的对象，同名文件不会互相覆盖。
+        uploader.value.files = uploader.value.files.filter(f => f !== current)
+        file.value = uploader.value.current
+      } catch (e) {
+        if (!valid() || e.staleSession) return
+        if (e.code === 40301 || /权限|无权/.test(e.message || '')) {
+          uploadProblem.value = '当前部门或权限已变化，已停止后续上传，请刷新后核对。'
+          break
+        }
+        const reason = e.message?.includes('超时') ? '导入超时，请先在“我上传的文档”核对结果。' : (e.message || '未完成，请重试。')
+        directIssues.value.push({ file:current, message:reason })
+      }
+    }
+    if (!valid()) return
+    directStep.value = ''
+    directReceipt.value = Object.entries(counts).filter(([,n]) => n).map(([key,n]) => labels[key] + ' ' + n + ' 份').join(' · ')
+    if (privateReason) directReceipt.value += ' · ' + privateReason
+    if (!uploader.value.count) formDlg.value = false
+    if (directReceipt.value) {
+      if (tab.value === 'mine') loadPrivate()
+      try { await refreshAfter() } catch { /* 已收到的回执与列表刷新失败分开处理 */ }
+    }
+  } finally {
+    if (directController === controller) directController = null
+    busy.value = false
+  }
+}
 const blank = () => ({ title: '', category: '', subcategory: '', tags: [], summary: '',
   visibility: 'dept', visible_depts: selectedDepartment() ? [selectedDepartment()] : [], visible_roles: [] })
 const form = ref(blank())
 function openUpload(cat = null, sub = null) {
   closeUpload()
+  aiMode.value = false
+  directReceipt.value = ''
+  destination.value = selectedDepartment() || (departments.value.some(d => d.code === auth.profile?.dept_code) ? auth.profile.dept_code : '')
   editing.value = false
   form.value = { ...blank(), category: cat || '', subcategory: sub || '' }
   formDlg.value = true
 }
 async function onPick(f) {
-  closeUpload()
+  resetPreview()
   if (!f) return
   file.value = f
+  if (!aiMode.value) return
   if (f.size > uploadLimit) {
     uploadProblem.value = '文件超过 50 MB，请拆分后重新选择。'
     return
@@ -524,8 +686,9 @@ async function onPick(f) {
       reading.value = false
     }
   }
-  if (controller.signal.aborted || file.value !== f || !formDlg.value || editing.value) return
+  if (controller.signal.aborted || file.value !== f || !formDlg.value || editing.value || !aiMode.value) return
   form.value = { ...blank(), category: category.value || '', subcategory: subcategory.value || '' }
+  if (destination.value) form.value.visible_depts = [destination.value]
   suggestion.value = s
   form.value.title = s.title
   if (!form.value.summary && s.summary) form.value.summary = s.summary
@@ -544,7 +707,7 @@ function openEdit() {
   formDlg.value = true
 }
 async function submitForm() {
-  if (busy.value || (!editing.value && (!file.value || !suggestion.value))) return
+  if (busy.value || (!editing.value && (!aiMode.value || !file.value || !suggestion.value))) return
   if (!validScope(meta.value, form.value)) return ElMessage.warning('请选择所属部门')
   if (!form.value.category) return ElMessage.warning('请选择分类')
   busy.value = true
@@ -672,6 +835,7 @@ async function reload(initial = false) {
       if (query.category) pick(String(query.category), query.subcategory ? String(query.subcategory) : null)
       if (query.q) q.value = String(query.q)
       if (query.doc) openDoc(query.doc)
+      if (tab.value === 'mine') loadPrivate()
     }
     if (tab.value !== 'categories') await loadDocs(true)
     if (tab.value === 'browse' && initial && q.value) runSearch()
@@ -682,6 +846,36 @@ onMounted(() => reload(true))
 </script>
 
 <style scoped>
+.smart-choice, .destination, .import-receipt, .private-item, .private-area h3 { display:flex; align-items:center; gap:10px; }
+.smart-choice { width:100%; cursor:pointer; text-align:left; font:inherit; margin:0 0 16px; border:1px solid #e0e6ef; border-radius:12px; padding:12px 14px; color:#29354b; background:#f8fafc; }
+.smart-choice[aria-checked=true] { background:#f1f5ff; border-color:#c9d9f7; }
+.smart-choice>span, .private-item>span, .import-receipt span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.smart-choice>.el-icon { color:var(--jc-brand); font-size:18px; border-radius:9px; background:#e9effb; width:34px; height:34px; flex:none; }
+.smart-choice small, .private-area small { display:block; color:#697891; font-weight:400; font-size:12px; line-height:1.5; margin-top:2px; }
+.smart-choice .toggle { display:block; padding:3px; border-radius:16px; background:#b8c2d1; width:42px; height:24px; flex:none; box-sizing:border-box; }
+.smart-choice .toggle::before { display:block; content:""; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 3px #263f6930; }
+.smart-choice[aria-checked=true] .toggle { background:var(--jc-brand); }
+.smart-choice[aria-checked=true] .toggle::before { transform:translateX(18px); }
+.smart-choice:focus-visible { outline:2px solid var(--jc-brand); outline-offset:2px; }
+.smart-choice:disabled { cursor:default; opacity:.7; }
+@media(prefers-reduced-motion:no-preference) { .smart-choice .toggle::before { transition:transform 150ms; } }
+.destination { flex-wrap:wrap; margin-bottom:14px; }
+.destination .el-select { flex:1 1 160px; min-width:0; }
+.destination small { color:#62738b; overflow-wrap:anywhere; }
+.direct-progress { color:var(--jc-brand); font-size:13px; line-height:1.6; margin:10px 0 0; }
+.upload-problem.direct-failures { display:block; max-height:148px; overflow:auto; overflow-wrap:anywhere; }
+.import-receipt { padding:10px 13px; margin:12px 0 16px; color:#166545; border:1px solid #cfeadd; background:#eff9f4; border-radius:11px; font-size:13px; }
+.dismiss { display:grid; place-items:center; width:28px; height:28px; border:0; background:none; cursor:pointer; color:inherit; }
+.private-area { margin-bottom:18px; background:#fff; padding:16px; border:1px solid var(--jc-line); border-radius:14px; }
+.private-area h3 { margin:0 0 10px; font-size:15px; }
+.private-item { padding:11px 0; border-top:1px solid var(--jc-line-2); font-size:14px; }
+.private-item b { font-weight:500; }
+@media(max-width:480px) {
+  .smart-choice { gap:8px; padding:10px; }
+  .destination { font-size:13px; }
+  .import-receipt { gap:6px; flex-wrap:wrap; }
+}
+
 .upload-problem { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; margin-top:12px; padding:10px 12px; color:#864316; border:1px solid #efdbc3; background:#fff9f1; border-radius:10px; font-size:13px; line-height:1.6; }
 .upload-problem > span { flex:1 1 190px; overflow-wrap:anywhere; }
 .kb-page {

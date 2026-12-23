@@ -1,10 +1,20 @@
 """知识库的组织边界。旧记录只推断唯一归属，不重写原始材料。"""
+from hashlib import sha256
+import json
+
 from sqlalchemy import select
 
 from app.core.permissions import DEPARTMENTS, ROLE_DEFS
 from app.core.response import forbidden
 from app.models import ImportBatch, SysDepartment, SysUser
 from app.services import kb_privacy
+
+
+def identity(p):
+    directory = (p.user.preferences or {}).get("company_directory") or {}
+    key = [p.id, p.user.wecom_userid, p.user.department_id, p.dept_code,
+           directory.get("corp_id"), directory.get("userid")]
+    return sha256(json.dumps(key).encode()).hexdigest()
 
 
 def _directory(db):

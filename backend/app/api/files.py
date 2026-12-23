@@ -12,6 +12,7 @@ from app.core.storage import file_brief, file_path
 from app.models import SysFile
 from app.services.feedback_attachments import CATEGORY as FEEDBACK_ATTACHMENTS
 from app.services.intake_access import needs_file_access, require_file_access
+from app.services.kb_direct import is_original
 
 router = APIRouter(prefix="/files", tags=["文件"])
 
@@ -36,10 +37,13 @@ def download(file_id: int, exp: int, sig: str, request: Request, db: Session = D
     actor_id = None
     if needs_file_access(f):
         p = get_principal(request, db)
-        require_file_access(db, p, f)
+        require_file_access(db, p, f, original_download=True)
         actor_id = p.id
-    log_op(db, actor_id, "file.download", f.category, f.id, after={"filename": f.filename, "version": f.version},
-           ip=client_ip(request))
+    details = {"version": f.version}
+    if not is_original(f):
+        details["filename"] = f.filename
+    log_op(db, actor_id, "file.download", f.category, f.id, after=details, ip=client_ip(request))
     db.commit()
-    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"} if f.category == FEEDBACK_ATTACHMENTS else None
+    protected = f.category == FEEDBACK_ATTACHMENTS or is_original(f)
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"} if protected else None
     return FileResponse(file_path(f), media_type=f.content_type, filename=f.filename, headers=headers)

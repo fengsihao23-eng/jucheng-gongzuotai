@@ -32,6 +32,10 @@ VISION_SYSTEM = """你是企业文档数字化助手，负责把扫描件、照�
 如果这一页主要是照片或图纸，用一两句话描述画面并转录图中出现的文字。只输出转录结果，不要解释。"""
 
 
+class LocalTextUnavailable(BizError):
+    """Valid document requiring non-local recognition or lacking usable text."""
+
+
 @dataclass
 class Extracted:
     text: str
@@ -272,14 +276,14 @@ def _pdf(data: bytes, *, allow_vision: bool = True) -> Extracted:
             if _is_blank(image):
                 page_text[page_no] = ""
                 continue
+            if not allow_vision:
+                raise LocalTextUnavailable(40001, "自动同步仅接收可核对的文字层 PDF，请先转换扫描件")
             jobs.append((page_no, _prepare_image(image)))
     finally:
         doc.close()
 
     if not jobs:
         return Extracted("\n".join(t for t in page_text.values() if t), "text", total, 0)
-    if not allow_vision:
-        raise bad_request("自动同步仅接收可核对的文字层 PDF，请先转换扫描件")
     if len(jobs) > settings.llm_vision_max_pages:
         raise bad_request(f"这份 PDF 有 {len(jobs)} 页需要图像识别，超过单次上限 "
                           f"{settings.llm_vision_max_pages} 页；请拆分后上传，或先转成带文字层的 PDF")
@@ -352,6 +356,8 @@ def extract_document(data: bytes, filename: str, *, allow_vision: bool = True) -
         raise bad_request(f"文件解析失败，可能已损坏或格式不符：{type(exc).__name__}") from None
     text = re.sub(r"[ \t　]+\n", "\n", result.text or "").strip()
     if len(re.sub(r"\s", "", text)) < 10:
+        if not allow_vision:
+            raise LocalTextUnavailable(40001, "没有从文件里读到正文内容")
         raise bad_request("没有从文件里读到正文内容" if result.method == "text" else "没有从图片或扫描件里识别出正文内容")
     result.text = text
     return result

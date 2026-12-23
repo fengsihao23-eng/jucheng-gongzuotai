@@ -178,6 +178,7 @@ try {
   await button('返回浏览').click()
   await button('上传文档').click()
   const upload = page.locator('.el-dialog:visible')
+  await upload.getByRole('switch', { name: 'AI 智能整理' }).click()
   await upload.locator('input[type=file]').setInputFiles({ name: '测试.txt', mimeType: 'text/plain', buffer: Buffer.from('资料') })
   await upload.locator('.kbf').waitFor()
   check('上传表单沿用当前部门，不提供跨范围选项', (await upload.innerText()).includes('西区 / 项目组') && !/全员|指定角色/.test(await upload.innerText()))

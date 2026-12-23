@@ -2,7 +2,7 @@
 import re
 import unicodedata
 
-from app.core.response import bad_request
+from app.core.response import BizError, bad_request
 
 NOTICE = "检测到可能含员工个人信息的档案，请在人事模块处理，不能作为共享知识提交。"
 _RECORD = re.compile(
@@ -104,9 +104,14 @@ def eligible_import_notice(db, p, ref):
     return bool(batch and batch.status != "withdrawn" and not protected_batch(batch) and can_view_batch(p, batch))
 
 
+class SensitiveDocument(BizError):
+    def __init__(self):
+        super().__init__(40001, NOTICE)
+
+
 def check(*texts):
     if sensitive(*texts):
-        raise bad_request(NOTICE)
+        raise SensitiveDocument()
 
 
 def _check_pictures(package):
@@ -117,7 +122,7 @@ def _check_pictures(package):
     if not any("/media/" in name for name in names):
         return
     if any(_IMAGE_LABEL.search(name) for name in names if "/media/" in name):
-        raise bad_request(NOTICE)
+        raise SensitiveDocument()
     for name in names:
         if not (name == "word/document.xml" or re.fullmatch(r"ppt/slides/slide\d+\.xml", name)):
             continue
@@ -143,11 +148,11 @@ def _check_pictures(package):
             if image:
                 last_picture = index
             if min(last_label, last_picture) >= index - 2:
-                raise bad_request(NOTICE)
+                raise SensitiveDocument()
             if image or words:
                 index += 1
         if name.startswith("ppt/") and last_label >= 0 and next(root.iter("{*}blip"), None) is not None:
-            raise bad_request(NOTICE)
+            raise SensitiveDocument()
 
 
 def check_embedded(data, filename):
@@ -155,7 +160,6 @@ def check_embedded(data, filename):
     import io
     from zipfile import ZipFile
 
-    from app.core.response import BizError
     from app.services import kb_extract as extract
 
     if extract.ext_of(filename) == ".pdf":
@@ -167,7 +171,7 @@ def check_embedded(data, filename):
                     for page in doc:
                         caption = bool(_IMAGE_LABEL.search(_GAP.sub("", page.get_text("text"))))
                         if (previous or caption) and page.get_images():
-                            raise bad_request(NOTICE)
+                            raise SensitiveDocument()
                         previous = caption
         except BizError:
             raise

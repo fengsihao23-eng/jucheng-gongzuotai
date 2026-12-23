@@ -196,8 +196,14 @@ def get_clean_job(db, p, job_id, *, lock=False):
     return job
 
 
-def require_file_access(db, p, file):
+def require_file_access(db, p, file, *, original_download=False):
     """旧版本原件沿用当前文档权限；撤销共享后旧签名也不能绕过权限。"""
+    if file.category == "kb":
+        from app.services import kb_direct
+        if kb_direct.is_original(file):
+            if not original_download or not kb_direct.can_download(db, p, file):
+                raise not_found("文件")
+            return
     if _tender_export(file):
         if not p.has_menu("tender") or not _can_download_export(db, p, file):
             raise not_found("文件")

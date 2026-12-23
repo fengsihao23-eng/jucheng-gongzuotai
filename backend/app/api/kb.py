@@ -10,7 +10,7 @@ from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
 from app.core.permissions import DEPARTMENTS, ROLE_DEFS
 from app.core.response import bad_request, ok
-from app.services import kb_service, kb_editor, kb_scope, kb_privacy
+from app.services import kb_service, kb_editor, kb_scope, kb_privacy, kb_direct
 
 router = APIRouter(prefix="/kb", tags=["kb"])
 User = Depends(require_menu("kb"))
@@ -163,6 +163,24 @@ def _read_upload(file: UploadFile) -> bytes:
     if len(payload) > limit:
         raise bad_request("文件超过 50 MB，请拆分后再上传")
     return payload
+
+
+@router.post("/direct")
+def direct(request: Request, file: UploadFile = File(...), department_code: str = Form(""),
+           category: str = Form(""), subcategory: str = Form(""), p: Principal = User,
+           db: Session = Depends(get_db)):
+    receipt = kb_direct.submit(db, p, _read_upload(file), file.filename, department_code, category, subcategory)
+    if not receipt["duplicate"]:
+        resource = "sys_file" if receipt["status"] == "private" else "kb_document"
+        log_op(db, p.id, "kb.upload", resource, receipt["id"], after={"status": receipt["status"], "direct": True},
+               ip=client_ip(request))
+    db.commit()
+    return ok(receipt, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/direct/private")
+def direct_private(p: Principal = User, db: Session = Depends(get_db)):
+    return ok({"items": kb_direct.list_originals(db, p)}, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/suggest")

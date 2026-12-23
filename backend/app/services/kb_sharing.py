@@ -2,7 +2,6 @@
 from collections import defaultdict
 from datetime import timedelta
 from hashlib import sha256
-import json
 import re
 import unicodedata
 
@@ -17,13 +16,6 @@ from app.services import kb_editor, kb_privacy, kb_scope, kb_service, notify_ser
 
 REF = "kb_share"
 PENDING_DAYS = 7
-
-
-def _identity(p):
-    directory = (p.user.preferences or {}).get("company_directory") or {}
-    key = [p.id, p.user.wecom_userid, p.user.department_id, p.dept_code,
-           directory.get("corp_id"), directory.get("userid")]
-    return sha256(json.dumps(key).encode()).hexdigest()
 
 
 def _person(db, uid):
@@ -62,7 +54,7 @@ def _parties(db, r):
     recipient = _person(db, r.recipient_id)
     if (not requester or not recipient or requester.user.department_id != r.requester_department
             or recipient.user.department_id != r.owner_department
-            or _identity(requester) != payload["requester"] or _identity(recipient) != payload["recipient"]):
+            or kb_scope.identity(requester) != payload["requester"] or kb_scope.identity(recipient) != payload["recipient"]):
         return None
     return requester, recipient
 
@@ -202,7 +194,7 @@ def create(db, p, department_code, topic, purpose, assistant=False, recipient_id
     row = Request(requester_id=actor.id, recipient_id=owner.id, requester_department=actor.user.department_id,
                   owner_department=dept.id, assistant=assistant, expires_at=current + timedelta(days=PENDING_DAYS),
                   kb_share_payload={"topic":topic.strip(), "purpose":purpose.strip(),
-                                    "requester":_identity(actor), "recipient":_identity(owner)})
+                                    "requester":kb_scope.identity(actor), "recipient":kb_scope.identity(owner)})
     db.add(row)
     db.flush()
     _alert(db, row, owner)

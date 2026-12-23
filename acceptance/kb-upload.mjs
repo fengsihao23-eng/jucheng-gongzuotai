@@ -43,6 +43,7 @@ const select=async name=>dlg.locator('input[type=file]').setInputFiles({name,mim
 try{
   await page.goto(web+'/kb')
   await button('上传文档').click()
+  await dlg.getByRole('switch',{ name:'AI 智能整理' }).click()
   await select('示例公司投标文件.docx')
   await button('重新读取',dlg).waitFor()
   pass('读取超时保留原文件、禁止空提交', (await dlg.innerText()).includes('6.5 MB') && await button('提交',dlg).isDisabled())
@@ -57,6 +58,7 @@ try{
   pass('提交保留原部门、只发送一次',writes.length===1 && writes[0])
   mode='protected'
   await button('上传文档').click()
+  await dlg.getByRole('switch',{ name:'AI 智能整理' }).click()
   await select('投标附件.docx')
   await dlg.getByText(/脱敏/).waitFor()
   pass('敏感资料不可提交或跳过预读',await button('提交',dlg).isDisabled()&&!await button('重新读取',dlg).count()&&writes.length===1)
@@ -75,6 +77,7 @@ try{
   await page.reload()
   await page.setViewportSize({width:320,height:740})
   await button('上传文档').click()
+  await dlg.getByRole('switch',{ name:'AI 智能整理' }).click()
   await select('投标文件.docx')
   await dlg.locator('.kbf').waitFor()
   pass('审核开启时保留原有分类审核提示',(await dlg.innerText()).includes('需该分类审核人审核'))

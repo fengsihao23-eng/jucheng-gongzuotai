@@ -778,17 +778,30 @@ def _notify_reviewers(db: Session, d: KbDocument, uploader_name: str, editor_id=
                         link="/kb?tab=review", ref_type="kb_document", ref_id=str(d.id))
 
 
+def _direct_category(db, title):
+    # Only local filename rules. Ignore suggestions for renamed/deleted categories.
+    choice = suggest_category(title)
+    rows = _tree(db)
+    top = next((c for c in rows if c.parent_id is None and c.name == choice["category"]), None)
+    if top:
+        sub = next((c.name for c in rows if c.parent_id == top.id and c.name == choice["subcategory"]), None)
+        return top.name, sub
+    from app.services.intake_agent import _business_category
+    _business_category(db)
+    return "业务资料", "其他资料"
+
+
 def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: str | None = None,
                     category: str | None = None, subcategory: str | None = None, tags=None,
                     summary: str | None = None, visibility: str | None = None, visible_depts=None,
                     visible_roles=None, replace_doc_id: int | None = None, owner=None,
-                    content: str | None = None) -> KbDocument:
-    """上传一份文档（或给已有文档传新版本）。审核人直接发布，其他人进入待审核并通知审核人。
+                    content: str | None = None, direct: bool = False) -> KbDocument:
+    """上传文档或新版本，按当前审批策略发布。直接导入只在本地提取正文，按文件名归类。
 
     content 用于复用「资料导入」已抽取/识别好的正文（尤其是扫描件），避免确认入库时重复调用多模态模型。
     """
     from app.core.storage import save_bytes
-    from app.services.kb_extract import extract_text
+    from app.services.kb_extract import extract_document, extract_text
     import hashlib
 
     kb_privacy.check(filename, title, summary, tags)
@@ -798,7 +811,7 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
         if len(re.sub(r"\s", "", content)) < 10:
             raise bad_request("没有从文件里读到正文内容")
     else:
-        content = extract_text(data, filename)
+        content = extract_document(data, filename, allow_vision=False).text if direct else extract_text(data, filename)
     kb_privacy.check(content)
     sha = hashlib.sha256(data).hexdigest()
     owner = owner or viewer
@@ -830,11 +843,15 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
             visibility, visible_depts, visible_roles = old.visibility, old.visible_depts, old.visible_roles
     else:
         # 不向其他部门泄漏受限文档的标题、编号或是否存在；允许各自保存授权副本。
-        dup = next((d for d in db.scalars(select(KbDocument).where(
-            KbDocument.sha256 == sha, KbDocument.status != "archived")) if can_view(db, owner, d) and can_view(db, viewer, d)), None)
+        matches = db.scalars(select(KbDocument).where(KbDocument.sha256 == sha, KbDocument.status != "archived"))
+        dup = next((d for d in matches
+                    if (not direct or d.visibility == "dept" and d.visible_depts == visible_depts)
+                    and can_view(db, owner, d) and can_view(db, viewer, d)), None)
         if dup is not None:
             raise conflict(f"同样的文件已经在知识库里：《{dup.title}》", data={"doc_id": dup.id})
     title = (title or "").strip() or Path(filename).stem
+    if direct and not category:
+        category, subcategory = _direct_category(db, title)
     if not category:
         category = suggest_category(title, content)["category"]
         if not category:
