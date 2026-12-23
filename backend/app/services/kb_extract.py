@@ -64,33 +64,31 @@ def ext_of(filename: str) -> str:
 
 def _docx(data: bytes) -> str:
     from docx import Document
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
+    from docx.oxml.ns import qn
 
     d = Document(io.BytesIO(data))
+    # A style lookup on every paragraph repeatedly walks a potentially large styles.xml.
+    headings = {s.style_id for s in d.styles if (s.name or "").startswith(("Heading", "标题")) or s.name == "Title"}
     out: list[str] = []
     for el in d.element.body.iterchildren():
         tag = el.tag.rsplit("}", 1)[-1]
         if tag == "p":
-            p = Paragraph(el, d)
-            text = p.text.strip()
-            if not text:
-                continue
-            style = (p.style.name if p.style is not None else "") or ""
-            if style.startswith(("Heading", "标题")) or style == "Title":
-                out.append(f"## {text}")
-            else:
-                out.append(text)
+            text = el.text.strip()
+            if text:
+                out.append(f"## {text}" if el.style in headings else text)
         elif tag == "tbl":
-            for row in Table(el, d).rows:
-                cells, seen = [], set()
-                for c in row.cells:  # 合并单元格会重复出现，去重
-                    if id(c._tc) in seen:
-                        continue
-                    seen.add(id(c._tc))
-                    cells.append(c.text.strip().replace("\n", " "))
+            # Iterate physical cells once. Climbing to the top for every vMerge continuation
+            # both repeats text and grows quadratically for long merged columns.
+            for tr in el.tr_lst:
+                cells = []
+                for tc in tr.tc_lst:
+                    paragraphs = tc.iter(qn("w:p"))
+                    cells.append(" ".join(value for p in paragraphs if (value := p.text.strip())))
                 if any(cells):
                     out.append(" | ".join(cells))
+        elif tag in {"sdt", "customXml", "ins"}:
+            # Form controls and tracked insertions may also contain roster fields.
+            out.extend(value for p in el.iter(qn("w:p")) if (value := p.text.strip()))
     return "\n".join(out)
 
 

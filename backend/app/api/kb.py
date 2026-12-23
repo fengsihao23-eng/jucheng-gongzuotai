@@ -66,7 +66,9 @@ def tree(dept_code: str | None = None, p: Principal = User, db: Session = Depend
 @router.get("/meta")
 def meta(p: Principal = User, db: Session = Depends(get_db)):
     """上传表单所需选项与当前用户的知识库统计。"""
+    from app.services import kb_policy
     st = kb_service.stats(db, viewer=p)
+    st["import_review_enabled"] = kb_policy.enabled(db)
     return ok({**st, "departments": kb_scope.options(db, p),
                "roles": [{"code": c, "name": r["name"]} for c, r in ROLE_DEFS.items()],
                "statuses": kb_service.STATUS_NAMES})
@@ -151,14 +153,27 @@ def edit_entry(doc_id: int, request: Request, body: kb_editor.EntryIn, p: Princi
     return _save_entry(db, p, request, body, doc_id)
 
 
+def _read_upload(file: UploadFile) -> bytes:
+    # Keep multipart limits identical for preview, submission and version replacement.
+    # These routes use FastAPI's worker pool so document parsing does not stall the event loop.
+    limit = 50 * 1024 * 1024
+    if file.size is not None and file.size > limit:
+        raise bad_request("文件超过 50 MB，请拆分后再上传")
+    payload = file.file.read(limit + 1)
+    if len(payload) > limit:
+        raise bad_request("文件超过 50 MB，请拆分后再上传")
+    return payload
+
+
 @router.post("/suggest")
-async def suggest(file: UploadFile = File(...), p: Principal = User, db: Session = Depends(get_db)):
+def suggest(file: UploadFile = File(...), p: Principal = User, db: Session = Depends(get_db)):
     """上传前预读：返回建议的标题、摘要、标签与分类（AI 优先，规则兜底），不落库。"""
     from app.services import smart_intake
     from app.services.kb_extract import extract_text
-    data = await file.read(50 * 1024 * 1024 + 1)
+    data = _read_upload(file)
     name = file.filename or "upload"
     kb_privacy.check(name)
+    kb_privacy.check_embedded(data, name)
     text = extract_text(data, name)
     kb_privacy.check(text)
     out = smart_intake.describe_document(db, name, text)
@@ -167,11 +182,11 @@ async def suggest(file: UploadFile = File(...), p: Principal = User, db: Session
 
 
 @router.post("/docs")
-async def upload(request: Request, file: UploadFile = File(...), title: str = Form(""), category: str = Form(""),
-                 subcategory: str = Form(""), tags: str = Form(""), summary: str = Form(""),
-                 visibility: str = Form(""), visible_depts: str = Form(""), visible_roles: str = Form(""),
-                 p: Principal = User, db: Session = Depends(get_db)):
-    data = await file.read(50 * 1024 * 1024 + 1)
+def upload(request: Request, file: UploadFile = File(...), title: str = Form(""), category: str = Form(""),
+           subcategory: str = Form(""), tags: str = Form(""), summary: str = Form(""),
+           visibility: str = Form(""), visible_depts: str = Form(""), visible_roles: str = Form(""),
+           p: Principal = User, db: Session = Depends(get_db)):
+    data = _read_upload(file)
     d = kb_service.upload_document(db, p, data=data, filename=file.filename or "upload", title=title or None,
                                    category=category or None, subcategory=subcategory or None, tags=_list(tags),
                                    summary=summary or None, visibility=visibility or None,
@@ -184,9 +199,9 @@ async def upload(request: Request, file: UploadFile = File(...), title: str = Fo
 
 
 @router.post("/docs/{doc_id}/version")
-async def new_version(doc_id: int, request: Request, file: UploadFile = File(...), p: Principal = User,
-                      db: Session = Depends(get_db)):
-    data = await file.read(50 * 1024 * 1024 + 1)
+def new_version(doc_id: int, request: Request, file: UploadFile = File(...), p: Principal = User,
+                db: Session = Depends(get_db)):
+    data = _read_upload(file)
     d = kb_service.upload_document(db, p, data=data, filename=file.filename or "upload", replace_doc_id=doc_id,
                                    title=None, visibility=None)
     log_op(db, p.id, "kb.version", "kb_document", d.id, after={"version": d.version, "status": d.status},

@@ -45,7 +45,7 @@ def test_only_specific_official_resource_links_are_accepted(url):
     with pytest.raises(BizError): svc.parse_link(url)
 
 
-def test_document_body_can_enter_knowledge_with_source_and_private_default(remote, client, login):
+def test_document_body_can_enter_knowledge_with_source_and_private_default(kb_review_enabled, remote, client, login):
     uid, _, calls, responses = remote
     responses["doc.contents.get"] = {"name": "运维巡检手册", "content": "交换机每周检查温度、端口与网络连通情况。", "version": 2}
     headers = login("songjia")

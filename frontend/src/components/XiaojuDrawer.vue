@@ -22,9 +22,15 @@
           </div>
         </div>
         <div class="dr-actions">
+          <KnowledgeShare v-if="auth.hasMenu('kb')" v-slot="{open}" from-chat
+          :ask-disabled="busy || !!input.trim() || !!attachments.length || !!x.reference.value" @ask="askShared">
+          <button type="button" class="dr-btn share-entry" title="跨部门申请" aria-label="跨部门申请" @click="open()">
+            <el-icon><Connection /></el-icon><span>跨部门申请</span>
+          </button>
+        </KnowledgeShare>
           <button type="button" class="dr-icon" title="对话文件" aria-label="对话文件" @click="x.openPreview()"><el-icon :size="17"><FolderOpened /></el-icon></button>
           <el-tooltip content="进入全屏小聚工作台（保留当前对话）" placement="bottom">
-            <button type="button" class="dr-btn" :disabled="chatting || uploading" @click="goFullScreen">
+            <button type="button" class="dr-btn" aria-label="全屏" :disabled="chatting || uploading" @click="goFullScreen">
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4" /></svg>
               <span>全屏</span>
             </button>
@@ -86,13 +92,14 @@
               <ThinkingBlock v-if="taskFor(m)?.thinking" :thinking="taskFor(m).thinking" />
               <TaskExtras :task="taskFor(m)" part="outcomes" compact />
             </ProcessBlock>
-            <ReplyContent :text="taskFor(m)?.message || m.text" />
+            <p v-if="m.shared_read_only || taskFor(m)?.shared_read_only" class="shared-text" data-audit-private>{{ x.readable.value ? taskFor(m)?.message || m.text : '当前授权未能核实，已隐藏跨部门回复。' }}</p>
+                  <ReplyContent v-else :text="taskFor(m)?.message || m.text" />
             <WebSources :sources="taskFor(m)?.web_sources ?? m.web_sources" />
             <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" compact />
             <div v-if="visibleLinks(m).length" class="dr-links">
               <button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="jumpPage(l.path)">{{ l.label }} →</button>
             </div>
-            <ReplyTools :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
+            <ReplyTools v-if="!m.shared_read_only && !taskFor(m)?.shared_read_only" :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
           </article>
         </template>
 
@@ -122,7 +129,7 @@
           :disabled="composerBusy"
           :executing="executing"
           :uploading="uploading"
-          :can-attach="!!(automaticMode || rosterOnly) && !busy"
+          :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
           @send="send"
           @stop="cancelExecution"
           @attach="businessInput?.click()"
@@ -139,6 +146,9 @@
 </template>
 
 <script setup>
+import KnowledgeShare from '@/components/KnowledgeShare.vue'
+import { Connection } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/store/auth'
@@ -192,8 +202,20 @@ const currentModelName = computed(() => {
 })
 
 const businessMenu = ref(false)
-const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
+const visibleLinks = m => (x.readable.value ? taskFor(m)?.links || m.links || [] : []).filter(link => canOpenPage(auth, router, link.path))
 const contextChips = computed(() => quickActions(auth, catalog.value, route.fullPath, true))
+function askShared(prompt) {
+  if (busy.value || !auth.hasMenu('kb') || input.value.trim() || attachments.value.length || x.reference.value) return
+  newConversation()
+  if (input.value.trim() || attachments.value.length || x.reference.value) {
+    ElMessage.info('请先处理新对话中的草稿，再打开授权资料。')
+    return
+  }
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  input.value = prompt
+  focusInput()
+}
 function fillBusinessPrompt(prompt, business = true) {
   x.webSearch.value = false
   x.businessEnabled.value = business
@@ -339,6 +361,14 @@ onBeforeUnmount(() => dispose())
   flex-shrink: 0; padding: 12px 14px max(14px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--jc-line-2); background: #fff;
 }
+.shared-text { white-space:pre-wrap; line-height:1.8; overflow-wrap:anywhere; margin:0; }
+.share-entry { flex:none; color:var(--jc-brand); }
+@media(max-width:480px) { .dr-hd { padding:10px 9px; gap:6px; } .dr-actions { gap:2px; }
+  .dr-actions .dr-btn { padding-inline:6px; }
+  .dr-actions .dr-btn:not(.share-entry) span { display:none; }
+  .share-entry .el-icon { display:none; }
+}
+@media(max-width:365px) { .dr-brand small, .dr-brand .dr-ctx, .dr-brand .dr-brand-text { display:none; } }
 </style>
 <style>
 .xiaoju-copilot-drawer .el-drawer__body { padding: 0 !important; overflow: hidden; }

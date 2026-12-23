@@ -640,7 +640,7 @@ def _document_step(db, p, batch, record):
     subcategory = match.get("subcategory") if match.get("category") else "其他资料"
     if category == "业务资料":
         agent._business_category(db)
-    publish = kb.can_review(db, p, category)
+    publish = kb.will_publish_upload(db, p, category)
     step = {"kind": "knowledge", "state": "draft", "page": "/kb", "visibility": "private",
             "title": title, "category": category, "subcategory": subcategory,
             "summary": " ".join(body.split())[:180], "will_publish": publish}

@@ -129,7 +129,7 @@ def test_file_duplicate_returns_popup_metadata_and_no_second_batch(client,login,
     assert r.json()['data']['batch_id']==b['id']
 
 
-def test_low_permission_yes_routes_to_handler_then_admin_confirms(client,login,db,agent):
+def test_low_permission_yes_routes_to_handler_then_admin_confirms(kb_review_enabled, client,login,db,agent):
     tag=uuid.uuid4().hex[:8];_table_calls(agent)
     agent.insert(-1,('prepare_knowledge',{'title':'合同业务原件','category':'业务资料','subcategory':'合同原件','summary':'保留合同原件'}))
     b=_upload(client,login,_book({'合同':[['合同名称','客户','金额','签约日期','业务线'],[f'授权{tag}',f'授权客户{tag}',14001,'2026-10-20','XY']]}),'授权合同.xlsx',user='zengli')

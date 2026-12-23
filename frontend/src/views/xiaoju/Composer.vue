@@ -50,7 +50,8 @@
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
       aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
 
-    <p v-if="x.webSearch && x.automaticMode && !executing" class="search-note" role="status">
+    <p v-if="x.restricted && !executing" class="search-note">本会话仅可查阅授权资料，其他事项请新建对话。</p>
+    <p v-else-if="x.webSearch && x.automaticMode && !executing" class="search-note" role="status">
       <template v-if="x.businessEnabled">分开写公开主题和内部问题，例如「联网主题：教育数字化政策」换行「结合我的运营项目写方案」。</template>
       不会自动附带企业记录或文件正文，请勿在检索词中填写敏感信息。
     </p>
@@ -83,7 +84,7 @@
       </button>
 
       <div v-if="!executing && (x.automaticMode || x.rosterOnly)" class="scope-pair" role="group" aria-label="本轮使用范围">
-        <button v-if="x.automaticMode" type="button" class="tool search-btn" :disabled="disabled"
+        <button v-if="x.automaticMode" type="button" class="tool search-btn" :disabled="disabled || x.restricted"
           :aria-pressed="x.webSearch" aria-label="联网搜索" :title="x.webSearch ? '关闭本次联网搜索' : '本次联网搜索公开资料'"
           @click="x.webSearch = !x.webSearch">
           <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
@@ -93,7 +94,7 @@
           <span>联网</span>
         </button>
 
-        <button type="button" class="tool search-btn business-switch" :disabled="disabled"
+        <button type="button" class="tool search-btn business-switch" :disabled="disabled || x.restricted"
           :aria-pressed="x.businessEnabled" aria-label="公司业务" :title="x.businessEnabled ? '关闭本次公司业务' : '按当前权限使用公司业务'"
           @click="x.businessEnabled = !x.businessEnabled">
           <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">

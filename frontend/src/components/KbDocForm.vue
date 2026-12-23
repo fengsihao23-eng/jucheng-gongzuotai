@@ -61,7 +61,7 @@ const subs = computed(() => props.tree.find((c) => c.name === model.value.catego
 const reviewHint = computed(() => {
   const c = props.tree.find((x) => x.name === model.value.category)
   if (!c || props.writing) return ''
-  if (props.meta.can_manage || c.reviewer_roles?.some((r) => props.roles.includes(r))) return '提交后直接发布'
+  if (props.meta.import_review_enabled === false || props.meta.can_manage || c.reviewer_roles?.some((r) => props.roles.includes(r))) return '提交后直接发布'
   return '提交后需该分类审核人审核才会发布'
 })
 </script>

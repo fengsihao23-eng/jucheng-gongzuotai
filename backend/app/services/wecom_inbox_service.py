@@ -273,7 +273,8 @@ def wait_and_reply(row_id: int, user_id: int, wecom_userid: str, task_id: str, s
         ok_ = reply(wecom_userid, "这件事办得比较久，还没完成。稍后在工作台里查看进度。", title="打开小聚", url=url)
         status, err = "failed", "等待超时"
     else:
-        msg = (task.get("message") or "已处理").strip()
+        msg = ("跨部门资料请回到工作台查阅。" if task.get("shared_read_only") else
+               (task.get("message") or "已处理").strip())
         if len(msg) > REPLY_LIMIT:
             msg = msg[:REPLY_LIMIT] + "…（完整内容见工作台）"
         if task["state"] == "awaiting_confirmation":

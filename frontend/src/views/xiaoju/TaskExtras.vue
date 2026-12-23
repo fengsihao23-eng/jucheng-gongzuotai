@@ -1,6 +1,7 @@
 <!-- 一次任务的附属内容。part=outcomes：接入类结果（放在工作过程里）；part=business：交互式图表/报表工件、确认单、业务回执、工作文件（放在回复下方）。 -->
 <template>
-  <template v-if="part === 'outcomes'">
+  <p v-if="task.shared_read_only && part !== 'outcomes'" class="sub">按当前授权只读查阅</p>
+  <template v-else-if="part === 'outcomes'">
     <div v-for="o in task.outcomes || []" :key="o.provider" class="outcome">
       <div class="oh"><b>{{ x.connectorName(o.provider) }}</b><span>{{ x.STATE_LABELS[o.status] }}</span></div>
       <p>{{ o.message }}</p>

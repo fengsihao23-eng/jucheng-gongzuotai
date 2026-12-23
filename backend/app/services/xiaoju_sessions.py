@@ -98,6 +98,9 @@ def _verify_references(value):
         value["checked_references"] = True
     if value.get("unverified_receipt"):
         raise forbidden("对话资料已不可用")
+    if value.get("shared_grants"):
+        from app.services import xiaoju_shared
+        xiaoju_shared.verify(value["user_id"], value["shared_grants"])
     if value.get("vehicle_ids"):
         from app.services.vehicle_chat import recheck
         recheck(value["user_id"], value["vehicle_ids"])
@@ -375,6 +378,10 @@ def index_status(value, task):
     task_id = task["id"]
     pending = value.setdefault("pending", {})
     pending.pop(task_id, None)
+    for doc_id, stamp in (task.get("shared_grants") or {}).items():
+        existing = value.setdefault("shared_grants", {}).setdefault(doc_id, stamp)
+        if existing != stamp:
+            value["unverified_receipt"] = True
     actions = [a for a in task.get("business_actions", []) if a.get("task_id") == task_id]
     guarded = set(value.get("feedback_task_ids", []))
     from app.services import xiaoju_business_state as state, xiaoju_drafts as drafts
@@ -472,6 +479,8 @@ def finish(user_id, session_id, task_id, message):
             index = max((i + 1 for i, m in enumerate(value["messages"]) if m.get("task_id") == task_id),
                         default=len(value["messages"]))
             value["messages"].insert(index, {"role": "assistant", "text": redact(message), "task_id": task_id,
+                                             **({"shared_read_only": True, "links": task.get("links", [])}
+                                                if task.get("shared_read_only") else {}),
                                              **({"source_mode": task["source_mode"]} if task.get("source_mode") else {}),
                                              **({"web_sources": task["web_sources"]} if task.get("web_sources") else {})})
         if value.get("active_task_id") == task_id:
@@ -494,6 +503,8 @@ def fork(user_id, session_id):
     from app.core.config import BASE_DIR
     with locked(user_id, session_id):
         source = load(user_id, session_id)
+        if source.get("shared_grants"):
+            raise forbidden("跨部门资料对话不能复制，请从原授权重新查阅。")
         if source.get("active_task_id"):
             raise conflict("执行完成后再复制对话")
         target = create(user_id, source["title"] + " · 副本", source["model"], source["thinking"])

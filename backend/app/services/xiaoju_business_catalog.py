@@ -51,6 +51,8 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "kb_sharing.policy", "kb_sharing.update_policy", "kb_sharing.requests", "kb_sharing.create",
+    "kb_sharing.choices", "kb_sharing.decision", "kb_sharing.read",
     "organizer.mine", "organizer.run", "organizer.decision",
     "vehicles.intake", "vehicles.run_intake", "vehicles.confirm_intake",
     "imports.revise", "imports.wecom_revise",

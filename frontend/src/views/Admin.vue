@@ -8,6 +8,7 @@
     <el-tabs v-model="tab">
       <!-- 账号与角色 -->
       <el-tab-pane label="账号与角色" name="users">
+        <KbImportPolicy v-if="canManage && auth.profile?.is_admin" :key="auth.profile?.id" />
         <Panel title="公司人员接入" sub="从公司授权的通讯录读取真实人员，预览后确认建档。">
           <div class="jc-row between"><p class="directory-message">{{ directory.message }}</p><StatusPill :text="directory.ready ? '公司应用已配置' : '等待公司授权'" :tone="directory.ready ? 'up' : 'info'" /></div>
           <p class="jc-muted jc-small">{{ directory.scope_note }} 新成员默认无法使用工作台，需在下方按人配置权限并开启工作台使用权限。</p>
@@ -293,6 +294,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api/client'
 import SourceChecks from './SourceChecks.vue'
+import KbImportPolicy from './admin/KbImportPolicy.vue'
 import DeletionSettings from './admin/DeletionSettings.vue'
 import DepartmentPermissions from './admin/DepartmentPermissions.vue'
 import { announcePermissionChange } from '@/composables/usePermissionRefresh'

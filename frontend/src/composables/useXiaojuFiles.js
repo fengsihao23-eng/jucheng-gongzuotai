@@ -7,6 +7,7 @@ export const fileType = (name) => name?.match(/\.([a-z0-9]{1,10})$/i)?.[1].toUpp
 export const fileSize = (bytes) => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB'
 
 export function taskFiles(task) {
+  if (task?.shared_read_only) return []
   const files = new Map()
   for (const item of task?.workspace_files || []) {
     // 上传件由原始消息展示。老对话仅有沙箱副本时也应能恢复。
@@ -50,7 +51,7 @@ export function useXiaojuFiles({ messages, execution, taskCache, attachments, in
   const collection = computed(() => {
     const files = new Map(), outputs = new Map(), charts = new Map()
     function addTask(task) {
-      if (!task) return
+      if (!task || task.shared_read_only) return
       for (const art of task.artifacts || []) charts.set(art.id, art)
       for (const file of taskFiles(task)) {
         if (file.key.startsWith('upload:') && files.has(file.key)) continue

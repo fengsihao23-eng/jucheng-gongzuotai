@@ -71,6 +71,12 @@
           <span>{{ pinging ? '检查中…' : currentModelMeta.name }}</span>
           <small v-if="pingState?.reachable">{{ pingState.latency_ms }} ms</small>
         </button>
+        <KnowledgeShare v-if="auth.hasMenu('kb')" v-slot="{open}" from-chat
+          :ask-disabled="busy || !!input.trim() || !!attachments.length || !!x.reference.value" @ask="askShared">
+          <button type="button" class="bar-action share-entry" title="跨部门申请" aria-label="跨部门申请" @click="open()">
+            <el-icon><Connection /></el-icon><span>跨部门申请</span>
+          </button>
+        </KnowledgeShare>
         <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
           <el-icon><MagicStick /></el-icon><span>小聚整理</span><b v-if="organizer?.pending">{{ organizer.pending }}</b>
         </button>
@@ -101,7 +107,7 @@
                 <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : rosterOnly ? '当前可在本地核对员工档案，请添加登记表或填写资料。' : '当前可查询工作台入口和系统连接。' }}</p>
                 <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
                   :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
-                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy"
+                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
                   @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                   @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
                 <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
@@ -135,12 +141,13 @@
                       <ThinkingBlock v-if="taskFor(m)?.thinking" :thinking="taskFor(m).thinking" />
                       <TaskExtras :task="taskFor(m)" part="outcomes" />
                     </ProcessBlock>
-                    <ReplyContent :text="taskFor(m)?.message || m.text" />
+                    <p v-if="m.shared_read_only || taskFor(m)?.shared_read_only" class="shared-text" data-audit-private>{{ x.readable.value ? taskFor(m)?.message || m.text : '当前授权未能核实，已隐藏跨部门回复。' }}</p>
+                  <ReplyContent v-else :text="taskFor(m)?.message || m.text" />
                     <WebSources :sources="taskFor(m)?.web_sources ?? m.web_sources" />
                     <TaskExtras v-if="taskFor(m)" :task="taskFor(m)" />
                     <div v-if="visibleLinks(m).length" class="links message-links"><button v-for="l in visibleLinks(m)" :key="l.path" type="button" @click="navigate(l.path)">{{ l.label }} →</button></div>
                     <div v-if="m.providers?.length > 1" class="links"><button v-for="k in m.providers" :key="k" type="button" :disabled="busy" @click="selectProvider(k)">{{ connectorName(k) }}</button></div>
-                    <ReplyTools :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
+                    <ReplyTools v-if="!m.shared_read_only && !taskFor(m)?.shared_read_only" :message="m" :last="i === messages.length - 1" @focus-input="focusInput" />
                   </div>
                 </article>
               </template>
@@ -211,7 +218,7 @@
             <div class="col">
               <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking"
                 :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
-                :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy"
+                :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
                 @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                 @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
               <p class="foot">按当前账号权限查询 · 重要操作由你确认</p>
@@ -231,6 +238,8 @@
 </template>
 
 <script setup>
+import KnowledgeShare from '@/components/KnowledgeShare.vue'
+import { Connection } from '@element-plus/icons-vue'
 import WecomImport from '@/components/WecomImport.vue'
 import { verifiedConnection, connectionState } from '@/composables/useWecomAuthorization'
 import { deleteRecord } from '@/composables/useRecordDeletion'
@@ -284,7 +293,7 @@ const sideOpen = ref(false)
 const sideCollapsed = ref(localStorage.getItem('xj_side') === '0')
 const atBottom = ref(true)
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
-const visibleLinks = m => (m.links || []).filter(link => canOpenPage(auth, router, link.path))
+const visibleLinks = m => (x.readable.value ? taskFor(m)?.links || m.links || [] : []).filter(link => canOpenPage(auth, router, link.path))
 const backTo = computed(() => {
   if (canOpenPage(auth, router, route.query.from)) return route.query.from
   if (auth.hasMenu('portal')) return '/'
@@ -360,6 +369,18 @@ const liveTurn = computed(() => (chatting.value || executing.value || execution.
   messages.value[messages.value.length - 1]?.role === 'user')
 
 function send() { ask(); nextTick(() => composer.value?.focus()) }
+function askShared(prompt) {
+  if (busy.value || !auth.hasMenu('kb') || input.value.trim() || attachments.value.length || x.reference.value) return
+  startNew()
+  if (input.value.trim() || attachments.value.length || x.reference.value) {
+    ElMessage.info('请先处理新对话中的草稿，再打开授权资料。')
+    return
+  }
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  input.value = prompt
+  focusInput()
+}
 function fillBusinessPrompt(prompt, business = true) {
   x.webSearch.value = false
   x.businessEnabled.value = business
@@ -602,4 +623,9 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
   .organize span { display:none; }
   .organize b { position:absolute; top:-4px; right:0; font-size:10px; }
 }
+.shared-text { white-space:pre-wrap; line-height:1.8; overflow-wrap:anywhere; margin:0; }
+.share-entry { flex:none; }
+@media(max-width:1060px) { .share-entry { color:var(--jc-brand); } .share-entry .el-icon { display:none; } }
+@media(max-width:480px) { .bar-action.ready .el-icon { display:none; } .top .bar-action { padding-inline:4px; gap:3px; } }
+@media(max-width:360px) { .top .title { display:none; } .top { justify-content:space-between; } }
 </style>

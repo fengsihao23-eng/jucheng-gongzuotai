@@ -95,7 +95,14 @@ def _hr(db, p):
 
 
 def _kb(db, p):
-    from app.services import kb_scope
+    from app.services import kb_scope, kb_sharing
+    if p:
+        for request in db.scalars(select(m.KbShareRequest).where(m.KbShareRequest.recipient_id == p.id,
+                m.KbShareRequest.state == "pending")):
+            if kb_sharing.eligible_notice(db, p, f"{request.id}:{request.version}"):
+                yield _action("kb", f"share:{request.id}", "跨部门资料申请",
+                              f"/kb?share={request.id}", "有同事申请查阅本部门资料，请选择可以分享的文档。",
+                              request.version, "资料申请")
     directory = {}
     for entry in db.scalars(select(m.KbCategory)):
         directory[entry.parent_id, entry.name] = entry.id

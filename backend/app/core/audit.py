@@ -10,7 +10,7 @@ from app.models import LogOperation
 
 _MOBILE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _IDCARD = re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)")
-_SECRET = re.compile(r"password|passwd|secret|token|authorization|cookie|credential|cipher|private.?key|api.?key|aes.?key|signature|binding_id", re.I)
+_SECRET = re.compile(r"password|passwd|secret|token|authorization|cookie|credential|cipher|private.?key|api.?key|aes.?key|signature|binding_id|kb_share_payload", re.I)
 
 
 def mask_text(s: str) -> str:

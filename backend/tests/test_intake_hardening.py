@@ -118,7 +118,7 @@ def test_invisible_duplicate_does_not_disclose_private_title_or_id(client, login
     assert first["id"] != second["id"] and second["title"] == "我的副本"
 
 
-def test_handler_submission_keeps_original_owner_and_reports_review_stage(client, login, account):
+def test_handler_submission_keeps_original_owner_and_reports_review_stage(kb_review_enabled, client, login, account):
     _, owner = account("KF")
     _, handler = account("KF", handler=True, scope="dept")
     batch = data(_import(client, owner, _docx("设备日常巡检要求及记录方法" + uuid.uuid4().hex), "巡检规范.docx"))
@@ -142,7 +142,7 @@ def test_handler_submission_keeps_original_owner_and_reports_review_stage(client
     data(client.post(f"/api/v1/imports/{batch['id']}/withdraw", headers=owner, json=deletion_body()))
 
 
-def test_rejected_knowledge_shows_current_reason_not_stale_submitted_note(client, login):
+def test_rejected_knowledge_shows_current_reason_not_stale_submitted_note(kb_review_enabled, client, login):
     owner = login("zengli")
     batch = data(_import(client, owner, _docx("客户设备操作指南" + uuid.uuid4().hex), "设备操作指南.docx"))
     result = data(client.post(f"/api/v1/imports/{batch['id']}/confirm-kb", headers=owner, json={"category": "客服"}))
@@ -272,7 +272,7 @@ def test_private_knowledge_counts_do_not_leak_to_other_departments(client, login
     assert (after["total_docs"], after["total_chunks"]) == (before["total_docs"], before["total_chunks"])
 
 
-def test_deleted_pending_document_is_not_reported_as_ready(client, login):
+def test_deleted_pending_document_is_not_reported_as_ready(kb_review_enabled, client, login):
     owner = login("zengli")
     batch = data(_import(client, owner, _docx("待处理知识正文" + uuid.uuid4().hex), "运维规范.docx"))
     result = data(client.post(f"/api/v1/imports/{batch['id']}/confirm-kb", headers=owner, json={"category": "客服"}))

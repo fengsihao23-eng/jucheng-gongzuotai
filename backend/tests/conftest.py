@@ -114,3 +114,19 @@ def data(resp, code: int = 0):
     body = resp.json()
     assert body["code"] == code, body
     return body["data"]
+
+
+@pytest.fixture
+def kb_review_enabled(client, login):
+    """Exercise the original moderated workflow explicitly during large-import mode."""
+    h = login("admin")
+    path = "/api/v1/admin/kb-import-review"
+    initial = data(client.get(path, headers=h))
+    if not initial["enabled"]:
+        data(client.put(path, headers=h, json={"version":initial["version"],"enabled":True}))
+    try:
+        yield
+    finally:
+        current = data(client.get(path, headers=h))
+        if current["enabled"] != initial["enabled"]:
+            data(client.put(path, headers=h, json={"version":current["version"],"enabled":initial["enabled"]}))

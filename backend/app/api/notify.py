@@ -50,6 +50,10 @@ def _visible_notifications(db: Session, p: Principal):
     refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
                       SysNotify.channel == "inapp", SysNotify.ref_type == "kb_document").distinct())
     visible_kb = [ref for ref in refs if kb_service.eligible_notice(db, p, ref)]
+    from app.services import kb_sharing
+    refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
+                      SysNotify.channel == "inapp", SysNotify.ref_type == "kb_share").distinct())
+    visible_requests = [ref for ref in refs if kb_sharing.eligible_notice(db, p, ref)]
     from app.services import kb_privacy
     refs = db.scalars(select(SysNotify.ref_id).where(SysNotify.user_id == p.id,
                       SysNotify.channel == "inapp", SysNotify.ref_type == "import_batch").distinct())
@@ -57,7 +61,7 @@ def _visible_notifications(db: Session, p: Principal):
     from app.services import hr_service
     hr_kinds = ("hr_alert", "hr_monthly")
     allowed_hr = [kind for kind in hr_kinds if hr_service.eligible_notice(p, kind)]
-    scoped_refs = (*hr_kinds, "import_batch", "kb_document", "ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
+    scoped_refs = (*hr_kinds, "kb_share", "import_batch", "kb_document", "ops_project", *task_notice, "ops_discussion", "ops_request_reminder", "ops_digest", "collection_entry",
         key_projects.REF, key_projects.GENERAL_REF, key_projects.TEAM_REF, "biz_project", "milestone",
         "project_weekly", "morning_report", record_followups.NOTICE, collection_followups.REF_TYPE, collection_reminders.REF)
     visible_project = exists(select(OpsProject.id).where(
@@ -90,6 +94,7 @@ def _visible_notifications(db: Session, p: Principal):
             SysNotify.ref_type.in_(allowed_hr),
             (SysNotify.ref_type == "import_batch") & SysNotify.ref_id.in_(visible_imports),
             (SysNotify.ref_type == "kb_document") & SysNotify.ref_id.in_(visible_kb),
+            (SysNotify.ref_type == "kb_share") & SysNotify.ref_id.in_(visible_requests),
             SysNotify.ref_type.in_((key_projects.TEAM_REF, "biz_project", "project_weekly")) & visible_team_notice,
             (SysNotify.ref_type == "milestone") & visible_milestone,
             (SysNotify.ref_type == record_followups.NOTICE) & SysNotify.ref_id.in_(record_followups.visible_notice_refs(db, p)),

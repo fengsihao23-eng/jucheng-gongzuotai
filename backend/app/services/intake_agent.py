@@ -469,7 +469,7 @@ class Planner:
             step={'kind':'knowledge','title':title[:200],'category':category,'subcategory':subcategory or None,
                   'summary':summary[:500],'page':'/kb','state':'draft','duplicate':bool(duplicate),
                   'duplicate_doc_id':duplicate.id if duplicate else None,
-                  'will_publish':kb.can_review(db,p,category),'visibility':'private' if self.external or not b.dept_code else 'dept',
+                  'will_publish':kb.will_publish_upload(db,p,category),'visibility':'private' if self.external or not b.dept_code else 'dept',
                   'visible_depts':[b.dept_code] if b.dept_code and not self.external else []}
             self.steps=[s for s in self.steps if s['kind']!='knowledge'];self.steps.append(step)
             self._save_steps(db,b);db.commit()
@@ -621,7 +621,7 @@ def plan_view(db,p,b):
             if step.get('doc_id') and (step['doc_id'] != b.kb_doc_id or not can_view_batch(p, b)):
                 step.pop('doc_id')
                 step.pop('document_status', None)
-            step['will_publish']=kb.can_review(db,p,step['category'])
+            step['will_publish']=kb.will_publish_upload(db,p,step['category'])
             totals['duplicate']+=int(step.get('duplicate',False));totals['knowledge']+=int(not step.get('duplicate'))
         else: totals['new']+=1
     plan['totals']=totals

@@ -210,6 +210,8 @@ def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], reque
     from urllib.parse import quote
     from app.services import xiaoju_office, xiaoju_service, xiaoju_sessions
     task = xiaoju_service.read(task_id, p.id)
+    if task.get("shared_read_only"):
+        raise forbidden("跨部门资料仅限在线查阅，不支持导出。")
     if task["state"] not in {"succeeded", "partial"} or not task.get("session_id"):
         raise bad_request("本轮尚未生成可导出的回复")
     session = xiaoju_sessions.load(p.id, task["session_id"])

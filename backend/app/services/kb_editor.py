@@ -114,6 +114,9 @@ def save(db: Session, p, body: EntryIn, doc_id: int | None = None) -> KbDocument
     kb._check_category(db, category, sub)
     # 审核人把原文件改到其他分类时，必须同时拥有新旧两类的审核权限才能直接发布。
     direct = doc.source == "editor" and (doc_id is None or doc.status == "published")
+    if doc.source == "upload":
+        from app.services import kb_policy
+        direct = not kb_policy.enabled(db, publishing=True)
     publish = direct or (kb.can_review(db, p, doc.category) and kb.can_review(db, p, category))
     key = f"kb/{doc.source_doc_id}"
     if doc.file_id:

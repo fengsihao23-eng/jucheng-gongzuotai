@@ -6,7 +6,7 @@ CREATE OR REPLACE FUNCTION public.jc_audit_redact(value jsonb, field_name text D
 RETURNS jsonb LANGUAGE plpgsql AS $body$
 DECLARE result jsonb; item record; cleaned text;
 BEGIN
-  IF field_name ~* '(password|passwd|secret|token|authorization|cookie|credential|cipher|private.?key|api.?key|aes.?key|signature|binding_id)' THEN
+  IF field_name ~* '(password|passwd|secret|token|authorization|cookie|credential|cipher|private.?key|api.?key|aes.?key|signature|binding_id|kb_share_payload)' THEN
     RETURN to_jsonb('已隐藏'::text);
   END IF;
   IF jsonb_typeof(value) = 'object' THEN

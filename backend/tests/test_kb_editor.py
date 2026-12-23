@@ -96,7 +96,7 @@ def test_read_access_is_not_write_access(db, monkeypatch):
         editor.organize(db, author, editor.OrganizeIn(instruction="起草通告"))
 
 
-def test_uploaded_file_is_preserved_and_changes_need_review(db, monkeypatch):
+def test_uploaded_file_is_preserved_and_changes_need_review(kb_review_enabled, db, monkeypatch):
     owner, peer = _member(db), _member(db)
     owner.role_codes = ["RS-01"]
     raw = "设备交接记录原件，主管在 5 日内签字。".encode()

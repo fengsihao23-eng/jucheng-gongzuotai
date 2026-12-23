@@ -294,13 +294,24 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
     conversation = sessions.load(user_id, session_id) if session_id else sessions.create(user_id, model=model, thinking=thinking)
     if previous and previous.get("session_id") and previous["session_id"] != conversation["id"]:
         raise bad_request("只能继续当前对话的任务")
+    from app.services import xiaoju_shared
+    shared = bool(conversation.get("shared_grants") or xiaoju_shared.requested(user_id, message))
+    if shared:
+        from app.services import kb_privacy
+        if kb_privacy.sensitive(message):
+            raise forbidden("请勿在跨部门对话中提交个人档案信息。")
+        if mode != "business" or web_search:
+            raise bad_request("跨部门资料仅限公司业务模式查阅，请关闭联网并开启公司业务。")
+        if attachment_ids or reference or after_action or action != "prompt":
+            raise bad_request("跨部门资料仅限只读问答，请在新对话中处理其他业务。")
+        previous = None
     workflow_id = previous.get("workflow_id", previous["id"]) if previous else task_id
     uploaded = list(dict.fromkeys(attachment_ids or []))
     attachment_ids = list(dict.fromkeys([*(attachment_ids or []), *(previous.get("attachment_ids", []) if previous else [])]))
     from app.services import xiaoju_business_state as business_state
     from app.services import xiaoju_departments as departments
     metas = {aid: business_state.attachment(aid, user_id)[0] for aid in attachment_ids}
-    personnel = departments.roster_request(message, metas.values())
+    personnel = not shared and departments.roster_request(message, metas.values())
     if personnel:
         if mode not in modes.BUSINESS:
             raise bad_request("请开启「公司业务」并关闭联网后，在员工档案核对单中处理")
@@ -309,7 +320,7 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
         from app.services import hr_roster
         from app.services.xiaoju_business import principal
         hr_roster.require(principal(user_id))
-    elif not runtime_info()["available"]:
+    elif not shared and not runtime_info()["available"]:
         raise BizError(50301, "小聚执行核心或模型连接未就绪，请稍后重试")
     files = {aid: business_state.file_view(meta) for aid, meta in metas.items()}
     history = [{"role": turn["role"], "content": SECRET_PATTERN.sub("[已隐藏]", turn["content"])[:6000]} for turn in (history or [])[-12:]]
@@ -323,6 +334,8 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
             "business_results": [item for item in previous.get("business_results", []) if item.get("result_id")] if previous else [],
             "business_actions": previous.get("business_actions", []) if previous else [], "business_errors": [],
             "created_at": time.time(), "updated_at": time.time()}
+    if shared:
+        task["shared_read_only"] = True
     if signature:
         task["request_signature"] = signature
     if after_action:
@@ -376,6 +389,8 @@ def steer(task_id, user_id, message):
     if SECRET_PATTERN.search(message):
         raise bad_request("聊天不接收密钥，请使用接入配置入口")
     from app.services.xiaoju_departments import roster_request
+    if value.get("shared_read_only"):
+        raise bad_request("请在本轮阅读完成后继续提问。")
     if value.get("personnel") or roster_request(message, []):
         raise bad_request("员工档案请单独发送，避免混入正在执行的任务")
     def queued(task):
@@ -484,6 +499,23 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             return
         conversation = sessions.load(user_id, session_id)
         from app.services import xiaoju_work as work, xiaoju_departments as departments
+        if initial.get("shared_read_only") or conversation.get("shared_grants"):
+            from app.services import xiaoju_shared
+            try:
+                if (mode != "business" or not initial.get("shared_read_only") or attachment_ids or reference
+                        or initial.get("continued_from") or initial.get("action") != "prompt"):
+                    raise forbidden("请在新对话中处理其他业务。")
+                result = xiaoju_shared.respond(user_id, conversation, message, task_id)
+                sessions.load(user_id, session_id)
+            except BizError as exc:
+                result = {"state": "waiting_input", "message": exc.message}
+            def finish_read(task):
+                if task.get("cancel_requested"):
+                    task.update(state="cancelled", message="已停止查阅。")
+                elif task.get("state") == "running":
+                    task.update(result)
+            _change(root, task_id, finish_read)
+            return
         if initial.get("personnel"):
             from app.services import roster_cards
             try:
@@ -898,6 +930,10 @@ def _sync_business(task, tools):
 
 def _business_view(task, user_id):
     from app.services.xiaoju_business import read_result, read_action
+    if task.get("shared_grants"):
+        from app.services import xiaoju_shared
+        xiaoju_shared.verify(user_id, task["shared_grants"])
+        task = {k: v for k, v in task.items() if k != "shared_grants"}
     if task.get("roster_id"):
         from app.services import roster_cards
         with SessionLocal() as db:

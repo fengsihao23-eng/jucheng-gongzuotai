@@ -240,7 +240,7 @@ def test_real_route_without_imports_menu_reuses_only_one_approved_batch(db, remo
         assert client.get(f"/api/v1/imports/{post['id']}", headers=login("admin")).status_code == 404
 
 
-def test_documents_require_employee_confirmation_before_category_review(db, remote, client, login, monkeypatch):
+def test_documents_require_employee_confirmation_before_category_review(kb_review_enabled, db, remote, client, login, monkeypatch):
     from app.models import KbDocument
     from tests.conftest import data
     notices = []

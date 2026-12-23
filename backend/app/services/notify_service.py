@@ -111,6 +111,11 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
             if not kb_privacy.eligible_import_notice(db, build_principal(by_user[r.user_id]), r.ref_id):
                 r.send_status, r.error_msg, r.retry_count = 2, "资料已不可见", MAX_RETRY
                 continue
+        if r.ref_type == "kb_share":
+            from app.services import kb_sharing
+            if not kb_sharing.eligible_notice(db, build_principal(by_user[r.user_id]), r.ref_id):
+                r.send_status, r.error_msg, r.retry_count = 2, "申请状态或处理权限已变化", MAX_RETRY
+                continue
         if r.ref_type == "kb_document":
             from app.services import kb_service
             if not kb_service.eligible_notice(db, build_principal(by_user[r.user_id]), r.ref_id):

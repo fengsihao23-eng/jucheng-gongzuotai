@@ -4,6 +4,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { getToken, renewSession } from '@/api/client'
+import { useSharedRead } from '@/composables/useSharedRead'
 import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { canRoster } from '@/views/hr/roster'
@@ -72,6 +73,7 @@ export function useXiaoju() {
   const files = useXiaojuFiles({ messages, execution, taskCache, attachments, input, executing,
     canUsePersonal: () => verifiedConnection(catalog.value.wecom_cli),
   })
+  const { restricted, readable } = useSharedRead({ messages, sessionId, taskFor:files.taskFor, webSearch, businessEnabled })
   // 只在本次登录的页面内暂存草稿，切换对话时不把附件和引用带到别的业务。
   function rememberDraft() {
     const id = sessionId.value
@@ -179,9 +181,12 @@ export function useXiaoju() {
       return
     }
     // 联网只用于手动发送的这份草稿，接入配置和业务操作按钮不继承开关。
+    if (restricted.value && (!readable.value || action !== 'prompt' || attachments.value.length || files.reference.value)) {
+      return ElMessage.info('请重新核对资料授权，或另开对话处理其他业务。')
+    }
     const draft = action === 'prompt' && text === input.value
-    const search = draft && webSearch.value
-    const business = workbenchAction || (draft && businessEnabled.value)
+    const search = !restricted.value && draft && webSearch.value
+    const business = restricted.value || workbenchAction || (draft && businessEnabled.value)
     if (rosterOnly.value && !business && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message))) {
       return ElMessage.info('核对员工档案请先开启「公司业务」。')
     }
@@ -204,7 +209,7 @@ export function useXiaoju() {
       } finally { sendingExtra.value = false }
       return
     }
-    const history = messages.value.slice(-12).map((item) => ({ role: item.role, content: item.text.slice(0, 6000) }))
+    const history = messages.value.filter(m => !m.shared_read_only && !files.taskFor(m)?.shared_read_only).slice(-12).map((item) => ({ role: item.role, content: item.text.slice(0, 6000) }))
     const previousId = execution.value?.session_id === sessionId.value || (!execution.value?.session_id && !sessionId.value) ? execution.value?.id : null
     const continuing = resume || /继续|接着|刚才|上面|这个|这张|这些|这项|该项目|该工单|改为|改成|确认|根据上述/.test(message)
     const turn = { role: 'user', text: message, attachments: [...attachments.value] }
@@ -214,7 +219,7 @@ export function useXiaoju() {
     manualMode.value = false
     scrollDown()
     try {
-      if (automaticMode.value || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
+      if (automaticMode.value || restricted.value || (business && /已授权的知识文档\s*#\d+/.test(message)) || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
         const payload = { message, web_search: search, business_enabled: business, reference: files.reference.value?.request,
           context: business ? context.value : [],
           history: sessionId.value || !business ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
@@ -228,7 +233,7 @@ export function useXiaoju() {
         if (outOfDate()) return
         pendingSend = null
         webSearch.value = false
-        businessEnabled.value = false
+        businessEnabled.value = restricted.value || !!task.shared_read_only
         uploads.value = []
         const submitted = messages.value[messages.value.length - 1]
         submitted.task_id = task.id
@@ -284,7 +289,7 @@ export function useXiaoju() {
     assistant.activeTaskId = ''
     const providers = [...new Set((task.outcomes || []).map((r) => r.provider))]
     if (providers.length) { context.value = providers; selectProvider(providers[0]) }
-    if (!messages.value.some((m) => m.role === 'assistant' && m.task_id === task.id)) messages.value.push({ role: 'assistant', text: task.message, links: task.links, task_id: task.id })
+    if (!messages.value.some((m) => m.role === 'assistant' && m.task_id === task.id)) messages.value.push({ role: 'assistant', text: task.message, links: task.links, task_id: task.id, shared_read_only: task.shared_read_only })
     refreshConversations().catch(() => {})
     if (providers.length) await loadCatalog()
     return true
@@ -425,7 +430,7 @@ export function useXiaoju() {
           assistant.activeTaskId = task.id
           streamExecution(task.id, generation)
         } else if (!messages.value.some(m => m.role === 'assistant' && m.task_id === task.id)) {
-          messages.value.push({ role: 'assistant', text: task.message, task_id: task.id, links: task.links })
+          messages.value.push({ role: 'assistant', text: task.message, task_id: task.id, links: task.links, shared_read_only: task.shared_read_only })
         }
       }
       const ids = messages.value.filter(m => m.role === 'assistant' && m.task_id && m.task_id !== conversation.last_task_id)
@@ -726,6 +731,7 @@ export function useXiaoju() {
   }
   return {
     ...files,
+    restricted, readable,
     continuation,
     cardDrafts,
     restoring,

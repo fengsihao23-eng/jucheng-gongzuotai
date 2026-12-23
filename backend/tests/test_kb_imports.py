@@ -110,7 +110,7 @@ def test_category_management(client, login):
 
 
 # ============================================================ 上传 / 审核 / 可见范围
-def test_upload_pending_review_then_publish(client, login):
+def test_upload_pending_review_then_publish(kb_review_enabled, client, login):
     emp, hr, reviewer = login(EMP), login(HR), login("wangting")
     word = f"差旅补贴{uuid.uuid4().hex[:6]}"
     content = _docx(f"员工出差按{word}标准执行，住宿每晚不超过 400 元，伙食补助每天 100 元。",
@@ -153,7 +153,7 @@ def test_upload_pending_review_then_publish(client, login):
     assert _upload(client, emp, content, "副本.docx", category="制度").json()["code"] == 40901
 
 
-def test_hr_can_review_only_when_assigned_to_hr_department(client, login):
+def test_hr_can_review_only_when_assigned_to_hr_department(kb_review_enabled, client, login):
     hr = login(HR)
     word = f"人事交接{uuid.uuid4().hex[:6]}"
     d = data(_upload(client, login(EMP), _docx(f"{word}：须由人事行政部核对入职登记资料。"),
@@ -166,7 +166,7 @@ def test_hr_can_review_only_when_assigned_to_hr_department(client, login):
     assert not _found(client, login(KF), word, d["id"])
 
 
-def test_reviewer_upload_publishes_directly_and_dept_visibility(client, login):
+def test_reviewer_upload_publishes_directly_and_dept_visibility(kb_review_enabled, client, login):
     hr = login(HR)
     word = f"薪酬保密{uuid.uuid4().hex[:6]}"
     d = data(_upload(client, hr, _docx(f"{word}：各级岗位薪酬带宽与调薪规则，仅人事部内部使用。"), "薪酬带宽.docx",
@@ -189,7 +189,7 @@ def test_reviewer_upload_publishes_directly_and_dept_visibility(client, login):
     assert r.json()["code"] == 40001
 
 
-def test_version_archive_restore_delete(client, login):
+def test_version_archive_restore_delete(kb_review_enabled, client, login):
     cp, emp = login(CP), login(EMP)
     word = f"录播方案{uuid.uuid4().hex[:6]}"
     d = data(_upload(client, cp, _docx(f"{word} 第一版：录播教室建设方案。"), "录播方案.docx", category="售前",
@@ -234,7 +234,7 @@ def _import(client, h, content: bytes, name: str, purpose: str = ""):
     return client.post("/api/v1/imports", files={"file": (name, content)}, data={"purpose": purpose}, headers=h)
 
 
-def test_import_document_routes_to_kb(client, login):
+def test_import_document_routes_to_kb(kb_review_enabled, client, login):
     emp = login(EMP)
     word = f"巡检规范{uuid.uuid4().hex[:6]}"
     content = _docx(f"{word}：机房每周巡检，检查 UPS、空调与交换机运行状态，并记录运维日志。")

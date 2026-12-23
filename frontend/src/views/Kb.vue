@@ -6,6 +6,9 @@
         <h1>知识库</h1>
         <span class="total">{{ meta.total_docs ?? '—' }} 篇文档</span>
         <div class="create">
+          <KnowledgeShare v-slot="{ open }">
+            <el-button class="share-entry" :icon="Connection" @click="open()">跨部门申请</el-button>
+          </KnowledgeShare>
           <el-button :icon="Upload" @click="openUpload(category, subcategory)">上传文档</el-button>
           <el-button type="primary" :icon="Plus" @click="newEntry">新建知识</el-button>
         </div>
@@ -156,7 +159,7 @@
           <div v-if="doc.tags?.length" class="jc-small mt-8"><span v-for="t in doc.tags" :key="t" class="tag">#{{ t }}</span></div>
           <p v-if="doc.summary" class="summary">{{ doc.summary }}</p>
           <el-alert v-if="doc.status === 'rejected' && doc.review_note" type="warning" :closable="false" class="mt-8"
-            :title="`被驳回：${doc.review_note}`" description="修改信息或上传新版本后会重新提交审核" />
+            :title="`被驳回：${doc.review_note}`" :description="meta.import_review_enabled === false ? '请核对退回原因后更新文档' : '修改信息或上传新版本后会重新提交审核'" />
           <div class="actions">
             <el-button v-if="doc.can_write" type="primary" size="small" :icon="EditPen" @click="entry = doc">编辑与小聚整理</el-button>
             <el-button v-if="doc.file" size="small" @click="openFile(doc.file.url)">{{ doc.source === 'editor' ? '下载正文' : '下载原件' }}</el-button>
@@ -197,12 +200,16 @@
 
       <!-- 上传 / 修改信息 -->
       <el-dialog v-model="formDlg" :title="editing ? '修改文档信息' : '上传文档到知识库'" width="min(620px, 94vw)" destroy-on-close
-        :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @close="file = null">
+        :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @close="closeUpload">
         <template v-if="!editing">
           <UploadBox ref="uploader" :disabled="busy" :accept="ACCEPT" tip="支持 Word、PDF、PPT、Excel 和文本，单份不超过 50 MB，逐份核对" @change="onPick" />
           <div v-if="suggestion" class="jc-small jc-muted mt-8">读到正文 {{ suggestion.chars }} 字{{ suggestion.source === 'llm' ? '，标题、摘要、标签和分类由 AI 整理，请核对' : '' }}：{{ suggestion.preview.slice(0, 80) }}…</div>
         </template>
-        <p v-if="reading" class="jc-muted" role="status">正在读取正文和分类建议…</p>
+        <p v-if="reading" class="jc-muted" role="status">正在提取正文并匹配分类…</p>
+        <div v-else-if="uploadProblem" class="upload-problem" role="alert" data-audit-private>
+          <span>{{ uploadProblem }}</span>
+          <el-button v-if="canRetryPreview" type="primary" plain size="small" @click="onPick(file)">重新读取</el-button>
+        </div>
         <KbDocForm :disabled="busy" :allow-private="editing && doc?.visibility === 'private'" v-if="editing || suggestion" v-model="form" class="mt-16" :tree="tree" :meta="meta" :suggestion="suggestion" :roles="myRoles" />
         <template #footer>
           <el-button :disabled="busy" @click="formDlg = false">取消</el-button>
@@ -233,13 +240,15 @@
 
 <script setup>
 import { deleteRecord, rowDeletion } from '@/composables/useRecordDeletion'
-import { computed, defineComponent, h, nextTick, onMounted, ref, resolveComponent } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, resolveComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { openFile } from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { date, datetime } from '@/utils/format'
 import KbDocForm from '@/components/KbDocForm.vue'
+import KnowledgeShare from '@/components/KnowledgeShare.vue'
+import { Connection } from '@element-plus/icons-vue'
 import { EditPen, Files, FolderOpened, Grid, List, Plus, Search, Upload } from '@element-plus/icons-vue'
 import DocumentGallery from './kb/DocumentGallery.vue'
 import EntryEditor from './kb/EntryEditor.vue'
@@ -463,27 +472,59 @@ const editing = ref(false)
 const uploader = ref()
 const file = ref(null)
 const suggestion = ref(null), reading = ref(false)
+const uploadProblem = ref(''), canRetryPreview = ref(false)
+const uploadLimit = 50 * 1024 * 1024
+const uploadConfig = { timeout: 270000, silent: true }
+let previewController = null
+function closeUpload() {
+  previewController?.abort()
+  previewController = null
+  file.value = null
+  reading.value = canRetryPreview.value = false
+  suggestion.value = null
+  uploadProblem.value = ''
+}
+onBeforeUnmount(closeUpload)
 const blank = () => ({ title: '', category: '', subcategory: '', tags: [], summary: '',
   visibility: 'dept', visible_depts: selectedDepartment() ? [selectedDepartment()] : [], visible_roles: [] })
 const form = ref(blank())
 function openUpload(cat = null, sub = null) {
+  closeUpload()
   editing.value = false
-  file.value = null
-  reading.value = false
-  suggestion.value = null
   form.value = { ...blank(), category: cat || '', subcategory: sub || '' }
   formDlg.value = true
 }
 async function onPick(f) {
-  file.value = f
-  suggestion.value = null
-  reading.value = !!f
+  closeUpload()
   if (!f) return
+  file.value = f
+  if (f.size > uploadLimit) {
+    uploadProblem.value = '文件超过 50 MB，请拆分后重新选择。'
+    return
+  }
+  const controller = new AbortController()
+  previewController = controller
+  reading.value = true
   let s
-  try { s = await api.upload('/kb/suggest', f) }
-  catch { return }
-  finally { if (file.value === f) reading.value = false }
-  if (file.value !== f || !formDlg.value || editing.value) return
+  try {
+    s = await api.upload('/kb/suggest', f, {}, { ...uploadConfig, signal:controller.signal })
+  } catch (e) {
+    if (controller.signal.aborted || e.staleSession || !formDlg.value || editing.value) return
+    if (e.message?.includes('员工个人信息')) {
+      uploadProblem.value = '发现疑似个人档案或证件信息，请将资料脱敏后重新选择。'
+    } else {
+      canRetryPreview.value = true
+      uploadProblem.value = e.message?.includes('超时') ? '读取超时，文件已保留，可直接重试。' :
+        (e.message || '预读未完成，请重新读取或更换文件。')
+    }
+    return
+  } finally {
+    if (previewController === controller) {
+      previewController = null
+      reading.value = false
+    }
+  }
+  if (controller.signal.aborted || file.value !== f || !formDlg.value || editing.value) return
   form.value = { ...blank(), category: category.value || '', subcategory: subcategory.value || '' }
   suggestion.value = s
   form.value.title = s.title
@@ -495,9 +536,8 @@ async function onPick(f) {
   }
 }
 function openEdit() {
+  closeUpload()
   editing.value = true
-  reading.value = false
-  suggestion.value = null
   const d = doc.value
   form.value = { title: d.title, category: d.category, subcategory: d.subcategory || '', tags: [...d.tags], summary: d.summary || '',
     ...documentScope(meta.value, d.visibility === 'private' ? d : { visible_depts: [d.department_code] }) }
@@ -514,8 +554,9 @@ async function submitForm() {
       d = await api.put(`/kb/docs/${doc.value.id}`, form.value)
     } else {
       const f = form.value
+      uploadProblem.value = ''
       try {
-        d = await api.upload('/kb/docs', file.value, { ...f, tags: f.tags.join(','), visible_depts: f.visible_depts.join(','), visible_roles: f.visible_roles.join(',') }, { silent: true })
+        d = await api.upload('/kb/docs', file.value, { ...f, tags: f.tags.join(','), visible_depts: f.visible_depts.join(','), visible_roles: f.visible_roles.join(',') }, uploadConfig)
       } catch (e) {
         if (e.data?.doc_id) {
           if (uploader.value?.count > 1) {
@@ -526,7 +567,9 @@ async function submitForm() {
           formDlg.value = false
           return openDoc(e.data.doc_id)
         }
-        ElMessage.error(e.message)
+        if (!e.staleSession) uploadProblem.value = e.message?.includes('超时')
+          ? '提交超时，文件和表单已保留。请先到「我上传的文档」检查提交结果。'
+          : (e.message || '提交未完成，请核对后重试。')
         return
       }
       if (uploader.value?.advance()) {
@@ -560,7 +603,7 @@ async function uploadVersion() {
       ElMessage.warning('文档已变化，请核对当前版本后再上传')
       return
     }
-    const d = await api.upload('/kb/docs/' + versionTarget + '/version', versionFile.value)
+    const d = await api.upload('/kb/docs/' + versionTarget + '/version', versionFile.value, {}, { timeout: uploadConfig.timeout })
     const more = versions.value?.advance()
     if (!more || !d.can_new_version) versionOpen.value = false
     ElMessage.success(d.status === 'published' ? '已更新为 ' + d.version : d.version + ' 已提交审核')
@@ -639,6 +682,8 @@ onMounted(() => reload(true))
 </script>
 
 <style scoped>
+.upload-problem { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; margin-top:12px; padding:10px 12px; color:#864316; border:1px solid #efdbc3; background:#fff9f1; border-radius:10px; font-size:13px; line-height:1.6; }
+.upload-problem > span { flex:1 1 190px; overflow-wrap:anywhere; }
 .kb-page {
   --jc-line: #dde1e7; --jc-line-2: #ebedf1; --jc-surface-2: #f5f7f9;
   background: #f8f9fb; min-height: calc(100dvh - var(--jc-header-h)); color: #1d2939;
@@ -650,7 +695,8 @@ onMounted(() => reload(true))
 .titlebar { margin-bottom: 14px; flex-wrap: wrap; }
 .titlebar h1 { font-size: 24px; letter-spacing: .02em; line-height: 1.35; margin: 0; }
 .total, .result-count, .filters button { font-size: 13px; color: #647187; }
-.create { margin-left: auto; }
+.create { margin-left: auto; flex-wrap: wrap; }
+.create .share-entry { color:var(--jc-brand); border-color:#c9d4ed; background:#f2f5fd; }
 .create .el-button { margin: 0; border-radius: 9px; height: 36px; }
 .kb-page :deep(.el-tabs__nav-wrap::after) { height: 1px; background: var(--jc-line); }
 .tools { justify-content: space-between; padding-top: 2px; gap: 14px; }
@@ -693,6 +739,12 @@ onMounted(() => reload(true))
 .rail em { color: #687588; font-size: 12px; font-style: normal; }
 .fulltext { white-space: pre-wrap; }
 .preview, .hit { overflow-wrap: anywhere; }
+@container (max-width: 398px) {
+  .create { margin-left:0; width:100%; }
+  .create .el-button { flex:1 1 auto; padding-inline:4px!important; }
+  .create :deep(.el-button .el-icon) { display:none; }
+  .create :deep(.el-button span) { margin-left:0; }
+}
 @container (max-width: 870px) {
   .modes button { padding: 7px 10px; }
   .modes button span { display: none; }

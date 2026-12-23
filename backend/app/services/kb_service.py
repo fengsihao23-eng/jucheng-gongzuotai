@@ -191,6 +191,11 @@ def can_review(db: Session, viewer, category: str) -> bool:
     return bool(set(viewer.role_codes) & set(_reviewer_roles(db, category)))
 
 
+def will_publish_upload(db, viewer, category, *, publishing=False):
+    from app.services import kb_policy
+    return not kb_policy.enabled(db, publishing=publishing) or can_review(db, viewer, category)
+
+
 def _scope_rows(db, viewer, dept_code=None, *, published=True):
     d = KbDocument
     query = select(d.id, d.title, d.source, d.category, d.subcategory, d.visibility, d.visible_depts,
@@ -787,6 +792,7 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     import hashlib
 
     kb_privacy.check(filename, title, summary, tags)
+    kb_privacy.check_embedded(data, filename)
     content = (content or "").strip()
     if content:
         if len(re.sub(r"\s", "", content)) < 10:
@@ -796,9 +802,14 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     kb_privacy.check(content)
     sha = hashlib.sha256(data).hexdigest()
     owner = owner or viewer
+    # Retries may arrive before the first request commits. Serialize identical captures
+    # for this owner, then recheck duplication subject to the existing visibility rules.
+    if db.get_bind().dialect.name == "postgresql":
+        lock_key = int(hashlib.sha256(f"kb-upload:{owner.id}:{sha}".encode()).hexdigest()[:15], 16)
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
     old = None
     if replace_doc_id:
-        old = db.get(KbDocument, replace_doc_id)
+        old = db.get(KbDocument, replace_doc_id, with_for_update=True, populate_existing=True)
         if old is None or not can_view(db, viewer, old):
             raise not_found("知识库文档")
         if old.source != "upload":
@@ -838,7 +849,7 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
         visibility, depts, roles = _space(db, owner, visibility, visible_depts, visible_roles)
         if depts:
             kb_scope.select_department(db, viewer, depts[0])
-    publish = can_review(db, viewer, category)
+    publish = will_publish_upload(db, viewer, category, publishing=True)
     now = utcnow()
 
     sid = old.source_doc_id if old is not None else f"up-{uuid.uuid4().hex[:16]}"
@@ -853,7 +864,7 @@ def upload_document(db: Session, viewer, *, data: bytes, filename: str, title: s
     d.visibility, d.visible_depts, d.visible_roles = visibility, depts, roles
     d.content_text, d.file_id, d.sha256, d.version = content, f.id, sha, f"v{f.version}"
     d.status = "published" if publish else "pending"
-    d.reviewer_id, d.reviewed_at = (viewer.id, now) if publish else (None, None)
+    d.reviewer_id, d.reviewed_at = (viewer.id, now) if can_review(db, viewer, category) else (None, None)
     d.review_note = None
     d.source_updated_at = d.updated_at = now
     db.flush()
@@ -891,8 +902,12 @@ def update_meta(db: Session, viewer, doc_id: int, **fields) -> KbDocument:
     moved = category != d.category
     d.category, d.subcategory = category, subcategory or None
     if d.status == "rejected" or (moved and d.status == "published" and not can_review(db, viewer, category)):
-        d.status, d.reviewer_id, d.reviewed_at = "pending", None, None  # 驳回后修改即重新提交
-        _notify_reviewers(db, d, viewer.user.name)
+        direct = d.source == "upload" and will_publish_upload(db, viewer, category, publishing=True)
+        if direct:
+            kb_privacy.check(d.title, d.content_text, d.summary, d.tags)
+        d.status, d.reviewer_id, d.reviewed_at = "published" if direct else "pending", None, None
+        if not direct:
+            _notify_reviewers(db, d, viewer.user.name)
     d.updated_at = utcnow()
     db.flush()
     invalidate_index()
