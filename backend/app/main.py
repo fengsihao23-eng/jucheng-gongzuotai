@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import BASE_DIR, settings
-from app.core.response import BizError, trace_id_var
+from app.core.response import BizError, not_found, trace_id_var
 from app.core.security import create_jwt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -157,5 +157,8 @@ if _DIST.exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
+        # Missing or retired API endpoints must not return a successful HTML document.
+        if full_path.startswith("api/"):
+            raise not_found("接口")
         f = _DIST / full_path
         return FileResponse(f if full_path and f.is_file() and Path(f).resolve().is_relative_to(_DIST) else _DIST / "index.html")
