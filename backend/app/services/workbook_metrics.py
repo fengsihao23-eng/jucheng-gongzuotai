@@ -61,6 +61,11 @@ ACTUAL_RECEIPT = re.compile(
     r"零星(?:回|收)款|回款已完成|计划外回款"
 )
 PROGRESS_SEPARATOR = r"[;；。\n、]|(?<!\d)[,，]|[,，](?!\d{3}(?!\d))"
+REMAINING_BALANCE = re.compile(
+    rf"({MONEY}(?:[ \t]*[（(][^()（）\n]*[）)])?)[ \t]*"
+    r"(?=(?:剩余|其余)(?:未(?:实际)?(?:回款|收款|到账)|"
+    r"(?:款项?|余额|尾款|部分|金额)(?:尚未|暂未|未|待|计划|预计)))"
+)
 CLUE_DATE = re.compile(
     r"(?<!\d)(?:(?:(20\d{2})年)?(\d{1,2})月(\d{1,2})(?:日|号)|"
     r"(?:(20\d{2})[-/])?(\d{1,2})[-/](\d{1,2}))(?!\d)"
@@ -142,6 +147,9 @@ def _progress_evidence(text, period, confirmed, note):
     clue_events, clues = [], []
     # Keep an adjacent amount label with its dated receipt, e.g. “已入账，实收金额…”.
     remark = re.sub(r"[,，][ \t]*(?=(?:实收(?:金额)?|到账金额|入账金额|回款金额|收款金额|金额)[：:\s¥￥]*\d)", "", text or "")
+    # The same cell can report cash received and an unpaid balance. Preserve
+    # the first clause and keep the remaining balance out of receipt matching.
+    remark = REMAINING_BALANCE.sub(r"\1；", remark)
     for clause in re.split(PROGRESS_SEPARATOR, remark):
         part = source.layout.norm(clause)
         if FORECAST.search(part):
@@ -218,7 +226,7 @@ def _uncovered(rows, confirmed):
     return unmatched
 
 
-def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
+def _progress_claims(sheet, row, col, period, confirmed, note_col):
     number = row["row"]
     text = sheet.display(number, col)
     numeric = source.number(sheet.value(number, col))
@@ -237,7 +245,11 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
             when, value = clues[0]
             if value == Decimal(confirmed[0]["amount"]) and (not when or when == confirmed[0]["date"]):
                 events, clues = [(confirmed[0]["date"], value)], []
-    matches = review.match(events + clues, bank_rows)
+    return events, clues
+
+
+def _matched_progress(wb, sheet, row, col, period, original, events, clues, candidates, claims):
+    matches = [rows[0] if len(rows) == 1 and claims[rows[0]] == 1 else None for rows in candidates]
     payments, evidence = [], {}
     for index, (clue, bank) in enumerate(zip(events + clues, matches)):
         if bank:
@@ -247,10 +259,13 @@ def _read_progress(wb, sheet, row, col, period, confirmed, bank_rows, note_col):
         elif index < len(events):
             payments.append(clue)
     unresolved = [clue for clue, match in zip(clues, matches[len(events):]) if match is None]
+    if any(claims[receipt] > 1 for rows in candidates[:len(events)] for receipt in rows):
+        # A subtotal can agree even if two rows claim the same bank receipt.
+        unresolved.append((None, None))
     progress = list(_receipt_rows(wb, sheet, row, col, period, payments, evidence=evidence))
     for item in progress:
         if not item["date"]:
-            proofs = [r for r in confirmed if _matching_receipt(item, r)]
+            proofs = [r for r in original if _matching_receipt(item, r)]
             if len(proofs) == 1:
                 proof = proofs[0]
                 item["date"] = item["date_value"] = proof["date"]
@@ -412,27 +427,46 @@ def _verified_subtotal(rows, sheet, removed):
     return {"count": len(seen), "bank_count": bank_count} if seen else None
 
 
-def _collection_month(wb, sheet, col, period, bank_rows, names, decisions):
-    totals = _receipt_totals(sheet, col)
-    independent = _corroborated_receipts(wb, sheet, col, period)
-    note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile)["note"]
-    groups, disputes = [], {}
-    for row in sheet.source_items:
-        name = source.layout.norm(row["name"])
-        bank = bank_rows.get((period, name), []) if names[name] == 1 else []
-        original = independent.get(row["row"], [])
-        progress, unresolved = _read_progress(wb, sheet, row, col, period, original, bank, note_col)
-        matched = [r for r in progress if r["receipt_evidence"] == "bank"]
-        confirmed = matched + _uncovered(original, matched)
-        if dispute := _receipt_conflict(sheet, row, col, progress, original):
-            disputes[row["row"]] = dispute
-        groups.append((row, progress, unresolved, confirmed))
+def _receipt_progress(wb, columns, period, bank_rows, names):
+    bank = review.project_receipts(period, bank_rows, names)
+    claims = Counter()
+    prepared = {}
+    for sheet, cols in columns.items():
+        if len(cols) != 1:
+            continue
+        col = cols[0]
+        independent = _corroborated_receipts(wb, sheet, col, period)
+        note_col = source.layout.contract_trailing_columns(sheet.source, sheet.profile)["note"]
+        inputs = []
+        for row in sheet.source_items:
+            original = independent.get(row["row"], [])
+            events, clues = _progress_claims(sheet, row, col, period, original, note_col)
+            bank_rows_for_project = bank.get(source.layout.norm(row["name"]), ())
+            options = [review.candidates(clue, bank_rows_for_project) for clue in events + clues]
+            claims.update(receipt for choices in options for receipt in choices)
+            inputs.append((row, original, events, clues, options))
+        prepared[sheet] = (col, inputs)
 
-    prelim = sum((amount(progress) for _, progress, _, _ in groups), Decimal(0))
-    uncertain = any(unresolved for _, _, unresolved, _ in groups) or len(totals) != 1 or prelim != totals[0][1]
+    groups = {}
+    for sheet, (col, inputs) in prepared.items():
+        rows = []
+        for row, original, events, clues, options in inputs:
+            progress, unresolved = _matched_progress(wb, sheet, row, col, period, original,
+                                                      events, clues, options, claims)
+            matched = [r for r in progress if r["receipt_evidence"] == "bank"]
+            confirmed = matched + _uncovered(original, matched)
+            dispute = _receipt_conflict(sheet, row, col, progress, original)
+            rows.append((row, progress, unresolved, confirmed, dispute))
+        groups[sheet] = rows
+    return groups
+
+
+def _collection_month(wb, sheet, col, period, groups, decisions):
+    totals = _receipt_totals(sheet, col)
+    prelim = sum((amount(progress) for _, progress, _, _, _ in groups), Decimal(0))
+    uncertain = any(unresolved for _, _, unresolved, _, _ in groups) or len(totals) != 1 or prelim != totals[0][1]
     rows, issues = [], []
-    for row, progress, unresolved, confirmed in groups:
-        dispute = disputes.get(row["row"])
+    for row, progress, unresolved, confirmed, dispute in groups:
         needs_review = dispute or unresolved or (uncertain and _uncovered(progress, confirmed))
         if row["row"] not in sheet.removed_rows and needs_review:
             item = _review_row(sheet, row, col, period, progress, confirmed, unresolved, decisions, dispute)
@@ -510,6 +544,7 @@ def collection_periods(wb, *, period=None):
     for month, sheet_columns in columns.items():
         bucket = {"rows": [], "controls": [], "review_items": [], "available": False, "dated": False}
         ready = True
+        groups = _receipt_progress(wb, sheet_columns, month, bank_rows, names)
         for sheet, choices in sheet_columns.items():
             if len(choices) != 1:
                 cells = [source.get_column_letter(col) for col in choices]
@@ -517,8 +552,8 @@ def collection_periods(wb, *, period=None):
                                                            reason="原表存在重复的月度回款进度列", actions=[]))
                 ready = False
                 continue
-            rows, issues, control, sheet_ready, dated = _collection_month(wb, sheet, choices[0], month,
-                                                                          bank_rows, names, decisions)
+            rows, issues, control, sheet_ready, dated = _collection_month(
+                wb, sheet, choices[0], month, groups[sheet], decisions)
             if control:
                 bucket["controls"].append(control)
             bucket["review_items"].extend(issues)

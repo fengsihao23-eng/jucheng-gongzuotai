@@ -15,7 +15,7 @@
     <div v-loading="loading" class="review-body">
       <template v-if="result">
         <div class="review-count jc-small jc-muted">{{ result.pending }} 项待核对 · {{ result.handled }} 项已处理</div>
-        <p v-if="result.pending && !result.can_manage" class="jc-small jc-muted">有全公司经营数据和更正开票与到账权限的账号可以提交核对结果。</p>
+        <p v-if="result.pending && !result.can_manage" class="jc-small jc-muted">请联系有「回款核对管理」权限的同事提交核对结果。</p>
         <el-empty v-if="!result.items.length" description="所选月份没有待处理的核对项" :image-size="76" />
         <article v-for="item in result.items" :key="item.key" class="review-item">
           <div class="review-heading">

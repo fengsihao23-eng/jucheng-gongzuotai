@@ -1,18 +1,25 @@
 """Match recorded receipts against the existing bank journal and retain review decisions."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from decimal import Decimal
 from hashlib import sha256
 import json
+import re
 
 from sqlalchemy import select
 
 from app.core.audit import log_op
+from app.core.permissions import COLLECTION_RECEIPT_REVIEW
 from app.core.response import bad_request, conflict, forbidden, not_found
 from app.core.timeutil import today
 from app.models import FinLedgerEntry, FinLedgerOnlineSource, SysUser, WorkbookCollectionReceiptReview as Review
 from app.services import business_record_access as access, business_workbook as source
 
 BANK_TITLE = "收款记录明细表"
+PAYMENT_SUFFIX = re.compile(
+    r"[-–—_:：·](?:第[一二两三四五六七八九十百\d]+[期笔次]|首期)?"
+    r"(?:维保|维护|运维|服务|终验|初验|验收|进度|结算|设备|安装|集成|质保|履约|预付|合同)?"
+    r"(?:尾款|回款|款项|款)$"
+)
 
 
 def inputs(db, wb, periods):
@@ -63,15 +70,27 @@ def inputs(db, wb, periods):
     return decisions, receipts
 
 
-def match(clues, bank_rows):
-    """Only accept one-to-one matches. A row may never confirm two amount/date clues."""
-    options = []
-    for day, value in clues:
-        options.append([i for i, (when, amount, _) in enumerate(bank_rows)
-                        if (day or value is not None) and (day is None or day == when)
-                        and (value is None or value == amount)])
-    used = Counter(index for choices in options for index in choices)
-    return [bank_rows[choices[0]] if len(choices) == 1 and used[choices[0]] == 1 else None for choices in options]
+def project_receipts(period, bank_rows, project_counts):
+    """Index exact project names and names followed by a bank payment description."""
+    projects = defaultdict(list)
+    for (month, label), receipts in bank_rows.items():
+        if month != period:
+            continue
+        name = label if label in project_counts else PAYMENT_SUFFIX.sub("", label, count=1)
+        if name in project_counts:
+            # A qualified name or a name used on several worksheet rows needs
+            # the exact amount as well as any date stated in the receipt clue.
+            require_amount = name != label or project_counts[name] > 1
+            projects[name].extend((receipt, require_amount) for receipt in receipts)
+    return projects
+
+
+def candidates(clue, bank_rows):
+    day, amount = clue
+    return [receipt for receipt, require_amount in bank_rows
+            if (amount is not None or (day and not require_amount))
+            and (day is None or receipt[0] == day)
+            and (amount is None or receipt[1] == amount)]
 
 
 def issue(kind, sheet, period, cells, evidence, decisions, *, identity="", row=None, **details):
@@ -84,7 +103,9 @@ def issue(kind, sheet, period, cells, evidence, decisions, *, identity="", row=N
 
 
 def can_manage(p):
-    return access.unrestricted(p) and p.can("receivables:correct")
+    return p.has_menu("collections") and (
+        p.can(COLLECTION_RECEIPT_REVIEW) or (access.unrestricted(p) and p.can("receivables:correct"))
+    )
 
 
 def visible(items, allowed):
@@ -135,14 +156,16 @@ def save(db, p, period, key, body, *, ip=None):
     if wb is None:
         raise not_found("回款来源")
     if not can_manage(p):
-        raise forbidden("仅有全公司经营数据和更正开票与到账权限的账号可处理回款核对")
+        raise forbidden("处理回款核对需要回款核对管理权限")
     workbook_metrics.validate_collection_period(period)
     contract_workbook_sync.lock(db, wb.source_key)
     db.refresh(wb)
     if wb.revision != body.revision:
         raise conflict("企微原表已更新，请刷新后重新核对")
     bucket = workbook_metrics.collection_periods(wb, period=period).get(period)
-    item = next((item for item in (bucket["review_items"] if bucket else []) if item["key"] == key), None)
+    allowed = source.collection_row_scope(db, wb, p)
+    items = visible(bucket["review_items"], allowed) if bucket else []
+    item = next((item for item in items if item["key"] == key), None)
     if item is None or item["version"] != body.expected_review_id:
         raise conflict("核对依据或处理状态已更新，请刷新后重试")
 

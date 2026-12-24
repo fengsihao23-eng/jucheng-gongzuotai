@@ -160,8 +160,9 @@ def _workbook_collections(ctx, sales, ids, selected):
     drill = selected.intersection(("board", "performance")) if ctx.all and access.unrestricted(ctx.p) else set()
     manage = "collections" in selected and ctx.p and review.can_manage(ctx.p)
     if manage or drill:
+        allowed = None if access.unrestricted(ctx.p) else {_position(row) for row in rows}
         for month, bucket in workbook_metrics.collection_periods(wb).items():
-            pending = [i for i in bucket["review_items"] if not review.resolved(i)]
+            pending = [i for i in review.visible(bucket["review_items"], allowed) if not review.resolved(i)]
             if drill and not pending and bucket["available"]:
                 metrics = workbook_metrics.collection_metrics(wb, month, end=today(), data=bucket)
                 if metrics["available"] and metrics["rows"]:

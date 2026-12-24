@@ -1,6 +1,6 @@
 """可配置的小项及操作归属；管理页面和运行时共用这份目录。"""
 
-from app.core.permissions import OPERATIONS_FEEDBACK
+from app.core.permissions import COLLECTION_RECEIPT_REVIEW, OPERATIONS_FEEDBACK
 
 OPERATION_SECTIONS = {
     "tasks": "任务情况 / 月度任务 / 当前待办", "team": "项目团队", "competitors": "对手信息",
@@ -24,7 +24,7 @@ BUTTON_MENUS = {
     "market": ["project:key"],
     "reviews": ["review:write"], "intel": ["intel:write"],
     "contracts": ["contracts:write", "contracts:export", "contracts:archive"],
-    "collections": ["collections:request"],
+    "collections": ["collections:request", COLLECTION_RECEIPT_REVIEW],
     "receivables": ["receivables:invoice", "receivables:receipt", "receivables:correct", "receivables:source"],
     "expenses": ["expense:allocate"], "flows": ["flows:import", "flows:match"],
     "journal": ["journal:write"], "finance_data": ["finance:sync", "tax:upload"],
