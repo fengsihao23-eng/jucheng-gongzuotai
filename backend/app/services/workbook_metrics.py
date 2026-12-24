@@ -162,6 +162,12 @@ def _progress_evidence(text, period, confirmed, note):
         when, date_status = _clue_date(part, period)
         if date_status == "other":
             continue
+        # A completed-month clause may itemize the components of a single
+        # deposit. A separate unpaid clause must not prevent matching its sum.
+        if date_status == "missing" and (total := _month_payment(clause, period)) is not None:
+            if total > 0:
+                clues.append((None, total))
+            continue
         remaining = CLUE_DATE.sub("", part)
         amounts = [source.number(value) for value in CLUE_MONEY.findall(remaining)]
         # A bare number can be a shorthand amount or reference. Ask for

@@ -135,7 +135,11 @@ def test_manual_net_receipt_replaces_disputed_cash_and_expires_when_evidence_cha
     assert workbook_metrics.collection_metrics(wb, "2026-12", include_partial=True)["status"] == "review"
 
 
-def test_bank_receipts_reconcile_notes_with_mixed_balances_and_repeated_project_names(monkeypatch):
+@pytest.mark.parametrize("payment_note", [
+    "12月已回款7920元（集成+软件开发）剩余未回款项是维保款，尚未报账",
+    "12月已回款：集成1140元+软件开发6780元；剩余未回款项是维保款，尚未报账",
+])
+def test_bank_receipts_reconcile_notes_with_mixed_balances_and_repeated_project_names(monkeypatch, payment_note):
     from app.services import contract_workbook_layout as layout
 
     wb = workbook(receipt("12月10日已回款100元"), total=100)
@@ -149,7 +153,7 @@ def test_bank_receipts_reconcile_notes_with_mixed_balances_and_repeated_project_
     history["rows"][0]["cells"][11] = "12月回款进度"
     history["rows"][2]["cells"][11] = "已完成12月回款：123元第一期维保款\n12-17"
     history["rows"][4]["cells"][11] = "已完成12月回款：500元终验款；第五期款预计下月到账\n12-22"
-    history["rows"][5]["cells"][11] = "12月已回款7920元（集成+软件开发）剩余未回款项是维保款，尚未报账\n12-15"
+    history["rows"][5]["cells"][11] = payment_note + "\n12-15"
     history["rows"][6]["cells"][11] = "预计回款300元，其余款项尚未到账"
     history["rows"].append({"row": 10, "cells": [None] * 11 + [8543]})
     wb.sheets = [wb.sheets[0], history]
