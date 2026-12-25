@@ -101,11 +101,14 @@ class Settings(BaseSettings):
     assistant_max_turns: int = 80
     assistant_max_tool_calls: int = 256
     assistant_max_output_tokens: int = 8192
+    assistant_max_workers: int = 6
+    assistant_user_max_concurrent: int = 2
     assistant_thinking_level: str = "medium"
     assistant_models: str = ""  # 逗号分隔，空值只启用 LLM_MODEL
+    assistant_fallback_model: str = "deepseek-v4.1-flash-1214"
     assistant_sandbox_enabled: bool = False
     assistant_office_image: str = "jucheng-office-preview:1.0.0"
-    assistant_sandbox_image: str = "jucheng-xiaoju-workspace:1.3.0"
+    assistant_sandbox_image: str = "jucheng-xiaoju-workspace:2.0.0"
     assistant_workspace_root: Path | None = None
     assistant_workspace_volume: str = ""  # Docker volume-subpath，仅挂载当前账号当前会话
     assistant_sandbox_timeout_seconds: int = 90
