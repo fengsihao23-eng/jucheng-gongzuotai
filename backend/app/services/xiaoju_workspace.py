@@ -1,9 +1,11 @@
 """Pi 原生工具运行于无网络、无密钥的独立 Docker 容器。"""
 import json
+import logging
 import os
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
@@ -12,13 +14,105 @@ from app.core.config import settings
 from app.core.response import bad_request, forbidden, not_found
 from app.services import xiaoju_sessions as sessions
 
+log = logging.getLogger("xiaoju.workspace")
+
 TOOLS = {"read", "write", "edit", "bash", "grep", "find", "ls"}
 MAX_FILE = 50 * 1024 * 1024
 MAX_WORKSPACE = 200 * 1024 * 1024
+FALLBACK_SANDBOX_IMAGE = "jucheng-xiaoju-workspace:1.3.0"
+IMAGE_PROBE_TTL_SECONDS = 30.0
+
+_V2_PACKAGES = [
+    "python3", "pandas", "numpy", "matplotlib", "pypdf", "openpyxl",
+    "python-docx", "pillow", "chardet", "python-pptx", "PyMuPDF", "pdfplumber", "fonts-noto-cjk",
+]
+_V1_PACKAGES = ["python3", "openpyxl", "python-docx", "pillow"]
+
+_probe_lock = threading.Lock()
+_probe_cache: dict[str, tuple[float, str, dict]] = {}
 
 
 class WorkspaceLimit(ValueError):
     pass
+
+
+def clear_image_cache() -> None:
+    """清除沙箱镜像能力探针缓存（便于测试或镜像升级后立即生效）。"""
+    with _probe_lock:
+        _probe_cache.clear()
+
+
+def _image_exists(image: str) -> bool:
+    if not image or not shutil.which("docker"):
+        return False
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, timeout=5,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _image_version(image: str) -> str:
+    _, _, tag = image.rpartition(":")
+    return tag if ":" in image and tag else "unknown"
+
+
+def _packages_for_image(image: str) -> list[str]:
+    version = _image_version(image)
+    if version.startswith("2.") or version == "latest":
+        return list(_V2_PACKAGES)
+    return list(_V1_PACKAGES)
+
+
+def resolve_sandbox_image(*, force_refresh: bool = False) -> tuple[str, dict]:
+    """探测宿主机沙箱镜像：优先使用配置镜像（默认 v2.0.0），未构建时优雅回退至 v1.3.0。"""
+    configured = (settings.assistant_sandbox_image or "jucheng-xiaoju-workspace:2.0.0").strip()
+    docker_ok = bool(shutil.which("docker"))
+    cache_key = f"{int(settings.assistant_sandbox_enabled)}:{int(docker_ok)}:{configured}"
+    now = time.monotonic()
+    if not force_refresh:
+        with _probe_lock:
+            cached = _probe_cache.get(cache_key)
+            if cached and now - cached[0] < IMAGE_PROBE_TTL_SECONDS:
+                return cached[1], dict(cached[2])
+
+    active = configured
+    fallback = False
+    image_present = False
+
+    if docker_ok:
+        if _image_exists(configured):
+            image_present = True
+        elif configured != FALLBACK_SANDBOX_IMAGE and _image_exists(FALLBACK_SANDBOX_IMAGE):
+            active = FALLBACK_SANDBOX_IMAGE
+            fallback = True
+            image_present = True
+            log.warning("沙箱镜像 %s 尚未构建，已自动降级使用兼容镜像 %s", configured, active)
+
+    version = _image_version(active)
+    info = {
+        "enabled": bool(settings.assistant_sandbox_enabled),
+        "docker_available": docker_ok,
+        "configured_image": configured,
+        "active_image": active,
+        "fallback": fallback,
+        "image_present": image_present,
+        "version": version,
+        "cjk_fonts": version.startswith("2.") or version == "latest",
+        "packages": _packages_for_image(active),
+    }
+    with _probe_lock:
+        _probe_cache[cache_key] = (now, active, info)
+    return active, dict(info)
+
+
+def capabilities(*, force_refresh: bool = False) -> dict:
+    """返回当前沙箱镜像与运行能力探针结果。"""
+    _, info = resolve_sandbox_image(force_refresh=force_refresh)
+    return info
 
 
 def over_limit(path):
@@ -101,15 +195,19 @@ def execute(user_id, session_id, tool, args, task_id=""):
     if tool not in TOOLS or not isinstance(args, dict):
         raise bad_request("未知的工作文件工具")
     prepare(user_id, session_id)
+    active_image, image_info = resolve_sandbox_image()
     container = "xiaoju-" + uuid.uuid4().hex
     uid, gid = (10001, 10001) if os.geteuid() == 0 else (os.getuid(), os.getgid())
+    # v2.0 镜像内置 pandas/matplotlib，预留 512MB 内存上限避免图表渲染 OOM，仍严守无网络与只读根文件系统。
+    mem_limit = "512m" if image_info.get("cjk_fonts") else "384m"
     command = ["docker", "run", "--rm", "--name", container, "--network", "none", "--read-only",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
-               "--cpus", "1", "--memory", "384m", "--memory-swap", "384m", "--pids-limit", "64",
+               "--cpus", "1", "--memory", mem_limit, "--memory-swap", mem_limit, "--pids-limit", "64",
                "--ulimit", f"fsize={MAX_FILE}:{MAX_FILE}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
                "--mount", _mount(user_id, session_id), "--workdir", "/workspace", "--env", "HOME=/tmp",
+               "--env", "MPLCONFIGDIR=/tmp/.matplotlib", "--env", "FONTCONFIG_CACHE=/tmp/.fontconfig",
                "--env", "PI_OFFLINE=1", "--label", "jucheng.xiaoju=true", "--label", f"jucheng.task={task_id}",
-               "-i", settings.assistant_sandbox_image, "node", "/runtime/workspace.mjs"]
+               "-i", active_image, "node", "/runtime/workspace.mjs"]
     # 容器文件系统中没有 API 配置、数据库凭证、Docker socket 或其他员工工作文件。
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
