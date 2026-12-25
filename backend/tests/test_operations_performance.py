@@ -214,10 +214,11 @@ def test_data_sync_jobs_use_two_hour_slots_and_skip_duplicate_fetches(db, monkey
             "receivables_source_sync", "wecom_module_sync", "wecom_addressbook_sync", "lemoncloud_sync"} <= sync_jobs.keys()
     assert registry.JOBS["notify_retry"].automatic_sync is False and registry.JOBS["oa_journal_sync"].cron is None
     start = datetime(2026, 12, 3, 22, 0, tzinfo=TZ)
-    for job in sync_jobs.values():
+    for name, job in sync_jobs.items():
         trigger = CronTrigger(timezone=TZ, **job.cron)
         first = trigger.get_next_fire_time(None, start)
-        assert trigger.get_next_fire_time(first, first) - first == timedelta(hours=2)
+        expected = timedelta(minutes=5) if name == "operations_daily_income_retry" else timedelta(hours=2)
+        assert trigger.get_next_fire_time(first, first) - first == expected
     assert next_sync_at(start + timedelta(minutes=45, seconds=1), 45).hour == 0
 
     calls = []

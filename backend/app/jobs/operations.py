@@ -153,7 +153,8 @@ def sync_daily_income(db, params):
     return operations_daily_income.scheduled(db)
 
 
-@job("operations_daily_income_retry", "日收入同步重试", {"minute": "*/5"}, "每 5 分钟检查待重试的日收入同步")
+@job("operations_daily_income_retry", "日收入同步重试", {"minute": "*/5"}, "每 5 分钟检查待重试的日收入同步",
+     automatic_sync=True)
 def retry_daily_income(db, params):
     from app.services import operations_daily_income
 
