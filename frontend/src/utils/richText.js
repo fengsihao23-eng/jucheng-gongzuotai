@@ -53,6 +53,9 @@ export function richText(text) {
 
 // 图表明细、复制和文件导出复用同一组类目与系列。空白值始终保留为空。
 export function artifactTable(art) {
+  if (art.type === 'html') {
+    return { header: ['项目', '说明'], rows: [['交互简报', art.title || 'HTML 简报']] }
+  }
   if (art.type === 'chart') {
     const series = art.series || []
     const unit = art.unit ? '（' + art.unit + '）' : ''
@@ -66,6 +69,53 @@ export function artifactTable(art) {
     header: columns.map(c => c.title),
     rows: (art.rows || []).map(r => columns.map(c => r[c.key] ?? '')),
   }
+}
+
+// 将 Markdown 回复清洗为适合语音朗读的简洁纯文本，跳过冗长代码块与链接语法。
+export function plainSpeechText(text) {
+  return String(text ?? '')
+    .replace(/```[\s\S]*?```/g, '，此处包含一段代码示例，')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/[*_~>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function downloadHtmlFile(title, html) {
+  const safeName = String(title || '小聚交互简报').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)
+  const blob = new Blob([String(html || '')], { type: 'text/html;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = safeName + '.html'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 2500)
+}
+
+export function printHtmlDocument(title, html) {
+  // 严守零 XSS 红线：不在同源新标签页执行外部/模型 HTML；
+  // 通过一次性 opaque-origin 隐藏沙箱 iframe（不含 allow-same-origin）安全触发系统打印 / 导出 PDF。
+  const content = String(html || '')
+  const printTrigger = '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},260);});<\/script>'
+  const srcdoc = /<\/body>/i.test(content)
+    ? content.replace(/<\/body>/i, printTrigger + '</body>')
+    : `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escape(title || '交互简报')}</title></head><body>${content}${printTrigger}</body></html>`
+  const frame = document.createElement('iframe')
+  frame.setAttribute('sandbox', 'allow-scripts allow-modals')
+  frame.setAttribute('referrerpolicy', 'no-referrer')
+  frame.setAttribute('aria-hidden', 'true')
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;'
+  frame.srcdoc = srcdoc
+  document.body.appendChild(frame)
+  setTimeout(() => {
+    try { frame.remove() } catch { /* ignore */ }
+  }, 60000)
+  return 'sandbox-print'
 }
 
 // 用户资料中的公式按原文传给表格软件，保留普通负数。复制到剪贴板时也要处理表头和制表符。
@@ -85,6 +135,12 @@ export function reportMarkdown(text, artifacts) {
   const row = list => '| ' + list.map(escapeCell).join(' | ') + ' |'
   const parts = [text]
   for (const art of artifacts || []) {
+    if (art.type === 'html') {
+      parts.push('## ' + escapeCell(art.title || 'HTML 交互简报'))
+      if (art.subtitle) parts.push(escapeCell(art.subtitle))
+      parts.push('> （含交互式 HTML 简报，可在小聚预览栏查看或导出独立网页）')
+      continue
+    }
     const { header, rows } = artifactTable(art)
     parts.push('## ' + escapeCell(art.title))
     if (art.subtitle) parts.push(escapeCell(art.subtitle))

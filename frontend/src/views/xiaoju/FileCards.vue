@@ -1,8 +1,11 @@
 <template>
   <div v-if="files?.length" class="files" :class="{ small, right }">
-    <div v-for="file in files" :key="file.key" class="file-card">
+    <div v-for="file in files" :key="file.key" class="file-card" :class="{ 'is-img': isImageFile(file) && file.preview_url }">
       <button type="button" class="open-file" :aria-label="'预览 ' + file.filename" :title="'预览 ' + file.filename" @click="x.openPreview(file)">
-        <span class="doc-icon" :class="fileType(file.filename)" aria-hidden="true">
+        <span v-if="isImageFile(file) && file.preview_url" class="img-thumb">
+          <img :src="file.preview_url" :alt="file.filename" />
+        </span>
+        <span v-else class="doc-icon" :class="fileType(file.filename)" aria-hidden="true">
           <svg width="29" height="34" viewBox="0 0 29 34" fill="none">
             <path d="M6 1h11l9 9v19a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3Z" fill="currentColor" opacity=".12"/>
             <path d="M17 1v7a2 2 0 0 0 2 2h7Z" fill="currentColor" opacity=".5"/>
@@ -23,7 +26,7 @@
 <script setup>
 import { inject } from 'vue'
 import { Download } from '@element-plus/icons-vue'
-import { fileType, fileSize } from '@/composables/useXiaojuFiles'
+import { fileType, fileSize, isImageFile } from '@/composables/useXiaojuFiles'
 defineProps({ files: Array, small: Boolean, right: Boolean })
 const x = inject('xiaoju')
 </script>
@@ -38,6 +41,21 @@ button { display: flex; align-items: center; color: inherit; border: 0; backgrou
 .get-file { flex-shrink: 0; justify-content: center; width: 32px; height: 32px; color: var(--jc-ink-3); border-radius: 8px; }
 .get-file:hover { background: #eef2fa; color: var(--jc-brand); }
 .doc-icon { position: relative; display: grid; align-items: center; justify-items: center; flex-shrink: 0; color: #47659d; }
+.img-thumb {
+  flex-shrink: 0;
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--jc-line-2);
+  background: var(--jc-surface-2);
+}
+.img-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .doc-icon em { position: absolute; top: 15px; padding: 2px 3px; color: white; background: #47659d; border-radius: 3px; font: 700 9px/1.1 system-ui; }
 .doc-icon:is(.XLSX,.XLS,.CSV,.TSV) { color: #21815c; }
 .doc-icon:is(.XLSX,.XLS,.CSV,.TSV) em { background: #21815c; }

@@ -1,8 +1,55 @@
 <!-- 小聚旗舰输入框：自动增高、拖拽/粘贴文件、中文语音输入、7 款旗舰模型与思考深度、发送/停止。Enter 发送，Shift+Enter 换行。 -->
 <template>
   <form class="composer" :class="{ drag, large: hero, recording: voice.listening.value }" @submit.prevent="send" @dragover.prevent="drag = true" @dragleave.self="drag = false" @drop.prevent="onDrop">
+    <!-- U15 · `/` 斜杠快捷指令菜单 -->
+    <div v-if="slashOpen" class="slash-menu" role="listbox" aria-label="快捷指令菜单">
+      <div class="slash-hd">
+        <span class="slash-title">斜杠快捷指令</span>
+        <div class="slash-cats">
+          <button
+            v-for="cat in slashCategories"
+            :key="cat"
+            type="button"
+            class="slash-cat"
+            :class="{ on: slashCat === cat }"
+            @mousedown.prevent="slashCat = cat; slashIndex = 0"
+          >{{ cat }}</button>
+        </div>
+        <button type="button" class="slash-mgr-btn" @mousedown.prevent="slashManagerOpen = true">
+          管理我的指令
+        </button>
+      </div>
+      <div class="slash-items">
+        <button
+          v-for="(item, idx) in filteredSlash"
+          :key="item.id"
+          type="button"
+          role="option"
+          class="slash-item"
+          :class="{ active: idx === slashIndex }"
+          :aria-selected="idx === slashIndex"
+          @mouseenter="slashIndex = idx"
+          @mousedown.prevent="applySlash(item)"
+        >
+          <code class="sl-cmd">{{ item.trigger }}</code>
+          <span class="sl-main">
+            <b>{{ item.title }}</b>
+            <small>{{ item.prompt }}</small>
+          </span>
+          <span class="sl-cat">{{ item.category }}</span>
+        </button>
+        <p v-if="!filteredSlash.length" class="slash-empty">没有匹配的快捷指令，可点击右上角「管理我的指令」新建。</p>
+      </div>
+      <div class="slash-ft">
+        <span>↑↓ 选择 · Enter 填充 · Esc 关闭</span>
+      </div>
+    </div>
+
+    <!-- U12 · 录音动态声波 / 时长倒计时 / 静音检测 / 自动发送开关 -->
     <div v-if="voice.busy.value" class="voice-bar" role="status" aria-live="polite">
-      <span v-if="voice.listening.value" class="voice-waves" aria-hidden="true"><i /><i /><i /><i /></span>
+      <span v-if="voice.listening.value" class="voice-waves dynamic" aria-hidden="true">
+        <i v-for="(lvl, idx) in voice.waveBars.value" :key="idx" :style="{ height: Math.max(4, Math.round(lvl * 18)) + 'px' }" />
+      </span>
       <i v-else class="spin" aria-hidden="true" />
       <span class="voice-text">
         <template v-if="voice.status.value === 'starting'">正在启用麦克风…</template>
@@ -10,10 +57,20 @@
         <template v-else-if="voice.interimText.value">{{ voice.interimText.value }}</template>
         <template v-else>录音中 {{ formatDuration(voice.durationSec.value) }}</template>
       </span>
+      <span v-if="voice.listening.value" class="voice-countdown jc-num" :class="{ urgent: voice.remainingSec.value <= 10 }">
+        剩余 {{ voice.remainingSec.value }}s
+      </span>
       <button type="button" class="voice-cancel" aria-label="取消语音输入" @click="voice.cancel">取消</button>
       <button v-if="voice.listening.value" type="button" class="voice-done" aria-label="完成语音" @click="stopVoice">完成</button>
     </div>
-    <small v-if="voice.listening.value && !voice.interimText.value" class="voice-help">最长 {{ voice.limit.value }} 秒 · 转写后请核对，不会自动发送</small>
+    <div v-if="voice.listening.value" class="voice-meta-row">
+      <small v-if="voice.silenceHint.value" class="voice-silence">{{ voice.silenceHint.value }}</small>
+      <small v-else class="voice-help">最长 {{ voice.limit.value }} 秒 · {{ voiceAutoSend ? '转写后将自动发送' : '转写后先填入输入框编辑' }}</small>
+      <label class="voice-auto-toggle">
+        <input v-model="voiceAutoSend" type="checkbox" />
+        <span>转写后自动发送</span>
+      </label>
+    </div>
     <div v-if="voice.errorMessage.value" class="voice-notice" role="alert">
       <span>{{ voice.errorMessage.value }}</span>
       <button type="button" aria-label="关闭语音提示" @click="voice.cancel">×</button>
@@ -23,6 +80,7 @@
       </div>
     </div>
     <input v-if="voice.errorMessage.value && voice.canImport.value" ref="audioFile" type="file" multiple accept="audio/*" hidden aria-label="选择录音文件" @change="chooseAudio" />
+    <input ref="imageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden aria-label="选择图片" @change="chooseImages" />
 
     <div v-if="x.reference" class="citation">
       <button type="button" @click="x.openPreview(x.reference.file)">引用 · {{ x.reference.file.filename }} {{ x.reference.location }}</button>
@@ -35,8 +93,19 @@
         <button v-if="item.error" type="button" aria-label="移除失败文件" @click="x.uploads.splice(i,1)">×</button>
       </div>
     </div>
-    <div v-if="attachments.length" class="files">
-      <span v-for="f in attachments" :key="f.id" class="file">
+    <!-- U11 · 图片缩略图附件网格 + 普通文件附件条 -->
+    <div v-if="imageAttachments.length" class="img-strip" aria-label="已添加图片">
+      <div v-for="img in imageAttachments" :key="img.id" class="img-tile">
+        <button type="button" class="img-open" :title="'预览图片 ' + img.filename" @click="x.openPreview(uploadFile(img))">
+          <img v-if="img.preview_url" :src="img.preview_url" :alt="img.filename" />
+          <span v-else class="img-fallback">{{ img.filename }}</span>
+        </button>
+        <span class="img-name" :title="img.filename">{{ img.filename }}</span>
+        <button type="button" class="img-del" title="移除图片" aria-label="移除图片" @click="$emit('remove', img.id)">×</button>
+      </div>
+    </div>
+    <div v-if="otherAttachments.length" class="files">
+      <span v-for="f in otherAttachments" :key="f.id" class="file">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
         <button type="button" class="fn" :title="'预览 ' + f.filename" :aria-label="'预览 ' + f.filename" @click="x.openPreview(uploadFile(f))">{{ f.filename }}</button>
         <small>已上传</small>
@@ -48,7 +117,7 @@
       <button v-for="item in filePrompts" :key="item.label" type="button" @click="model = item.text; x.webSearch = false; x.businessEnabled = !!item.business; box?.focus()">{{ item.label }}</button>
     </div>
     <textarea ref="box" v-model="model" rows="1" :placeholder="placeholder" :maxlength="executing ? 4000 : 16000" :disabled="disabled"
-      aria-label="向小聚描述需求" @keydown.enter.exact="onEnter" @input="grow" @paste="onPaste" />
+      aria-label="向小聚描述需求" @keydown="onKeydown" @input="grow" @paste="onPaste" />
 
     <p v-if="x.restricted && !executing" class="search-note">本会话仅可查阅授权资料，其他事项请新建对话。</p>
     <p v-else-if="x.webSearch && x.automaticMode && !executing" class="search-note" role="status">
@@ -58,9 +127,22 @@
     <p v-else-if="x.businessEnabled && !executing" class="search-note" role="status">{{ wantsImport ? '发送后，符合条件的台账记录将直接写入，存疑项请你补充。' : '本次按你的业务权限办理，写入前会请你确认。' }}</p>
     <p v-else-if="hasLedger && wantsImport && !executing" class="search-note" role="status">需要写入台账时，请先开启「公司业务」。</p>
     <div class="bar">
-      <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（也可以拖进来或粘贴）" aria-label="添加文件" @click="$emit('attach')">
+      <button type="button" class="tool" :disabled="disabled || !canAttach" title="添加文件（支持拖拽或 Ctrl+V 粘贴截图）" aria-label="添加文件" @click="$emit('attach')">
         <i v-if="uploading" class="spin" />
         <svg v-else viewBox="0 0 20 20" width="18" height="18"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+      </button>
+
+      <!-- U11 · 发图快捷按钮（直接选图或 Ctrl+V 粘贴截图） -->
+      <button
+        v-if="!x.rosterOnly"
+        type="button"
+        class="tool"
+        :disabled="disabled || !canAttach"
+        title="发送图片 / 截图（也可直接 Ctrl+V 粘贴截图）"
+        aria-label="发送图片"
+        @click="imageInput?.click()"
+      >
+        <el-icon :size="17"><Picture /></el-icon>
       </button>
 
       <!-- 语音输入麦克风按钮 -->
@@ -161,18 +243,22 @@
         :disabled="disabled || !canAttach || uploading || x.restoring || attachments.length + x.uploads.length >= 20"
         @connected="x.connectedWecom" @blocked="x.connectedWecom" @attached="x.attachWecom" />
     </div>
-    <div v-if="drag" class="drop">松开即可添加文件</div>
+    <div v-if="drag" class="drop">松开即可添加文件或图片</div>
+    <SlashCommandManager v-model="slashManagerOpen" />
   </form>
 </template>
 
 <script setup>
-import { computed, inject, nextTick, ref, watch } from 'vue'
-import { uploadFile } from '@/composables/useXiaojuFiles'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
+import { Picture } from '@element-plus/icons-vue'
+import { isImageFile, uploadFile } from '@/composables/useXiaojuFiles'
 import LocalFolderPicker from '@/components/LocalFolderPicker.vue'
 import WecomImport from '@/components/WecomImport.vue'
+import SlashCommandManager from '@/components/xiaoju/SlashCommandManager.vue'
 import { useAuth } from '@/store/auth'
 import { canRoster, rosterPrompt } from '../hr/roster'
 import { useVoiceInput } from '@/composables/useVoiceInput'
+import { useXiaojuPersonas } from '@/composables/useXiaojuPersonas'
 
 const THINK = { off: '快速', medium: '标准', high: '深入' }
 const THINK_HINT = { off: '简单查询，回复最快', medium: '大多数业务与分析', high: '复杂推演、多步办理与画图' }
@@ -196,26 +282,88 @@ const box = ref()
 const wecomPicker = ref()
 const drag = ref(false)
 const audioFile = ref()
+const imageInput = ref()
+const slashManagerOpen = ref(false)
+const slashDismissed = ref(false)
+const slashCat = ref('全部')
+const slashIndex = ref(0)
+const voiceAutoSend = ref(localStorage.getItem('xj_voice_auto_send') === '1')
+watch(voiceAutoSend, (v) => {
+  try { localStorage.setItem('xj_voice_auto_send', v ? '1' : '0') } catch { /* ignore */ }
+})
 
 const x = inject('xiaoju')
 const auth = useAuth()
+const { templates: slashTemplates, fetchPersonas } = useXiaojuPersonas()
+onMounted(() => { fetchPersonas() })
+
+const imageAttachments = computed(() => props.attachments.filter(isImageFile))
+const otherAttachments = computed(() => props.attachments.filter(f => !isImageFile(f)))
+
+// U15 · `/` 斜杠快捷指令菜单逻辑
+const slashQuery = computed(() => {
+  const val = String(model.value || '')
+  if (!val.startsWith('/') || val.includes('\n') || props.executing) return null
+  return val.slice(1).trim().toLowerCase()
+})
+const slashCategories = computed(() => ['全部', ...new Set(slashTemplates.value.map(t => t.category || '其他'))])
+const filteredSlash = computed(() => {
+  if (slashQuery.value === null) return []
+  const kw = slashQuery.value
+  return slashTemplates.value.filter(t => {
+    if (slashCat.value !== '全部' && (t.category || '其他') !== slashCat.value) return false
+    if (!kw) return true
+    return [t.trigger, t.title, t.category, t.prompt].some(s => String(s || '').toLowerCase().includes(kw))
+  })
+})
+const slashOpen = computed(() => slashQuery.value !== null && !slashDismissed.value)
+watch(model, (v) => {
+  if (!String(v || '').startsWith('/')) {
+    slashDismissed.value = false
+    slashCat.value = '全部'
+    slashIndex.value = 0
+  } else {
+    slashDismissed.value = false
+    slashIndex.value = 0
+  }
+})
+function applySlash(item) {
+  if (!item) return
+  model.value = item.prompt || ''
+  if (item.business_enabled) x.businessEnabled = true
+  if (item.web_search) x.webSearch = true
+  slashDismissed.value = true
+  nextTick(() => { grow(); box.value?.focus() })
+}
+
 const wantsImport = computed(() => props.attachments.length && !/不要|不必|不能|暂不|禁止|仅核对|先确认/.test(model.value) && /(?:智能|自动)(?:整理并)?(?:导入|入库|登记|写入|录入)/.test(model.value))
 const hasLedger = computed(() => auth.hasMenu('imports') && (
   (auth.hasMenu('contracts') && (auth.can('contracts:write') || auth.can('contracts:archive'))) ||
   (auth.hasMenu('opportunities') && auth.can('opp:write')) ||
   (auth.hasMenu('projects') && (auth.can('milestone:write') || auth.can('project:key')))))
-const filePrompts = computed(() => x.rosterOnly ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : [
-  ...(auth.hasMenu('imports') && x.catalog.business_operations?.includes('imports.upload')
-    ? [{ label: '核对业务台账', business: true, text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
-  ...(hasLedger.value && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename) && !f.personnel)
-    ? [{ label: '智能导入', business: true, text: '请智能导入附件到业务台账，需核对时让我补充。' }] : []),
-  ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : []),
-  { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
-  props.attachments.length > 1
-    ? { label: '对比差异', text: '请按共同字段对齐这些附件，列出新增、缺失、重复及数值差异，保留原文件位置并生成 Excel 差异表。' }
-    : { label: '检查异常', text: '请检查附件中的重复、缺失、金额与日期矛盾，按严重程度列出问题、依据和建议，不修改原件。' },
-  { label: '整理成 Word', text: '请把附件整理成可下载的 Word 汇报稿，先写结论，再列证据与行动项，注明出处。' },
-])
+const filePrompts = computed(() => {
+  if (x.rosterOnly) return [{ label: '录入员工档案', text: rosterPrompt, business: true }]
+  if (imageAttachments.value.length && !otherAttachments.value.length) {
+    return [
+      { label: '核对金额与条款', text: '帮我核对这张图里的金额、税率、日期和关键条款，标出异常或需确认之处。' },
+      { label: '识别表格转 Excel', text: '请完整识别图片中的表格数据，整理成清晰表格并生成可下载的 Excel 文件。' },
+      { label: '提取文字与要点', text: '请提取图片中的核心文字、数据与待办事项，按条理归纳总结。' },
+      { label: '结合业务台账核验', business: true, text: '请识别图片中的单据或报表信息，并结合工作台相关业务数据帮我交叉核对。' },
+    ]
+  }
+  return [
+    ...(auth.hasMenu('imports') && x.catalog.business_operations?.includes('imports.upload')
+      ? [{ label: '核对业务台账', business: true, text: '请逐份核对附件的业务数据，整理台账导入清单，列出重复和异常项后等我确认。' }] : []),
+    ...(hasLedger.value && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename) && !f.personnel)
+      ? [{ label: '智能导入', business: true, text: '请智能导入附件到业务台账，需核对时让我补充。' }] : []),
+    ...(canRoster(auth) && props.attachments.every(f => /\.(xlsx|csv)$/i.test(f.filename)) ? [{ label: '录入员工档案', text: rosterPrompt, business: true }] : []),
+    { label: '提取要点', text: '请逐份阅读附件，归纳主要结论、关键数字与待确认事项，注明页码或工作表和行号。' },
+    props.attachments.length > 1
+      ? { label: '对比差异', text: '请按共同字段对齐这些附件，列出新增、缺失、重复及数值差异，保留原文件位置并生成 Excel 差异表。' }
+      : { label: '检查异常', text: '请检查附件中的重复、缺失、金额与日期矛盾，按严重程度列出问题、依据和建议，不修改原件。' },
+    { label: '整理成 Word', text: '请把附件整理成可下载的 Word 汇报稿，先写结论，再列证据与行动项，注明出处。' },
+  ]
+})
 const voice = useVoiceInput({
   onFinalText: (chunk) => {
     const cur = model.value || ''
@@ -224,7 +372,14 @@ const voice = useVoiceInput({
     const max = props.executing ? 4000 : 16000
     model.value = value.slice(0, Math.max(max, cur.length))
     if (value.length > max) voice.errorMessage.value = '已达到输入长度上限，超出的语音文字未填入。'
-    nextTick(() => { grow(); box.value?.focus() })
+    nextTick(() => {
+      grow()
+      if (voiceAutoSend.value && !props.disabled && !x.uploads.length && model.value.trim() && value.length <= max) {
+        emit('send')
+      } else {
+        box.value?.focus()
+      }
+    })
   },
 })
 
@@ -247,8 +402,9 @@ const modelLabel = computed(() => {
 })
 const placeholder = computed(() => props.executing
   ? '可以补充要求，或点击麦克风语音补充…'
-  : props.attachments.length ? '想让我怎么处理这些文件？'
-    : x.webSearch ? '输入要查找的公开资料主题…' : props.hero ? '问小聚，或拖入文件进行分析…' : '继续提问，或拖入文件…')
+  : imageAttachments.value.length ? '例如：帮我核对这张图里的金额和条款…'
+    : props.attachments.length ? '想让我怎么处理这些文件？'
+      : x.webSearch ? '输入要查找的公开资料主题…' : props.hero ? '问小聚、输入 / 唤起快捷指令，或拖入文件/粘贴截图…' : '继续提问、输入 / 快捷指令，或粘贴截图…')
 
 function formatDuration(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0')
@@ -285,10 +441,42 @@ function grow() {
   el.style.overflowY = el.scrollHeight > 240 ? 'auto' : 'hidden'
 }
 watch(model, () => nextTick(grow))
-function onEnter(e) {
+function chooseImages(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (files.length && props.canAttach) emit('files', files)
+}
+function onKeydown(e) {
   if (e.isComposing) return
-  e.preventDefault()
-  send()
+  if (slashOpen.value) {
+    const list = filteredSlash.value
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (list.length) slashIndex.value = (slashIndex.value + 1) % list.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (list.length) slashIndex.value = (slashIndex.value - 1 + list.length) % list.length
+      return
+    }
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+      if (list.length) {
+        e.preventDefault()
+        applySlash(list[slashIndex.value] || list[0])
+        return
+      }
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      slashDismissed.value = true
+      return
+    }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault()
+    send()
+  }
 }
 function send() {
   if (voice.listening.value) { stopVoice(); return }
@@ -296,8 +484,27 @@ function send() {
 }
 function onDrop(e) { drag.value = false; if (props.canAttach && e.dataTransfer?.files?.length) emit('files', e.dataTransfer.files) }
 function onPaste(e) {
-  const files = [...(e.clipboardData?.files || [])]
-  if (files.length && props.canAttach) { e.preventDefault(); emit('files', files) }
+  if (!props.canAttach) return
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '')
+  const renameGenericImg = (blob, idx) => {
+    if (!blob.type?.startsWith('image/')) return blob
+    if (blob.name && !/^image\.[a-z]+$/i.test(blob.name)) return blob
+    const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+    return new File([blob], `截图_${stamp}${idx ? '_' + idx : ''}.${ext}`, { type: blob.type || 'image/png' })
+  }
+  const direct = [...(e.clipboardData?.files || [])].map(renameGenericImg)
+  const fromItems = []
+  if (!direct.length && e.clipboardData?.items) {
+    let imgIdx = 0
+    for (const item of e.clipboardData.items) {
+      if (item.kind !== 'file') continue
+      const blob = item.getAsFile()
+      if (!blob) continue
+      fromItems.push(renameGenericImg(blob, imgIdx++))
+    }
+  }
+  const files = direct.length ? direct : fromItems
+  if (files.length) { e.preventDefault(); emit('files', files) }
 }
 function onOption(c) {
   if (c.thinking) thinking.value = c.thinking
@@ -330,8 +537,157 @@ defineExpose({ closeImport: () => wecomPicker.value?.close(), focus: () => box.v
   border-radius: 12px; background: #fdf2f2; border: 1px solid #f5cfcf;
   color: #a63d32; font-size: 12.5px;
 }
-.voice-waves { display: inline-flex; align-items: center; gap: 2.5px; height: 14px; flex-shrink: 0; }
-.voice-waves i { width: 2.5px; height: 6px; border-radius: 2px; background: #d64545; animation: wave 1s ease-in-out infinite; }
+.voice-waves { display: inline-flex; align-items: center; gap: 2.5px; height: 18px; flex-shrink: 0; }
+.voice-waves i { width: 2.5px; height: 6px; border-radius: 2px; background: #d64545; transition: height .09s ease; }
+.voice-waves:not(.dynamic) i { animation: wave 1s ease-in-out infinite; }
+.voice-countdown { flex-shrink: 0; font-size: 11.5px; color: #a63d32; padding: 1px 6px; border-radius: 999px; background: rgba(214, 69, 69, .1); }
+.voice-countdown.urgent { background: #d64545; color: #fff; font-weight: 600; }
+.voice-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: -5px 0 0; }
+.voice-meta-row .voice-help { margin: 0; }
+.voice-silence { color: var(--jc-warn); font-size: 12px; font-weight: 500; }
+.voice-auto-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--jc-ink-3); cursor: pointer; user-select: none; }
+.voice-auto-toggle input { accent-color: var(--jc-brand); margin: 0; cursor: pointer; }
+
+/* U11 图片附件缩略图网格 */
+.img-strip { display: flex; flex-wrap: wrap; gap: 8px; max-height: 110px; overflow-y: auto; }
+.img-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 72px;
+  border-radius: 10px;
+  border: 1px solid var(--jc-line);
+  background: var(--jc-surface-2);
+  overflow: hidden;
+}
+.img-open {
+  display: block;
+  width: 72px;
+  height: 54px;
+  padding: 0;
+  border: 0;
+  background: #f0f2f7;
+  cursor: pointer;
+  overflow: hidden;
+}
+.img-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-fallback { display: grid; place-items: center; height: 100%; padding: 4px; font-size: 10px; color: var(--jc-ink-3); }
+.img-name {
+  padding: 2px 5px;
+  font-size: 10px;
+  color: var(--jc-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.img-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(24, 30, 46, .72);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.img-del:hover { background: #a63d32; }
+
+/* U15 `/` 斜杠快捷指令浮层 */
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  border: 1px solid var(--jc-line);
+  border-radius: 14px;
+  background: var(--jc-surface);
+  box-shadow: 0 12px 32px rgba(27, 50, 117, .14);
+  overflow: hidden;
+}
+.slash-hd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--jc-line-2);
+  background: var(--jc-surface-2);
+}
+.slash-title { font-size: 12px; font-weight: 600; color: var(--jc-brand); }
+.slash-cats { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex: 1; }
+.slash-cat {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--jc-ink-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.slash-cat.on { background: var(--jc-brand-50); color: var(--jc-brand); font-weight: 500; }
+.slash-mgr-btn {
+  border: 1px solid var(--jc-line);
+  border-radius: 6px;
+  background: var(--jc-surface);
+  color: var(--jc-brand);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.slash-mgr-btn:hover { border-color: var(--jc-brand); background: var(--jc-brand-50); }
+.slash-items {
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.slash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.slash-item.active, .slash-item:hover { background: var(--jc-brand-50); }
+.sl-cmd {
+  flex-shrink: 0;
+  min-width: 72px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #eef2fa;
+  color: var(--jc-brand);
+  font-size: 12px;
+  font-weight: 600;
+}
+.sl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sl-main b { font-size: 13px; font-weight: 500; color: var(--jc-ink); }
+.sl-main small { font-size: 11.5px; color: var(--jc-ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-cat { flex-shrink: 0; font-size: 11px; color: var(--jc-ink-3); }
+.slash-empty { margin: 12px 0; text-align: center; font-size: 12px; color: var(--jc-ink-3); }
+.slash-ft {
+  padding: 5px 12px;
+  border-top: 1px solid var(--jc-line-2);
+  background: var(--jc-surface-2);
+  font-size: 11px;
+  color: var(--jc-ink-3);
+}
 .voice-waves i:nth-child(2) { animation-delay: .15s; }
 .voice-waves i:nth-child(3) { animation-delay: .3s; }
 .voice-waves i:nth-child(4) { animation-delay: .45s; }

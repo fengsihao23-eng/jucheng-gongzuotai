@@ -52,6 +52,10 @@
         <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom" @blocked="x.connectedWecom">
           <button type="button" class="cli" @click="open"><i />核对企业微信<span>{{ personalStatus }}</span></button>
         </WecomImport>
+        <button type="button" class="side-link" @click="router.push('/xiaoju-governance')">
+          <el-icon><DataAnalysis /></el-icon>
+          <span>{{ auth.profile?.is_admin ? '治理观测与早报' : '我的主动早报' }}</span>
+        </button>
         <button type="button" class="back" aria-label="关闭小聚" @click="router.push(backTo)">
           <svg viewBox="0 0 20 20" width="14" height="14"><path d="M11.5 5.5L7 10l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
           返回工作台
@@ -77,6 +81,12 @@
             <el-icon><Connection /></el-icon><span>跨部门申请</span>
           </button>
         </KnowledgeShare>
+        <button v-if="auth.hasMenu('kb')" type="button" class="bar-action wiki-entry" title="知识图谱 Wiki 与健康体检" aria-label="知识图谱" @click="wikiGraphOpen = true">
+          <el-icon><Share /></el-icon><span>知识图谱</span>
+        </button>
+        <button v-if="automaticMode" type="button" class="bar-action mem-entry" :aria-pressed="useMemory" :title="useMemory ? '个人长期记忆已启用（点击管理）' : '个人长期记忆已暂停（点击管理）'" aria-label="个人长期记忆" @click="memoryDrawerOpen = true">
+          <i class="mem-dot" :class="{ on: useMemory }" aria-hidden="true" /><span>记忆</span>
+        </button>
         <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
           <el-icon><MagicStick /></el-icon><span>小聚整理</span><b v-if="organizer?.pending">{{ organizer.pending }}</b>
         </button>
@@ -91,6 +101,13 @@
         </button>
       </header>
 
+      <PersonaBar
+        v-if="automaticMode && !opening && !restoring && (messages.length || chatting || execution)"
+        v-model="selectedPersonaId"
+        mode="compact"
+        :disabled="composerBusy"
+        @select="onSelectPersona"
+      />
       <Organizer ref="organizer" module-key="xiaoju" :quiet="!!messages.length || panelOpen" />
       <div class="stage">
         <div class="stage-center" :inert="panelOpen && x.expanded.value">
@@ -105,6 +122,14 @@
                   <h1>{{ greeting }}，{{ firstName }}</h1>
                 </div>
                 <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : rosterOnly ? '当前可在本地核对员工档案，请添加登记表或填写资料。' : '当前可查询工作台入口和系统连接。' }}</p>
+                <PersonaBar
+                  v-if="automaticMode && !attachments.length"
+                  v-model="selectedPersonaId"
+                  mode="hero"
+                  :disabled="composerBusy"
+                  @select="onSelectPersona"
+                  @pick-example="pickPersonaExample"
+                />
                 <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
                   :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
                   :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
@@ -231,8 +256,11 @@
     </main>
 
     <input ref="credentialInput" type="file" accept=".env,.json,.txt" hidden @change="importCredentialFile" />
-    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
+    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif" multiple hidden @change="uploadBusinessFiles" />
     <BusinessMenu v-model="businessMenu" :from="backTo" :access="catalog.access" @pick="fillBusinessPrompt" />
+    <WikiGraphDialog v-model="wikiGraphOpen" @ask-xiaoju="askFromWiki" />
+    <MemoryDrawer v-model="memoryDrawerOpen" v-model:enabled="useMemory" />
+    <WikiCompileDialog :target="wikiCompileTarget" @close="x.openWikiCompile(null)" @confirm-submit="submitWikiCompile" />
 
   </div>
 </template>
@@ -247,11 +275,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { FolderOpened, Grid, MagicStick, TopRight } from '@element-plus/icons-vue'
+import { DataAnalysis, FolderOpened, Grid, MagicStick, Share, TopRight } from '@element-plus/icons-vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
 import PreviewPane from './xiaoju/PreviewPane.vue'
 import ReplyTools from './xiaoju/ReplyTools.vue'
 import FileCards from './xiaoju/FileCards.vue'
+import PersonaBar from '@/components/xiaoju/PersonaBar.vue'
+import WikiGraphDialog from '@/components/xiaoju/WikiGraphDialog.vue'
+import MemoryDrawer from '@/components/xiaoju/MemoryDrawer.vue'
+import WikiCompileDialog from '@/components/xiaoju/WikiCompileDialog.vue'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
 import { useXiaoju } from '@/composables/useXiaoju'
@@ -276,7 +308,7 @@ provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, manualMode, uploading, attachments, businessInput,
   credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, conversations, sessionId,
-  selectedModel, selectedThinking, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
+  selectedModel, selectedThinking, useMemory, selectedPersonaId, selectedPersona, wikiCompileTarget, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
   testing, saving, working, importedCredentials,
 } = toRefs(reactive(x))
 const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, newConversation,
@@ -286,6 +318,8 @@ const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, 
 
 const composer = ref()
 const businessMenu = ref(false)
+const wikiGraphOpen = ref(false)
+const memoryDrawerOpen = ref(false)
 const pinging = ref(false)
 const pingState = ref(null)
 const keyword = ref('')
@@ -387,6 +421,39 @@ function fillBusinessPrompt(prompt, business = true) {
   const topic = officeSubject(input.value).trim()
   input.value = topic ? `${topic}\n${prompt}` : prompt
   nextTick(() => composer.value?.focus())
+}
+function onSelectPersona(persona) {
+  selectedPersona.value = persona || null
+  if (!persona) {
+    ElMessage.info('已恢复小聚默认综合助手模式')
+    return
+  }
+  if (persona.thinking && ['off', 'medium', 'high'].includes(persona.thinking)) {
+    selectedThinking.value = persona.thinking
+  }
+  if (!x.restricted.value) {
+    if (typeof persona.business_enabled === 'boolean') x.businessEnabled.value = persona.business_enabled
+    if (typeof persona.web_search === 'boolean') x.webSearch.value = persona.web_search
+  }
+  ElMessage.success(`已切换为「${persona.name}」`)
+}
+function pickPersonaExample(prompt, persona) {
+  if (persona) onSelectPersona(persona)
+  input.value = prompt
+  focusInput()
+}
+function askFromWiki(prompt) {
+  if (composerBusy.value) return
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  input.value = prompt
+  focusInput()
+}
+function submitWikiCompile(payload) {
+  if (!payload?.prompt) return
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  ask(payload.prompt, false, 'prompt', true)
 }
 function startNew() {
   if (composerBusy.value) return
@@ -498,8 +565,14 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .cli.on { cursor: default; }
 .link { margin-left: auto; border: 0; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 11px; cursor: pointer; }
 .link:hover { color: var(--jc-down); }
-.back { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 12px; cursor: pointer; }
-.back:hover { background: rgba(20, 24, 40, .055); color: var(--jc-ink); }
+.back, .side-link { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.side-link { color: var(--jc-ink-2); }
+.back:hover, .side-link:hover { background: rgba(20, 24, 40, .055); color: var(--jc-brand); }
+.mem-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
+.mem-dot.on { background: var(--jc-up); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
+@media (max-width: 1120px) {
+  .wiki-entry span { display: none; }
+}
 .scrim { display: none; }
 
 /* ---------- 主区 ---------- */

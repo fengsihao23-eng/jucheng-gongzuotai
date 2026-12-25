@@ -6,6 +6,12 @@
     <button v-if="complete" type="button" title="在预览栏中阅读回复和图表" aria-label="预览回复" @click="x.previewReply(message)">
       <el-icon><Reading /></el-icon><span>预览</span>
     </button>
+    <button v-if="ttsSupported" type="button" :class="{ speaking }" :title="speaking ? '停止朗读' : '朗读本段回复'" :aria-label="speaking ? '停止朗读' : '朗读本段'" :aria-pressed="speaking" @click="toggleSpeak">
+      <el-icon><component :is="speaking ? VideoPause : Headset" /></el-icon><span>{{ speaking ? '停止朗读' : '朗读' }}</span>
+    </button>
+    <button v-if="canSaveWiki" type="button" title="沉淀至知识图谱 Wiki（先编译草稿，经确认后入库）" aria-label="沉淀至知识图谱 Wiki" @click="compileToWiki">
+      <el-icon><Collection /></el-icon><span>沉淀至 Wiki</span>
+    </button>
     <el-dropdown trigger="click" @command="exportReply">
       <button type="button" aria-label="导出回复" title="导出回复">
         <el-icon><Download /></el-icon><span>导出</span><el-icon :size="11"><ArrowDown /></el-icon>
@@ -36,16 +42,77 @@
 
 <script setup>
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
-import { ArrowDown, Check, Clock, CopyDocument, Download, Reading, RefreshRight, TopRight } from '@element-plus/icons-vue'
+import { ArrowDown, Check, Clock, Collection, CopyDocument, Download, Headset, Reading, RefreshRight, TopRight, VideoPause } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { webSources } from './webSources'
-import { artifactTable, reportMarkdown, richText } from '@/utils/richText'
+import { artifactTable, plainSpeechText, reportMarkdown, richText } from '@/utils/richText'
 
 const props = defineProps({ message: Object, last: Boolean })
 const emit = defineEmits(['focus-input'])
 const x = inject('xiaoju')
 const task = computed(() => x.taskFor(props.message))
 const complete = computed(() => ['succeeded','partial'].includes(task.value?.state) && !!task.value.session_id)
+const canSaveWiki = computed(() => Boolean(x?.openWikiCompile) && Boolean((task.value?.message || props.message?.text || '').trim()))
+const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance !== 'undefined'
+const speaking = ref(false)
+let activeUtterance = null
+
+function stopSpeak() {
+  if (!ttsSupported) return
+  try {
+    if (activeUtterance) {
+      activeUtterance.onend = null
+      activeUtterance.onerror = null
+      activeUtterance = null
+    }
+    window.speechSynthesis.cancel()
+  } catch { /* ignore */ }
+  speaking.value = false
+}
+
+function toggleSpeak() {
+  if (!ttsSupported) return
+  if (speaking.value) {
+    stopSpeak()
+    return
+  }
+  const raw = task.value?.message || props.message?.text || ''
+  const clean = plainSpeechText(raw)
+  if (!clean) {
+    ElMessage.info('本段没有可朗读的文字内容')
+    return
+  }
+  try {
+    window.speechSynthesis.cancel()
+    const utter = new window.SpeechSynthesisUtterance(clean.slice(0, 4000))
+    utter.lang = 'zh-CN'
+    utter.rate = 1.05
+    const voices = window.speechSynthesis.getVoices?.() || []
+    const zhVoice = voices.find(v => /zh[-_]?cn/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang))
+    if (zhVoice) utter.voice = zhVoice
+    utter.onend = () => { if (activeUtterance === utter) { speaking.value = false; activeUtterance = null } }
+    utter.onerror = () => { if (activeUtterance === utter) { speaking.value = false; activeUtterance = null } }
+    activeUtterance = utter
+    speaking.value = true
+    window.speechSynthesis.speak(utter)
+  } catch {
+    speaking.value = false
+    ElMessage.warning('当前浏览器暂无法播放语音朗读')
+  }
+}
+
+function compileToWiki() {
+  const body = reportMarkdown(task.value?.message || props.message?.text || '', task.value?.artifacts)
+  const headingMatch = String(body || '').match(/^#\s+(.+)$/m)
+  const fallbackTitle = (x.conversations?.find?.(c => c.id === x.sessionId)?.title) || '小聚工作沉淀'
+  x.openWikiCompile({
+    title: headingMatch ? headingMatch[1].trim() : fallbackTitle,
+    content: body,
+    sourceType: 'reply',
+    taskId: task.value?.id || props.message?.task_id || null,
+    sessionId: x.sessionId || null,
+  })
+}
 const model = computed(() => x.catalog.runtime?.model_catalog?.find(m => m.id === task.value.metrics.model)?.name || task.value.metrics.model)
 const details = computed(() => {
   const m = task.value?.metrics || {}
@@ -84,7 +151,7 @@ async function copy() {
     timer = setTimeout(() => { copied.value = false }, 1600)
   } catch { ElMessage.warning('复制失败，请选中文字后复制。') }
 }
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => { clearTimeout(timer); if (speaking.value) stopSpeak() })
 function exportReply(format) {
   if (['docx','xlsx'].includes(format)) return x.downloadReport(task.value, format)
   let body = task.value?.message || props.message.text || ''
@@ -147,6 +214,7 @@ function exportReply(format) {
 .reply-tools,.continue { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; margin: 13px 0 0 -6px; }
 button { display: inline-flex; align-items: center; gap: 5px; background: none; padding: 6px 7px; border: 0; border-radius: 7px; color: #677285; font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
 button:hover { color: var(--jc-brand); background: #f0f4fa; }
+button.speaking { color: var(--jc-brand); background: var(--jc-brand-50); font-weight: 500; }
 button > .el-icon:first-child { font-size: 15px; }
 small { overflow-wrap: anywhere; margin-left: auto; font-size: 11px; color: #758297; }
 .continue { margin: 10px 0 0; gap: 8px; }
