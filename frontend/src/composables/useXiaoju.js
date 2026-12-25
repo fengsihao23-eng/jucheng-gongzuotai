@@ -9,7 +9,7 @@ import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { canRoster } from '@/views/hr/roster'
 import { verifiedConnection } from '@/composables/useWecomAuthorization'
-import { taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
+import { isImageFile, taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
 export function useXiaoju() {
@@ -66,6 +66,32 @@ export function useXiaoju() {
   const input = ref('')
   const webSearch = ref(false)
   const businessEnabled = ref(false)
+  const useMemory = ref(localStorage.getItem('xj_use_memory') !== '0')
+  watch(useMemory, (v) => {
+    try { localStorage.setItem('xj_use_memory', v ? '1' : '0') } catch { /* ignore */ }
+  })
+  const selectedPersonaId = ref('')
+  const selectedPersona = ref(null)
+  const wikiCompileTarget = ref(null)
+  function openWikiCompile(payload) {
+    wikiCompileTarget.value = payload ? { ...payload, _ts: Date.now() } : null
+  }
+  const imageThumbs = new Map()
+  function rememberThumb(id, file) {
+    if (!id || !file || !isImageFile(file)) return ''
+    if (imageThumbs.has(id)) return imageThumbs.get(id)
+    try {
+      const url = URL.createObjectURL(file)
+      imageThumbs.set(id, url)
+      return url
+    } catch { return '' }
+  }
+  function revokeAllThumbs() {
+    for (const url of imageThumbs.values()) {
+      try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+    }
+    imageThumbs.clear()
+  }
   const uploads = ref([])
   const messages = ref([])
   const conversations = ref([])
@@ -228,10 +254,12 @@ export function useXiaoju() {
     scrollDown()
     try {
       if (automaticMode.value || restricted.value || (business && /已授权的知识文档\s*#\d+/.test(message)) || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
+        const imageIds = attachments.value.filter(isImageFile).map(file => file.id)
         const payload = { message, web_search: search, business_enabled: business, reference: files.reference.value?.request,
           context: business ? context.value : [],
           history: sessionId.value || !business ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
           thinking: selectedThinking.value, action, attachment_ids: attachments.value.map(file => file.id),
+          images: imageIds, use_memory: useMemory.value, persona_id: selectedPersonaId.value || null,
           current_page: business ? (fromPage.value || route.path).slice(0, 250) : '', resume_task_id: continuing && business ? previousId : null }
         const key = JSON.stringify(payload)
         if (pendingSend?.key !== key) {
@@ -517,6 +545,11 @@ export function useXiaoju() {
           if (item.file.size > 50 * 1024 ** 2 || !item.file.size) throw new Error('文件为空或超过 50 MB')
           const uploaded = await api.upload('/assistant/business/files', item.file, {}, { silent: true })
           if (!valid()) return
+          if (isImageFile(item.file) || isImageFile(uploaded)) {
+            const previewUrl = rememberThumb(uploaded.id, item.file)
+            uploaded.is_image = true
+            if (previewUrl) uploaded.preview_url = previewUrl
+          }
           attachments.value.push(uploaded)
           uploads.value = uploads.value.filter(entry => entry !== item)
         } catch (error) {
@@ -708,6 +741,7 @@ export function useXiaoju() {
         files.reference.value = draft.reference
         selectedModel.value = draft.model
         selectedThinking.value = draft.thinking
+        if (draft.personaId) selectedPersonaId.value = draft.personaId
       }
     }
     if (assistant.initialDraft) {
@@ -731,6 +765,8 @@ export function useXiaoju() {
   }
   function dispose() {
     uploads.value = []
+    revokeAllThumbs()
+    wikiCompileTarget.value = null
     initGeneration++
     detach()
     sessionRefresh++
@@ -783,6 +819,11 @@ export function useXiaoju() {
     input,
     webSearch,
     businessEnabled,
+    useMemory,
+    selectedPersonaId,
+    selectedPersona,
+    wikiCompileTarget,
+    openWikiCompile,
     uploads,
     messages,
     conversations,

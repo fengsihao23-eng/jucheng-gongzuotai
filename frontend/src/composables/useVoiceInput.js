@@ -18,10 +18,53 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
   const errorMessage = ref('')
   const durationSec = ref(0)
   const limit = ref(60)
+  const remainingSec = computed(() => Math.max(0, limit.value - durationSec.value))
+  const audioLevel = ref(0)
+  const waveBars = ref([0.2, 0.35, 0.25, 0.4, 0.3, 0.2])
+  const silenceHint = ref('')
+  const hasSpoken = ref(false)
   const available = ref(null)
   const canImport = computed(() => Boolean(Context && available.value))
   let current = null
   let preflight
+  let lastSpeechAt = 0
+  let startedAt = 0
+  let lastWaveUpdate = 0
+
+  function resetVoiceTelemetry() {
+    audioLevel.value = 0
+    waveBars.value = [0.2, 0.35, 0.25, 0.4, 0.3, 0.2]
+    silenceHint.value = ''
+    hasSpoken.value = false
+    lastSpeechAt = 0
+    startedAt = 0
+  }
+
+  function pushAudioFrame(data) {
+    let sumSq = 0
+    for (let i = 0; i < data.length; i++) sumSq += data[i] * data[i]
+    const rms = Math.sqrt(sumSq / Math.max(1, data.length))
+    const normalized = Math.min(1, rms * 11)
+    const now = Date.now()
+    if (rms > 0.012) {
+      hasSpoken.value = true
+      lastSpeechAt = now
+      if (silenceHint.value) silenceHint.value = ''
+    }
+    if (now - lastWaveUpdate >= 90) {
+      lastWaveUpdate = now
+      audioLevel.value = normalized
+      const base = Math.max(0.14, normalized)
+      waveBars.value = [
+        Math.min(1, base * (0.62 + Math.random() * 0.28)),
+        Math.min(1, base * (0.85 + Math.random() * 0.25)),
+        Math.min(1, base * (1.0 + Math.random() * 0.2)),
+        Math.min(1, base * (0.9 + Math.random() * 0.22)),
+        Math.min(1, base * (0.72 + Math.random() * 0.28)),
+        Math.min(1, base * (0.55 + Math.random() * 0.25)),
+      ]
+    }
+  }
 
   async function checkAvailability() {
     preflight?.abort()
@@ -67,6 +110,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
     durationSec.value = 0
     interimText.value = ''
     errorMessage.value = ''
+    resetVoiceTelemetry()
     status.value = 'idle'
   }
 
@@ -89,9 +133,25 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
     clearTimeout(session.timeout)
     status.value = 'recording'
     const started = Date.now()
+    startedAt = started
+    lastSpeechAt = 0
+    silenceHint.value = ''
     session.timer = setInterval(() => {
-      durationSec.value = Math.floor((Date.now() - started) / 1000)
-    }, 500)
+      const now = Date.now()
+      durationSec.value = Math.floor((now - started) / 1000)
+      // 原生 SpeechRecognition 无实时 PCM，用柔和动态波兜底
+      if (session.recognition) {
+        const active = hasSpoken.value && now - lastSpeechAt < 2000
+        const lvl = active ? 0.55 : 0.22
+        waveBars.value = Array.from({ length: 6 }, (_, idx) =>
+          Math.min(1, Math.max(0.15, lvl * (0.65 + ((idx + durationSec.value) % 3) * 0.25))))
+      }
+      if (!hasSpoken.value && now - startedAt >= 4200) {
+        silenceHint.value = '暂未检测到人声，请靠近麦克风说话'
+      } else if (hasSpoken.value && lastSpeechAt && now - lastSpeechAt >= 5000) {
+        silenceHint.value = '检测到持续静音，说完可点击「完成」立即转写'
+      }
+    }, 400)
     session.timeout = setTimeout(stop, limit.value * 1000)
   }
 
@@ -137,6 +197,7 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       session.size = 0
       const node = await captureNode(context, data => {
         if (current !== session || !listening.value) return
+        pushAudioFrame(data)
         const count = Math.min(data.length, session.samples.length - session.size)
         session.samples.set(data.subarray(0, count), session.size)
         session.size += count
@@ -172,7 +233,15 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
       rec.interimResults = true
       rec.onstart = () => { if (session === current) begin(session) }
       rec.onresult = e => {
-        if (current === session) interimText.value = Array.from(e.results, item => item[0]?.transcript || '').join('')
+        if (current === session) {
+          const text = Array.from(e.results, item => item[0]?.transcript || '').join('')
+          if (text !== interimText.value) {
+            hasSpoken.value = true
+            lastSpeechAt = Date.now()
+            silenceHint.value = ''
+          }
+          interimText.value = text
+        }
       }
       rec.onend = () => finish(session, interimText.value)
       rec.onerror = e => {
@@ -260,5 +329,9 @@ export function useVoiceInput({ onFinalText, lang = 'zh-CN' } = {}) {
     cancel()
   })
 
-  return { status, listening, busy, interimText, durationSec, limit, errorMessage, canImport, importRecording, cancel, stop, toggle }
+  return {
+    status, listening, busy, interimText, durationSec, limit, remainingSec,
+    audioLevel, waveBars, silenceHint, hasSpoken, errorMessage, canImport,
+    importRecording, cancel, stop, toggle,
+  }
 }

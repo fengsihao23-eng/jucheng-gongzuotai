@@ -28,6 +28,9 @@
             <el-icon><Connection /></el-icon><span>跨部门申请</span>
           </button>
         </KnowledgeShare>
+          <button v-if="automaticMode" type="button" class="dr-btn mem-btn" :title="useMemory ? '个人长期记忆已启用（点击管理）' : '个人长期记忆已暂停（点击管理）'" aria-label="个人长期记忆" @click="memoryDrawerOpen = true">
+            <i class="mem-dot" :class="{ on: useMemory }" aria-hidden="true" /><span>记忆</span>
+          </button>
           <button type="button" class="dr-icon" title="对话文件" aria-label="对话文件" @click="x.openPreview()"><el-icon :size="17"><FolderOpened /></el-icon></button>
           <el-tooltip content="进入全屏小聚工作台（保留当前对话）" placement="bottom">
             <button type="button" class="dr-btn" aria-label="全屏" :disabled="chatting || uploading" @click="goFullScreen">
@@ -45,6 +48,15 @@
           </button>
         </div>
       </header>
+
+      <!-- 紧凑专家切换胶囊 -->
+      <PersonaBar
+        v-if="automaticMode"
+        v-model="selectedPersonaId"
+        mode="compact"
+        :disabled="composerBusy"
+        @select="onSelectPersona"
+      />
 
       <!-- 当前页面上下文快捷分析芯片 -->
       <div v-if="messages.length === 0 && !attachments.length && (automaticMode || rosterOnly)" class="dr-chips">
@@ -137,10 +149,12 @@
           @remove="removeAttachment"
           @options="saveConversationOptions"
         />
-        <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
+        <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif" multiple hidden @change="uploadBusinessFiles" />
       </footer>
       <BusinessMenu v-model="businessMenu" :from="route.fullPath" :access="catalog.access" @pick="fillBusinessPrompt" />
       <PreviewPane v-if="panelOpen && visible" overlay @focus-input="focusInput" />
+      <MemoryDrawer v-model="memoryDrawerOpen" v-model:enabled="useMemory" />
+      <WikiCompileDialog :target="wikiCompileTarget" @close="x.openWikiCompile(null)" @confirm-submit="submitWikiCompile" />
     </div>
   </el-drawer>
 </template>
@@ -168,6 +182,9 @@ import ReplyContent from '@/views/xiaoju/ReplyContent.vue'
 import XiaojuMark from '@/views/xiaoju/XiaojuMark.vue'
 import BusinessMenu from '@/views/xiaoju/BusinessMenu.vue'
 import IndependentActions from '@/views/xiaoju/IndependentActions.vue'
+import PersonaBar from '@/components/xiaoju/PersonaBar.vue'
+import MemoryDrawer from '@/components/xiaoju/MemoryDrawer.vue'
+import WikiCompileDialog from '@/components/xiaoju/WikiCompileDialog.vue'
 import { canOpenPage, officeSubject, quickActions } from '@/views/xiaoju/quickActions'
 
 const route = useRoute()
@@ -180,6 +197,7 @@ provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, uploading, attachments, businessInput,
   automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, sessionId, selectedModel, selectedThinking,
+  useMemory, selectedPersonaId, selectedPersona, wikiCompileTarget,
   composerBusy, scrollArea, panelOpen, fromPage,
 } = toRefs(reactive(x))
 const {
@@ -202,6 +220,7 @@ const currentModelName = computed(() => {
 })
 
 const businessMenu = ref(false)
+const memoryDrawerOpen = ref(false)
 const visibleLinks = m => (x.readable.value ? taskFor(m)?.links || m.links || [] : []).filter(link => canOpenPage(auth, router, link.path))
 const contextChips = computed(() => quickActions(auth, catalog.value, route.fullPath, true))
 function askShared(prompt) {
@@ -223,6 +242,24 @@ function fillBusinessPrompt(prompt, business = true) {
   input.value = topic ? `${topic}\n${prompt}` : prompt
   focusInput()
 }
+function onSelectPersona(persona) {
+  selectedPersona.value = persona || null
+  if (!persona) return
+  if (persona.thinking && ['off', 'medium', 'high'].includes(persona.thinking)) {
+    selectedThinking.value = persona.thinking
+  }
+  if (!x.restricted.value) {
+    if (typeof persona.business_enabled === 'boolean') x.businessEnabled.value = persona.business_enabled
+    if (typeof persona.web_search === 'boolean') x.webSearch.value = persona.web_search
+  }
+}
+function submitWikiCompile(payload) {
+  if (!payload?.prompt) return
+  fromPage.value = route.fullPath
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  ask(payload.prompt, false, 'prompt', true)
+}
 
 function focusInput() { nextTick(() => composer.value?.focus()) }
 
@@ -242,7 +279,7 @@ function goFullScreen() {
   const from = route.fullPath
   assistant.draftTransfer = {
     account: auth.profile?.id, sessionId: sid, text: input.value, webSearch: x.webSearch.value, businessEnabled: x.businessEnabled.value, attachments: [...attachments.value],
-    reference: x.reference.value, model: selectedModel.value, thinking: selectedThinking.value,
+    reference: x.reference.value, model: selectedModel.value, thinking: selectedThinking.value, personaId: selectedPersonaId.value,
   }
   visible.value = false
   router.push(sid ? { name: 'xiaoju', params: { id: sid }, query: { from } } : { name: 'xiaoju', query: { from } })
@@ -363,6 +400,8 @@ onBeforeUnmount(() => dispose())
 }
 .shared-text { white-space:pre-wrap; line-height:1.8; overflow-wrap:anywhere; margin:0; }
 .share-entry { flex:none; color:var(--jc-brand); }
+.mem-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
+.mem-dot.on { background: var(--jc-up); }
 @media(max-width:480px) { .dr-hd { padding:10px 9px; gap:6px; } .dr-actions { gap:2px; }
   .dr-actions .dr-btn { padding-inline:6px; }
   .dr-actions .dr-btn:not(.share-entry) span { display:none; }

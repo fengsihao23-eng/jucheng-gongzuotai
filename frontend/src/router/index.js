@@ -52,6 +52,7 @@ const pages = [
   { path: 'kb', name: 'kb', component: () => import('@/views/Kb.vue'), meta: { menu: 'kb', title: '知识库' } },
   { path: 'imports', name: 'imports', component: () => import('@/views/Imports.vue'), meta: { menu: 'imports', title: '资料导入' } },
   { path: 'workbuddy', name: 'mcp', component: () => import('@/views/McpConfig.vue'), meta: { menu: 'mcp', title: 'WorkBuddy 接入' } },
+  { path: 'xiaoju-governance', name: 'xiaoju-governance', component: () => import('@/views/XiaojuGovernance.vue'), meta: { title: '小聚治理与早报' } },
   { path: 'admin', name: 'admin', component: () => import('@/views/Admin.vue'), meta: { menu: 'admin', title: '系统管理' } },
   { path: 'operation-records', name: 'operation-records', component: () => import('@/views/OperationRecords.vue'), meta: { menu: 'operation_records', title: '操作记录', workbookView: 'audit' } },
   { path: 'admin/wecom-api', name: 'wecom-api', component: () => import('@/views/WecomApi.vue'), meta: { menu: 'admin', title: '企业微信接口', permissionGroup: '公共' } },

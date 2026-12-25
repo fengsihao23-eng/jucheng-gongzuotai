@@ -11,6 +11,7 @@
       <span v-if="meta" class="meta jc-num">{{ meta }}</span>
       <svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M5 6.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button>
+    <PlanChecklist v-if="task.plan?.steps?.length" :plan="task.plan" :task-state="task.state" :live="live" />
     <div v-show="open" :id="`process-${task.id}`" class="proc-bd">
       <ol v-if="task.steps?.length" class="steps">
         <li v-for="(s, i) in task.steps" :key="i" :class="s.state">
@@ -38,6 +39,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import PlanChecklist from '@/components/xiaoju/PlanChecklist.vue'
 
 const props = defineProps({ task: { type: Object, required: true }, live: Boolean, pollError: Boolean, labels: { type: Object, default: () => ({}) } })
 const open = ref(false)

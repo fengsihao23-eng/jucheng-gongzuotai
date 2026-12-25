@@ -10,10 +10,15 @@
       </button>
       <div class="title">
         <strong :title="file?.filename">{{ file?.filename || '本次对话' }}</strong>
-        <small v-if="file && file.source !== 'reply'">{{ fileType(file.filename) }} · {{ fileSize(result?.size || file.size || 0) }}</small>
-        <small v-else-if="!file">{{ x.sessionFiles.length }} 个文件 · {{ x.sessionArtifacts.length }} 份图表与报表</small>
+        <small v-if="file && file.source === 'artifact'">{{ file.artifact?.type === 'html' ? 'HTML 交互简报' : file.artifact?.type === 'chart' ? '交互式图表' : '数据报表' }}</small>
+        <small v-else-if="file && file.source === 'receipt'">业务回执单</small>
+        <small v-else-if="file && file.source !== 'reply'">{{ fileType(file.filename) }} · {{ fileSize(result?.size || file.size || 0) }}</small>
+        <small v-else-if="!file">{{ x.sessionFiles.length }} 个文件 · {{ x.sessionArtifacts.length }} 份工件<template v-if="x.sessionReceipts.length"> · {{ x.sessionReceipts.length }} 份回执</template></small>
       </div>
-      <button v-if="file" type="button" class="btn" :title="isReply ? '下载 Word' : '下载原件'" aria-label="下载原件" @click="x.downloadFile(file)">
+      <button v-if="canCompileToWiki" type="button" class="text-btn wiki-btn" title="沉淀至知识图谱 Wiki（编译为草稿并经确认入库）" @click="compileToWiki">
+        <el-icon><Collection /></el-icon><span>沉淀至 Wiki</span>
+      </button>
+      <button v-if="file" type="button" class="btn" :title="downloadTitle" :aria-label="downloadTitle" @click="x.downloadFile(file)">
         <el-icon><Download /></el-icon>
       </button>
       <button v-if="!overlay" type="button" class="btn expand" :title="x.expanded ? '退出全屏' : '全屏预览'" :aria-label="x.expanded ? '退出全屏' : '全屏预览'" @click="x.expanded = !x.expanded">
@@ -22,23 +27,110 @@
       <button ref="close" type="button" class="btn" title="关闭预览 (Esc)" aria-label="关闭预览" @click="x.closePreview()"><el-icon><Close /></el-icon></button>
     </header>
 
+    <!-- 多工件快速切换条：一键切换本会话 HTML 简报 / 图表 / 报表 / Word / Excel / PPT / PDF / 业务回执 -->
+    <div v-if="x.studioItems.length > 1" class="studio-switcher" role="tablist" aria-label="快速切换工件与文件">
+      <button
+        v-for="item in x.studioItems"
+        :key="item.key"
+        type="button"
+        role="tab"
+        class="sw-chip"
+        :class="[{ active: file?.key === item.key }, item.kind || item.source]"
+        :aria-selected="file?.key === item.key"
+        :title="item.filename"
+        @click="x.openPreview(item)"
+      >
+        <em class="sw-tag">{{ item.tag }}</em>
+        <span class="sw-name">{{ item.filename }}</span>
+      </button>
+    </div>
+
     <div v-if="!file" class="directory">
       <input v-if="x.sessionFiles.length > 4" v-model="search" class="search" placeholder="查找文件" aria-label="查找文件" />
+      <template v-if="x.sessionArtifacts.length">
+        <h4>交互简报、图表与报表 · {{ x.sessionArtifacts.length }}</h4>
+        <div v-for="art in x.sessionArtifacts" :key="art.id" class="artifact-row">
+          <button type="button" class="artifact-link" @click="x.previewArtifact(art)">
+            <el-icon><component :is="art.type === 'html' ? Monitor : art.type === 'chart' ? TrendCharts : Grid" /></el-icon>
+            <div class="al-meta">
+              <b>{{ art.title || (art.type === 'html' ? 'HTML 交互简报' : '数据工件') }}</b>
+              <small v-if="art.subtitle">{{ art.subtitle }}</small>
+            </div>
+            <span class="al-badge" :class="art.type">{{ art.type === 'html' ? 'HTML 简报' : art.type === 'chart' ? '图表' : '报表' }}</span>
+            <el-icon><ArrowRight /></el-icon>
+          </button>
+          <button type="button" class="al-locate" title="定位到对话位置" aria-label="定位到对话位置" @click="goTo(art)">定位</button>
+        </div>
+      </template>
       <template v-for="section in sections" :key="section.name">
         <h4 v-if="section.files.length">{{ section.name }} · {{ section.files.length }}</h4>
         <FileCards :files="section.files" small />
       </template>
-      <p v-if="search && sections.every(s => !s.files.length)" class="hint">没有匹配的文件</p>
-      <template v-if="x.sessionArtifacts.length">
-        <h4>图表与报表</h4>
-        <button v-for="art in x.sessionArtifacts" :key="art.id" type="button" class="artifact-link" @click="goTo(art)">
-          <el-icon><component :is="art.type === 'chart' ? TrendCharts : Grid" /></el-icon>
-          <b>{{ art.title }}</b><el-icon><ArrowRight /></el-icon>
+      <template v-if="x.sessionReceipts.length">
+        <h4>业务回执单 · {{ x.sessionReceipts.length }}</h4>
+        <button v-for="r in x.sessionReceipts" :key="r.key" type="button" class="artifact-link" @click="x.openPreview(r)">
+          <el-icon><DocumentChecked /></el-icon>
+          <b>{{ r.filename }}</b><el-icon><ArrowRight /></el-icon>
         </button>
       </template>
+      <p v-if="search && sections.every(s => !s.files.length)" class="hint">没有匹配的文件</p>
       <button v-if="missing.length" type="button" class="more" :disabled="fetching" @click="older">{{ fetching ? '正在读取…' : '加载更早的回复和文件' }}</button>
-      <p v-if="!x.sessionFiles.length && !x.sessionArtifacts.length" class="hint">上传的附件、生成的文件和图表会显示在这里。</p>
+      <p v-if="!x.sessionFiles.length && !x.sessionArtifacts.length && !x.sessionReceipts.length" class="hint">上传的附件、生成的文件、交互简报和图表会显示在这里。</p>
     </div>
+
+    <!-- 独立工件预览：HTML 交互简报 / 图表 / KPI 报表 -->
+    <template v-else-if="isArtifact">
+      <div class="toolbar">
+        <span>{{ file.artifact?.type === 'html' ? 'HTML 交互简报（强隔离沙箱）' : file.artifact?.type === 'chart' ? '交互式图表' : 'KPI 数据报表' }}</span>
+        <span class="space" />
+        <template v-if="file.artifact?.type === 'html'">
+          <button type="button" class="text-btn" @click="printHtmlArtifact">
+            <el-icon><Printer /></el-icon>打印 / 导出 PDF
+          </button>
+          <button type="button" class="text-btn" @click="x.downloadFile(file)">
+            <el-icon><Download /></el-icon>下载 .html
+          </button>
+        </template>
+        <button v-if="!overlay" type="button" class="text-btn" @click="x.expanded = !x.expanded">
+          <el-icon><FullScreen /></el-icon>{{ x.expanded ? '退出全屏' : '全屏放大' }}
+        </button>
+      </div>
+      <div v-if="file.artifact?.type === 'html'" class="viewport html-stage">
+        <iframe
+          class="pane-html-frame"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          :srcdoc="file.artifact.html || ''"
+          :title="file.artifact.title || 'HTML 交互简报'"
+        />
+      </div>
+      <div v-else class="viewport">
+        <ArtifactDeck :artifacts="[file.artifact]" preview />
+      </div>
+      <footer>
+        <span class="space" />
+        <button type="button" class="text-btn" @click="compileToWiki">
+          <el-icon><Collection /></el-icon>沉淀至知识图谱 Wiki
+        </button>
+        <button type="button" class="ask" :disabled="x.busy" @click="askAboutArtifact">
+          围绕此工件追问 <el-icon><TopRight /></el-icon>
+        </button>
+      </footer>
+    </template>
+
+    <!-- 业务回执单预览 -->
+    <template v-else-if="isReceipt">
+      <div class="toolbar">
+        <span>业务回执单</span>
+        <span class="space" />
+        <button type="button" class="text-btn" @click="x.downloadFile(file)">导出 JSON</button>
+      </div>
+      <div class="viewport">
+        <div class="receipt-paper">
+          <BusinessResultCard :result="file.receipt" @navigate="x.navigate" />
+        </div>
+      </div>
+    </template>
 
     <OfficePages v-else-if="result?.layout" :key="file.key" :page="result" :filename="file.filename"
       :loading="busy" :thumbs="thumbs" @turn="p => load(p, 0, result)" @ask="askAbout" />
@@ -123,7 +215,7 @@
 
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Download, Close, CopyDocument, FullScreen, Loading, Document, Plus, Minus, TopRight, TrendCharts, Grid } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Collection, Download, Close, CopyDocument, DocumentChecked, FullScreen, Loading, Document, Monitor, Plus, Minus, Printer, TopRight, TrendCharts, Grid } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import OfficePages from './OfficePages.vue'
 import api from '@/api/client'
@@ -131,16 +223,31 @@ import FileCards from './FileCards.vue'
 import WebSources from './WebSources.vue'
 import ReplyContent from './ReplyContent.vue'
 import ArtifactDeck from './ArtifactDeck.vue'
+import BusinessResultCard from '@/components/BusinessResultCard.vue'
 import { fileSize, fileType } from '@/composables/useXiaojuFiles'
+import { printHtmlDocument, reportMarkdown } from '@/utils/richText'
 
 const props = defineProps({ overlay: Boolean })
 const emit = defineEmits(['focus-input'])
 const x = inject('xiaoju')
 const panel = ref(), close = ref(), width = ref(47)
 const file = computed(() => x.selectedFile)
+const isArtifact = computed(() => file.value?.source === 'artifact')
+const isReceipt = computed(() => file.value?.source === 'receipt')
 const isOffice = computed(() => ['DOC', 'DOCX', 'PPT', 'PPTX'].includes(fileType(file.value?.filename)))
 const thumbs = shallowRef([])
 const isReply = computed(() => file.value?.source === 'reply')
+const downloadTitle = computed(() => {
+  if (isReply.value) return '下载 Word'
+  if (isArtifact.value) return file.value?.artifact?.type === 'html' ? '下载 .html 源码' : '导出 CSV'
+  if (isReceipt.value) return '导出回执 JSON'
+  return '下载原件'
+})
+const canCompileToWiki = computed(() => {
+  if (!file.value) return false
+  if (isReply.value || isArtifact.value) return true
+  return Boolean(result.value?.text || result.value?.blocks?.length)
+})
 const result = shallowRef(null), busy = ref(false), error = ref(''), page = ref(1), sheet = ref(0)
 const zoom = ref(100), raw = ref(false), filter = ref(''), currentRow = ref(0), search = ref(''), fetching = ref(false)
 const sections = computed(() => {
@@ -181,7 +288,7 @@ async function load(p = 1, s = 0, previous = null) {
   sheet.value = s
   currentRow.value = 0
   busy.value = false
-  if (!f) return
+  if (!f || f.source === 'artifact' || f.source === 'receipt') return
   if (isReply.value) {
     result.value = { kind: 'reply', text: f.text }
     return
@@ -256,6 +363,53 @@ const blocks = computed(() => {
   }
   return out
 })
+function printHtmlArtifact() {
+  if (!isArtifact.value || file.value?.artifact?.type !== 'html') return
+  printHtmlDocument(file.value.artifact.title || 'HTML 交互简报', file.value.artifact.html || '')
+}
+function askAboutArtifact() {
+  if (!file.value) return
+  x.referenceFile(file.value, '', '请基于这份工件进一步分析或优化：', {})
+  if (props.overlay || window.innerWidth < 1050) x.closePreview()
+  nextTick(() => emit('focus-input'))
+}
+function compileToWiki() {
+  const f = file.value
+  if (!f || !x?.openWikiCompile) return
+  if (isReply.value) {
+    const md = reportMarkdown(f.text || '', f.task?.artifacts || [])
+    x.openWikiCompile({
+      title: f.task?.session_title || '小聚工作沉淀',
+      content: md,
+      sourceType: 'reply',
+      taskId: f.task?.id || null,
+      sessionId: x.sessionId || null,
+    })
+    return
+  }
+  if (isArtifact.value && f.artifact) {
+    const art = f.artifact
+    const content = art.type === 'html'
+      ? (art.summary || art.subtitle || String(art.html || '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 8000))
+      : reportMarkdown(art.subtitle || '', [art])
+    x.openWikiCompile({
+      title: art.title || '小聚交互工件沉淀',
+      content,
+      sourceType: art.type,
+      taskId: f.task_id || null,
+      sessionId: x.sessionId || null,
+      artifactId: art.id || null,
+    })
+    return
+  }
+  const textContent = result.value?.text || (result.value?.blocks || []).map(b => b.text || (b.cells || []).join(' | ')).join('\n')
+  x.openWikiCompile({
+    title: String(f.filename || '文档沉淀').replace(/\.[^.]+$/, ''),
+    content: textContent,
+    sourceType: 'file',
+    sessionId: x.sessionId || null,
+  })
+}
 function askAbout(manual) {
   const data = result.value
   let location = ''
@@ -343,6 +497,57 @@ tr:hover td { background: #f1f5fd; }
 .selected td,.selected th { background: #e0ebff; }
 .caption { display: flex; flex-wrap: wrap; gap: 3px 9px; padding: 8px 14px; font-size: 11px; color: #616e81; }
 .caption:empty { display: none; }
+.artifact-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.artifact-row .artifact-link { margin-bottom: 0; flex: 1; min-width: 0; }
+.al-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.al-meta b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.al-meta small { font-size: 11px; color: #697487; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.al-badge { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--jc-brand-50); color: var(--jc-brand); }
+.al-badge.table { background: var(--jc-up-bg); color: var(--jc-up); }
+.al-locate { flex-shrink: 0; padding: 6px 8px; border: 1px solid var(--stroke); border-radius: 8px; background: white; color: #5a667c; font-size: 11.5px; }
+.al-locate:hover { border-color: var(--accent); color: var(--accent); }
+.studio-switcher {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: #f8f9fc;
+  border-bottom: 1px solid var(--stroke);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio-switcher::-webkit-scrollbar { display: none; }
+.sw-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: white;
+  color: #42506a;
+  font-size: 12px;
+}
+.sw-chip:hover { border-color: var(--accent); color: var(--accent); }
+.sw-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sw-tag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef2fa;
+  color: var(--accent);
+}
+.sw-chip.active .sw-tag { background: rgba(255, 255, 255, .2); color: #fff; }
+.sw-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-btn { border: 1px solid #d4def2; background: #f3f7ff; }
+.html-stage { padding: 0 !important; background: #fff; display: flex; flex-direction: column; }
+.pane-html-frame { width: 100%; height: 100%; min-height: 460px; flex: 1; border: 0; background: #fff; }
+.receipt-paper { max-width: 820px; margin: 0 auto; }
 @media(max-width:1049px) {
   .preview { position: absolute; inset: 0; z-index: 8; border: 0; }
   .handle { display: none; }
