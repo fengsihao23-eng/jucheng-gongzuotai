@@ -120,5 +120,6 @@ def parse_member_message(xml_text: str) -> dict | None:
         return None
     return {**base, "msg_id": root.findtext("MsgId") or f"{base['from_user']}-{base['create_time']}",
             "content": root.findtext("Content") or "", "media_id": root.findtext("MediaId") or "",
+            "recognition": (root.findtext("Recognition") or "").strip(),
             "file_name": root.findtext("FileName") or root.findtext("Title") or "",
             "pic_url": root.findtext("PicUrl") or "", "url": root.findtext("Url") or ""}

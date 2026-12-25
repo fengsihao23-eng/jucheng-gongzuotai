@@ -97,7 +97,9 @@ CANDIDATE_REFS_FILE="$TMP_DIR/candidate_refs.txt"
 
 add_protected_id() {
   local img_id="$1"
-  [[ -n "$img_id" ]] && printf '%s\n' "$img_id" >> "$PROTECTED_IDS_FILE"
+  if [[ -n "$img_id" ]]; then
+    printf '%s\n' "$img_id" >> "$PROTECTED_IDS_FILE"
+  fi
 }
 
 add_protected_ref() {
@@ -106,7 +108,10 @@ add_protected_ref() {
   printf '%s\n' "$ref" >> "$PROTECTED_REFS_FILE"
   local resolved
   resolved="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)"
-  [[ -n "$resolved" ]] && add_protected_id "$resolved"
+  if [[ -n "$resolved" ]]; then
+    add_protected_id "$resolved"
+  fi
+  return 0
 }
 
 is_protected_repo_ref() {

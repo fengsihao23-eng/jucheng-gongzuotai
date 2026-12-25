@@ -36,7 +36,50 @@ def spec(name, description, properties=None, required=None):
         "type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False}}
 
 
+def private_write(path: Path, data: dict) -> None:
+    private_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
+
+
+def private_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".xiaoju-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(content); out.flush(); os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def redact(text: str) -> str:
+    for name in ("llm_api_key", "wecom_secret", "wecom_callback_token", "wecom_callback_aes_key", "lemoncloud_app_secret"):
+        value = str(getattr(settings, name, "") or "")
+        if len(value) >= 6:
+            text = text.replace(value, "[已隐藏]")
+    text = re.sub(r"(?:sk-|jcmcp_)[A-Za-z0-9_-]+", "[已隐藏]", text)
+    return re.sub(r'(?i)((?:secret|token|password|authorization|api[_-]?key)[\w-]*[\"\s]*[:=][\"\s]*)([^\s,\"}]+)', r'\1[已隐藏]', text)
+
+
+def safe_value(value):
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: safe_value(item) for key, item in value.items()}
+    return value
+
+
 from app.services import xiaoju_filework as filework, xiaoju_work as work
+from app.services.xiaoju_html_artifact import HTML_ARTIFACT_SPEC, build_html_artifact
+from app.services.xiaoju_vision import VISION_TOOL_SPEC, execute_inspect_uploaded_images
+from app.services.kb_wiki import WIKI_TOOL_SPECS, execute_wiki_tool
+from app.services.xiaoju_memory import MEMORY_TOOL_SPECS, execute_memory_tool
+from app.services.xiaoju_plan import PLAN_TOOL_SPEC, apply_plan_update
+
+_WIKI_TOOL_NAMES = frozenset(item["name"] for item in WIKI_TOOL_SPECS)
+_MEMORY_TOOL_NAMES = frozenset(item["name"] for item in MEMORY_TOOL_SPECS)
 
 TOOL_SPECS = [
     *filework.specs(spec),
@@ -122,42 +165,12 @@ TOOL_SPECS = [
         }},
         "rows": {"type": "array", "maxItems": 200, "items": {"type": "object", "additionalProperties": True}},
     }, ["title", "columns", "rows"]),
+    HTML_ARTIFACT_SPEC,
+    VISION_TOOL_SPEC,
+    *WIKI_TOOL_SPECS,
+    *MEMORY_TOOL_SPECS,
+    PLAN_TOOL_SPEC,
 ]
-
-
-def private_write(path: Path, data: dict) -> None:
-    private_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
-
-
-def private_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".xiaoju-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(content); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def redact(text: str) -> str:
-    for name in ("llm_api_key", "wecom_secret", "wecom_callback_token", "wecom_callback_aes_key", "lemoncloud_app_secret"):
-        value = str(getattr(settings, name, "") or "")
-        if len(value) >= 6:
-            text = text.replace(value, "[已隐藏]")
-    text = re.sub(r"(?:sk-|jcmcp_)[A-Za-z0-9_-]+", "[已隐藏]", text)
-    return re.sub(r'(?i)((?:secret|token|password|authorization|api[_-]?key)[\w-]*[\"\s]*[:=][\"\s]*)([^\s,\"}]+)', r'\1[已隐藏]', text)
-
-
-def safe_value(value):
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, list):
-        return [safe_value(item) for item in value]
-    if isinstance(value, dict):
-        return {key: safe_value(item) for key, item in value.items()}
-    return value
 
 
 def import_values(provider: str, content: bytes) -> dict:
@@ -192,13 +205,15 @@ EMPLOYEE_TOOLS = frozenset({
     "inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy",
     "list_business_capabilities", "describe_business_operation", "execute_business_operation",
     "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact",
-    "render_table_artifact", "create_office_document",
+    "render_table_artifact", "render_html_artifact", "create_office_document",
+    "inspect_uploaded_images", *_WIKI_TOOL_NAMES, *_MEMORY_TOOL_NAMES, PLAN_TOOL_SPEC["name"],
 })
 
 
 def visible_tools(p, access):
     return [tool for tool in TOOL_SPECS if (p.is_admin or tool["name"] in EMPLOYEE_TOOLS)
             and (p.has_menu("mcp") or tool["name"] not in {"install_workbuddy", "prepare_personal_workbuddy"})
+            and (p.has_menu("kb") or tool["name"] not in _WIKI_TOOL_NAMES)
             and not (tool["name"] == "prepare_task_feedback" and access["feedback_reason"])]
 
 
@@ -209,6 +224,7 @@ class XiaoJuTools:
         self.outcomes = []
         self.links = []
         self.artifacts = []
+        self.explicit_plan = None
         self.session_id = session_id
         self.documents = []
         self.attachment_ids = set()
@@ -328,14 +344,35 @@ class XiaoJuTools:
                 require_access(principal)
                 if name in {"install_workbuddy", "prepare_personal_workbuddy"} and not principal.has_menu("mcp"):
                     return {"ok": False, "message": "当前账号未开通 WorkBuddy 接入"}
+                if name in _WIKI_TOOL_NAMES and not principal.has_menu("kb"):
+                    return {"ok": False, "message": "当前账号未开通知识库权限"}
                 if not principal.is_admin and name not in EMPLOYEE_TOOLS:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
-            if name in {"render_chart_artifact", "render_table_artifact", "create_office_document"} and self.unverified_currency(args):
+            if name in {"render_chart_artifact", "render_table_artifact", "render_html_artifact", "create_office_document"} and self.unverified_currency(args):
                 return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}
             if name in filework.NAMES:
                 result = filework.execute(self, name, args)
             elif name == "read_web_source":
                 result = work.read_source(self, **args)
+            elif name == "render_html_artifact":
+                result = self.render_html_artifact(**args)
+            elif name == "inspect_uploaded_images":
+                result = execute_inspect_uploaded_images(
+                    self,
+                    args.get("file_ids") or [],
+                    args.get("question") or "",
+                    context_hint=args.get("context_hint") or "",
+                )
+            elif name in _WIKI_TOOL_NAMES:
+                with SessionLocal() as db:
+                    principal = build_principal(db.get(SysUser, self.user_id))
+                    result = execute_wiki_tool(db, principal, name, args)
+            elif name in _MEMORY_TOOL_NAMES:
+                with SessionLocal() as db:
+                    result = execute_memory_tool(db, self.user_id, name, args)
+            elif name == PLAN_TOOL_SPEC["name"]:
+                self.explicit_plan = apply_plan_update(self.explicit_plan, args.get("steps"))
+                result = {"ok": True, "plan": self.explicit_plan, "message": "已更新当前任务步骤计划"}
             else:
                 result = getattr(self, name)(**args)
             # 即使工具返回意外字段，也不允许凭证穿过进程边界。
@@ -657,6 +694,29 @@ class XiaoJuTools:
         self.artifacts.append(artifact)
         return {"ok": True, "rendered": True, "artifact_id": artifact["id"], "rowCount": len(clean_rows),
                 "message": f"已生成结构化报表《{artifact['title']}》（{len(clean_rows)} 行）"}
+
+    def render_html_artifact(self, title, html, subtitle="", summary=""):
+        if len(self.artifacts) >= 12:
+            return {"ok": False, "message": "单次回复最多展示 12 个可视化图表或报表工件"}
+        res = build_html_artifact(
+            title,
+            html,
+            subtitle=subtitle,
+            summary=summary,
+            unverified_currency_check=self.unverified_currency,
+        )
+        if not res.get("ok"):
+            return res
+        artifact = res["artifact"]
+        self.artifacts.append(artifact)
+        return {
+            "ok": True,
+            "rendered": True,
+            "artifact_id": artifact["id"],
+            "title": artifact["title"],
+            "summary": artifact.get("summary") or "",
+            "message": res.get("message") or f"已生成交互式 HTML 简报《{artifact['title']}》",
+        }
 
 
 def check_mcp(endpoint: str, token: str) -> dict:

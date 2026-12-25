@@ -119,6 +119,14 @@ ROUTE_EXCLUSIONS = {
     "hikvision_monitor.workbook", "hikvision_monitor.claim_record",
     "hikvision_monitor.participants", "hikvision_monitor.participant_options",
     "hikvision_monitor.add_participant", "hikvision_monitor.remove_participant",
+    # 小聚专属子路由（记忆/角色/主动早报/治理观测与一级 Wiki 工具）独立管理，不通过通用业务目录反射。
+    "kb_wiki.get_wiki_graph", "kb_wiki.get_doc_links", "kb_wiki.compile_draft", "kb_wiki.run_wiki_lint",
+    "kb_wiki.list_user_memories", "kb_wiki.save_user_memory", "kb_wiki.patch_user_memory",
+    "kb_wiki.delete_user_memory", "kb_wiki.clear_user_memories",
+    "xiaoju_personas.list_personas_and_templates", "xiaoju_personas.create_slash_template",
+    "xiaoju_personas.delete_slash_template", "xiaoju_personas.get_proactive_subscription",
+    "xiaoju_personas.put_proactive_subscription", "xiaoju_personas.trigger_proactive_preview",
+    "xiaoju_governance.governance_overview", "xiaoju_governance.governance_audit_verify",
 }
 LABELS = {
     "list_competitor_projects": "查询学校、对手与合同到期情况",

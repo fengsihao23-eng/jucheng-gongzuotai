@@ -482,8 +482,30 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
     mcp_overview = _build_mcp_overview(db, since)
     chain_summary = audit_chain.verify_audit_chain(db, limit=1000)
 
+    total_tokens_sum = total_input_tokens + total_output_tokens
+    summary_view = {
+        "total_tasks": total_tasks,
+        "succeeded_tasks": succeeded_tasks,
+        "failed_tasks": failed_tasks,
+        "success_rate": success_rate,
+        "avg_latency_ms": avg_latency_ms,
+        "p95_latency_ms": p95_latency_ms,
+        "fastpath_rate": fastpath_hit_rate,
+        "fastpath_hit_rate": fastpath_hit_rate,
+        "fallback_rate": fallback_rate,
+        "confirm_accept_rate": confirm_stats.get("accept_rate", 0.0),
+        "confirm_edit_rate": confirm_stats.get("edit_rate", 0.0),
+        "confirm_reject_rate": confirm_stats.get("reject_rate", 0.0),
+        "total_input_tokens": total_input_tokens,
+        "total_output_tokens": total_output_tokens,
+        "total_tokens": total_tokens_sum,
+        "est_cost_cny": total_cost_cny,
+        "active_users": active_users,
+    }
+
     return {
         "days": days,
+        "summary": summary_view,
         "total_tasks": total_tasks,
         "succeeded_tasks": succeeded_tasks,
         "awaiting_confirmation_tasks": awaiting_tasks,
@@ -495,21 +517,27 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
         "p95_latency_ms": p95_latency_ms,
         "fastpath_count": fastpath_count,
         "fastpath_hit_rate": fastpath_hit_rate,
+        "fastpath_rate": fastpath_hit_rate,
         "fallback_count": fallback_count,
         "fallback_rate": fallback_rate,
         "confirm_stats": confirm_stats,
         "token_usage": {
             "input_tokens": total_input_tokens,
             "output_tokens": total_output_tokens,
-            "total_tokens": total_input_tokens + total_output_tokens,
+            "total_tokens": total_tokens_sum,
             "est_cost_cny": total_cost_cny,
         },
         "active_users": active_users,
         "by_model": by_model,
+        "models": by_model,
         "top_operations": top_operations,
+        "top_capabilities": top_operations,
         "daily_trend": daily_trend,
         "error_breakdown": error_breakdown,
+        "error_reasons": error_breakdown,
         "by_department": by_department,
+        "departments": by_department,
         "mcp_overview": mcp_overview,
+        "mcp_stats": mcp_overview,
         "audit_chain": chain_summary,
     }

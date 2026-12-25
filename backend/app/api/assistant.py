@@ -25,9 +25,19 @@ router = APIRouter(prefix="/assistant", tags=["小聚"], dependencies=[Depends(a
 @router.get("/voice/status")
 def voice_status():
     from app.services import xiaoju_voice as voice
-    return ok({"available": voice.available(), "max_seconds": voice.MAX_SECONDS,
-               "engine": "SenseVoiceSmall · FunAudioLLM / FunASR, Alibaba Group · sherpa-onnx"},
-              headers={"Cache-Control": "no-store"})
+    caps = voice.voice_capabilities()
+    return ok({
+        **caps,
+        "available": voice.available(),
+        "max_seconds": voice.MAX_SECONDS,
+        "engine": "SenseVoiceSmall · FunAudioLLM / FunASR, Alibaba Group · sherpa-onnx",
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/vision/status")
+def vision_status():
+    from app.services import xiaoju_vision as vision
+    return ok(vision.vision_status(), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/voice/transcribe")
@@ -96,6 +106,9 @@ class ChatBody(BaseModel):
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high"] | None = None
     action: Literal["prompt", "compact"] = "prompt"
+    persona_id: str | None = Field(default=None, max_length=48)
+    use_memory: bool = True
+    images: list[str] = Field(default_factory=list, max_length=8)
 
 
 class PingBody(BaseModel):
@@ -136,10 +149,12 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
         reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout,
                             file_revision=ref.file_revision)
         reference.update(provenance)
+    merged_attachments = list(dict.fromkeys([*(body.attachment_ids or []), *(body.images or [])]))[:20]
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
-                     attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
+                     attachment_ids=merged_attachments, resume_task_id=body.resume_task_id, current_page=body.current_page,
                      session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id,
-                     web_search=body.web_search, business_enabled=body.business_enabled))
+                     web_search=body.web_search, business_enabled=body.business_enabled,
+                     persona_id=body.persona_id, use_memory=body.use_memory, images=list(body.images or [])))
 
 
 @router.get("/sessions")
@@ -208,7 +223,7 @@ def download_workspace_file(session_id: str, path: str | None = None, p: Princip
 
 
 @router.get("/tasks/{task_id}/report")
-def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], request: Request,
+def export_assistant_report(task_id: str, format: Literal["docx", "xlsx", "pptx", "pdf"], request: Request,
                             p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     from fastapi.responses import Response
     from urllib.parse import quote
@@ -219,7 +234,14 @@ def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], reque
     if task["state"] not in {"succeeded", "partial"} or not task.get("session_id"):
         raise bad_request("本轮尚未生成可导出的回复")
     session = xiaoju_sessions.load(p.id, task["session_id"])
-    name, content = xiaoju_office.build(session["title"], format, task["message"], task.get("artifacts", []))
+    if format in {"docx", "xlsx"}:
+        name, content = xiaoju_office.build(session["title"], format, task["message"], task.get("artifacts", []), include_summary=True)
+    else:
+        unified = xiaoju_office.generate_unified_office(
+            format, session["title"], text=task["message"], artifacts=task.get("artifacts", []),
+            user_id=p.id, session_id=task["session_id"], include_summary=True,
+        )
+        name, content = unified["filename"], unified["content"]
     log_op(db, p.id, "xiaoju.report.export", "assistant_task", task_id, after={"format": format}, ip=client_ip(request))
     db.commit()
     return Response(content, media_type="application/octet-stream", headers={

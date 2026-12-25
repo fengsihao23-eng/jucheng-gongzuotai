@@ -54,6 +54,20 @@ class MemoryUpsertIn(BaseModel):
     source: str = Field(default="manual", max_length=32)
 
 
+class MemoryPatchIn(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    mem_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=xiaoju_memory.MAX_KEY_LENGTH,
+        validation_alias=AliasChoices("mem_key", "key"),
+    )
+    content: str | None = Field(default=None, min_length=1, max_length=xiaoju_memory.MAX_CONTENT_LENGTH)
+    category: str | None = Field(default=None, max_length=32)
+    pinned: bool | None = None
+
+
 # ============================================================ U13 知识图谱 Wiki 端点
 @wiki_router.get("/graph")
 def get_wiki_graph(
@@ -155,6 +169,45 @@ def save_user_memory(
         db,
         p.id,
         "assistant.memory.upsert",
+        "xiaoju_user_memory",
+        item["id"],
+        after={"mem_key": item["mem_key"], "category": item["category"], "pinned": item["pinned"]},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return ok(item, headers=_PRIVATE_HEADERS)
+
+
+@memory_router.patch("/{memory_id}")
+def patch_user_memory(
+    memory_id: int,
+    request: Request,
+    body: MemoryPatchIn,
+    p: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+):
+    """按记忆 ID 局部更新当前登录用户本人的记忆（名称/正文/分类/置顶）。"""
+    from app.core.response import not_found
+    from app.models.ext_xiaoju_wiki_memory import XiaoJuUserMemory
+
+    row = db.get(XiaoJuUserMemory, memory_id)
+    if row is None or row.user_id != p.id:
+        raise not_found("工作记忆")
+    item = xiaoju_memory.upsert_memory(
+        db,
+        p.id,
+        key=body.mem_key if body.mem_key is not None else row.mem_key,
+        content=body.content if body.content is not None else row.content,
+        category=body.category if body.category is not None else row.category,
+        pinned=body.pinned if body.pinned is not None else row.pinned,
+        source=row.source or "manual",
+    )
+    if body.mem_key is not None and body.mem_key.strip() != row.mem_key:
+        db.delete(row)
+    log_op(
+        db,
+        p.id,
+        "assistant.memory.patch",
         "xiaoju_user_memory",
         item["id"],
         after={"mem_key": item["mem_key"], "category": item["category"], "pinned": item["pinned"]},
