@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_op
 from app.core.config import settings
 from app.core.deps import Principal, build_principal
-from app.core.response import BizError, bad_request, forbidden, page_data
+from app.core.response import BizError, bad_request, conflict, forbidden, not_found, page_data
 from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionFeed, HikvisionIncident, HikvisionParticipant, SysNotify, SysUser
 from app.services import hikvision_school_scope as school_scope, notify_service
@@ -253,6 +253,55 @@ def visible_incidents():
     return select(HikvisionIncident).where(HikvisionIncident.in_scope.is_(True))
 
 
+def _claim_permissions(db, p):
+    manager = can_manage(db, p)
+    return manager, manager or db.get(HikvisionParticipant, p.id) is not None
+
+
+def _claim_state(row, p, manager, may_claim, claimant_name):
+    claimed = row.claimed_at is not None
+    return {
+        "claimed": claimed,
+        "claimed_at": row.claimed_at.astimezone(TZ) if claimed else None,
+        "claimed_by": claimant_name,
+        "can_claim": may_claim and not claimed,
+        "can_withdraw": claimed and may_claim and (manager or row.claimed_by_id == p.id),
+    }
+
+
+def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
+    require_view(db, p)
+    manager, may_claim = _claim_permissions(db, p)
+    if not may_claim:
+        raise forbidden("仅巡检参与人和巡检管理员可接单")
+    row = db.scalar(
+        visible_incidents().where(HikvisionIncident.id == incident_id, HikvisionIncident.recovered_at.is_(None))
+        .with_for_update()
+    )
+    if row is None:
+        raise not_found("当前离线记录")
+
+    before = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at}
+    if claimed:
+        if row.claimed_at is None:
+            row.claimed_by_id, row.claimed_at = p.id, utcnow()
+        elif row.claimed_by_id != p.id:
+            raise conflict("该记录已被其他人接单")
+    elif row.claimed_at is not None:
+        if not (manager or row.claimed_by_id == p.id):
+            raise forbidden("仅接单人或巡检管理员可撤回接单")
+        if row.claimed_at != expected_claimed_at:
+            raise conflict("接单状态已变化，请刷新后再撤回")
+        row.claimed_by_id = row.claimed_at = None
+
+    after = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at}
+    if before != after:
+        action = "hikvision_incident_claim" if claimed else "hikvision_incident_withdraw"
+        log_op(db, p.id, action, "hikvision_incident", row.id, before, after, ip)
+    name = db.scalar(select(SysUser.name).where(SysUser.id == row.claimed_by_id)) if row.claimed_by_id else None
+    return _claim_state(row, p, manager, may_claim, name)
+
+
 def _feed_status(feed, as_of):
     if feed is None:
         return "waiting"
@@ -334,10 +383,17 @@ def detail(db, p, tab, kind, keyword, page, size):
             HikvisionIncident.name, HikvisionIncident.region, HikvisionIncident.asset_code, HikvisionIncident.ip))))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(query.order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
-                     .offset((page - 1) * size).limit(size))
-    return page_data([{
+                     .offset((page - 1) * size).limit(size)).all()
+    items = [{
         "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
         "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
         "status": incident_status(row, feeds.get(row.kind)),
-    } for row in rows], total, page, size)
+    } for row in rows]
+    if tab == "current" and rows:
+        manager, may_claim = _claim_permissions(db, p)
+        claimant_ids = {row.claimed_by_id for row in rows if row.claimed_by_id is not None}
+        names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(claimant_ids))).all()) if claimant_ids else {}
+        for item, row in zip(items, rows):
+            item["claim"] = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
+    return page_data(items, total, page, size)

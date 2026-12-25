@@ -101,6 +101,23 @@
           <el-table-column label="平台巡检时间" min-width="142">
             <template #default="{ row }">{{ time(row.platform_at) }}</template>
           </el-table-column>
+          <el-table-column v-if="tab === 'current'" label="接单状态" width="144" fixed="right">
+            <template #default="{ row }">
+              <div class="claim-cell" :title="row.claim?.claimed_by ? row.claim.claimed_by + ' · ' + time(row.claim.claimed_at) : ''">
+                <el-checkbox v-if="row.claim?.can_claim || row.claim?.can_withdraw" :model-value="row.claim.claimed"
+                             :disabled="claimRequests.has(row.id)"
+                             :aria-label="(row.claim.claimed ? '撤回接单 ' : '接单 ') + row.name"
+                             @change="checked => changeClaim(row, checked)">
+                  <span :class="{ 'claimed-label': row.claim.claimed }">{{ row.claim.claimed ? '已接单' : '未接单' }}</span>
+                </el-checkbox>
+                <span v-else :class="['claim-readonly', { 'claimed-label': row.claim?.claimed }]">
+                  {{ row.claim?.claimed ? '已接单' : '未接单' }}
+                </span>
+                <el-button v-if="row.claim?.can_withdraw" link type="primary" :disabled="claimRequests.has(row.id)"
+                           :aria-label="'撤回 ' + row.name" @click="changeClaim(row, false)">撤回</el-button>
+              </div>
+            </template>
+          </el-table-column>
         </el-table>
         <div v-if="records.total > pageSize" class="page-controls">
           <el-pagination v-model:current-page="page" :page-size="pageSize" :total="records.total" :pager-count="5"
@@ -164,7 +181,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Bell, Camera, Download, Files, Monitor, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/client'
@@ -192,6 +209,7 @@ const recordsLoading = ref(false)
 const downloading = ref(false)
 const error = ref('')
 const detailError = ref('')
+const claimRequests = reactive(new Set())
 let detailAbort
 let summaryAbort
 let timer
@@ -243,6 +261,20 @@ async function loadRecords() {
     if (!task.signal.aborted && !e.staleSession) detailError.value = e.message
   } finally {
     if (detailAbort === task) recordsLoading.value = false
+  }
+}
+async function changeClaim(row, claimed) {
+  if (claimRequests.has(row.id) || claimed === row.claim.claimed) return
+  claimRequests.add(row.id)
+  try {
+    await api.patch(url + '/records/' + row.id + '/claim', {
+      claimed,
+      expected_claimed_at: row.claim.claimed_at,
+    })
+  } catch { /* API reports the error */ }
+  finally {
+    if (tab.value === 'current') await loadRecords()
+    claimRequests.delete(row.id)
   }
 }
 function resetPage() {
@@ -433,6 +465,11 @@ onUnmounted(() => {
 .status.offline { color: #a12939; background: #fff0ef; }
 .status.unverified, .status.unrecorded { color: #875615; background: #fff5df; }
 .status.recovered { color: #25634f; background: #e5f3ee; }
+.claim-cell { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.claim-cell :deep(.el-checkbox) { margin-right: 0; }
+.claim-cell :deep(.el-checkbox__label) { padding-left: 5px; }
+.claim-readonly { color: var(--jc-ink-3); }
+.claim-cell .claimed-label { color: #25634f; font-weight: 600; }
 .page-controls { display: flex; justify-content: end; padding: 10px 17px; }
 .participants { display: grid; gap: 14px; }
 .person-search { display: flex; gap: 8px; }.person-search .el-select { flex: 1; min-width: 0; }

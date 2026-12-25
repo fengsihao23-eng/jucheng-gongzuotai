@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StringConstraints, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StrictBool, StringConstraints, ValidationError, model_validator
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -21,6 +21,12 @@ PRIVATE = {"Cache-Control": "private, no-store"}
 
 class ParticipantIn(BaseModel):
     user_id: PositiveInt
+
+
+class IncidentClaimIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claimed: StrictBool
+    expected_claimed_at: AwareDatetime | None = None
 
 
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
@@ -153,6 +159,14 @@ def records(
     p: Principal = Access, db: Session = Depends(get_db),
 ):
     return ok(monitor.detail(db, p, category, kind, keyword.strip(), page, size), headers=PRIVATE)
+
+
+@router.patch("/records/{incident_id}/claim")
+def claim_record(body: IncidentClaimIn, request: Request, incident_id: int = Path(gt=0, lt=10**18),
+                 p: Principal = Access, db: Session = Depends(get_db)):
+    result = monitor.change_incident_claim(db, p, incident_id, body.claimed, body.expected_claimed_at, client_ip(request))
+    db.commit()
+    return ok(result, headers=PRIVATE)
 
 
 @router.get("/report.xlsx")
