@@ -598,7 +598,7 @@ defineExpose({ closeImport: () => wecomPicker.value?.close(), focus: () => box.v
 }
 .img-del:hover { background: #a63d32; }
 
-/* U15 `/` 斜杠快捷指令浮层 */
+/* U15 `/` 斜杠快捷指令浮层（欢迎页大输入框向下弹出，对话底部输入框向上弹出） */
 .slash-menu {
   position: absolute;
   left: 0;
@@ -610,6 +610,10 @@ defineExpose({ closeImport: () => wecomPicker.value?.close(), focus: () => box.v
   background: var(--jc-surface);
   box-shadow: 0 12px 32px rgba(27, 50, 117, .14);
   overflow: hidden;
+}
+.composer.large .slash-menu {
+  top: calc(100% + 8px);
+  bottom: auto;
 }
 .slash-hd {
   display: flex;

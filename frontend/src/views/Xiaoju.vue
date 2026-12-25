@@ -84,7 +84,7 @@
         <button v-if="auth.hasMenu('kb')" type="button" class="bar-action wiki-entry" title="知识图谱 Wiki 与健康体检" aria-label="知识图谱" @click="wikiGraphOpen = true">
           <el-icon><Share /></el-icon><span>知识图谱</span>
         </button>
-        <button v-if="automaticMode" type="button" class="bar-action mem-entry" :aria-pressed="useMemory" :title="useMemory ? '个人长期记忆已启用（点击管理）' : '个人长期记忆已暂停（点击管理）'" aria-label="个人长期记忆" @click="memoryDrawerOpen = true">
+        <button v-if="automaticMode" type="button" class="bar-action mem-entry" :aria-pressed="memoryDrawerOpen" :title="useMemory ? '个人长期记忆已启用（点击管理）' : '个人长期记忆已暂停（点击管理）'" aria-label="个人长期记忆" @click="memoryDrawerOpen = true">
           <i class="mem-dot" :class="{ on: useMemory }" aria-hidden="true" /><span>记忆</span>
         </button>
         <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
@@ -94,7 +94,7 @@
           <el-icon><Grid /></el-icon>能办什么
         </button>
         <button type="button" class="bar-action" aria-label="对话文件" :aria-pressed="panelOpen" @click="panelOpen ? x.closePreview() : x.openPreview()">
-          <el-icon><FolderOpened /></el-icon>文件<span v-if="sessionFiles.length + sessionArtifacts.length">{{ sessionFiles.length + sessionArtifacts.length }}</span>
+          <el-icon><FolderOpened /></el-icon>文件<span v-if="sessionFiles.length + sessionArtifacts.length" class="count-badge">{{ sessionFiles.length + sessionArtifacts.length }}</span>
         </button>
         <button v-if="messages.length" type="button" class="icon" title="新对话" aria-label="新对话" :disabled="composerBusy" @click="startNew">
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M11.5 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h8a1.5 1.5 0 0 0 1.5-1.5V8.5M9 11l6.5-6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
@@ -122,6 +122,11 @@
                   <h1>{{ greeting }}，{{ firstName }}</h1>
                 </div>
                 <p>{{ attachments.length ? '点击文件名可预览原件，选好工作表或页码后再提问。' : automaticMode ? '可以查资料、处理文件、做方案，也能帮你办理工作台业务。' : rosterOnly ? '当前可在本地核对员工档案，请添加登记表或填写资料。' : '当前可查询工作台入口和系统连接。' }}</p>
+                <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
+                  :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
+                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
+                  @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
+                  @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
                 <PersonaBar
                   v-if="automaticMode && !attachments.length"
                   v-model="selectedPersonaId"
@@ -130,11 +135,6 @@
                   @select="onSelectPersona"
                   @pick-example="pickPersonaExample"
                 />
-                <Composer ref="composer" v-model="input" v-model:selected-model="selectedModel" v-model:thinking="selectedThinking" hero
-                  :attachments="attachments" :models="catalog.runtime?.models || []" :model-catalog="catalog.runtime?.model_catalog || []"
-                  :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
-                  @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
-                  @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
                 <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
                 <div v-if="(automaticMode || rosterOnly) && !attachments.length" class="cards">
                   <button v-for="s in suggestions" :key="s.title" type="button" class="card" :disabled="busy" @click="chooseSuggestion(s)">
@@ -570,8 +570,8 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .back:hover, .side-link:hover { background: rgba(20, 24, 40, .055); color: var(--jc-brand); }
 .mem-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
 .mem-dot.on { background: var(--jc-up); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
-@media (max-width: 1120px) {
-  .wiki-entry span { display: none; }
+@media (max-width: 1180px) {
+  .wiki-entry span, .mem-entry span { display: none; }
 }
 .scrim { display: none; }
 
@@ -583,7 +583,7 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--jc-ink-2); }
 .model-pill,.bar-action { display: inline-flex; align-items: center; gap: 6px; height: 33px; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--jc-ink-2); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .bar-action .el-icon { font-size: 16px; }
-.bar-action span { color: var(--jc-brand); font-weight: 600; }
+.bar-action .count-badge { color: var(--jc-brand); font-weight: 600; }
 .bar-action:hover,.bar-action[aria-pressed=true],.model-pill:hover { background: #eef2f8; color: var(--jc-brand); }
 .model-pill { font-size: 12px; color: var(--jc-ink-3); }
 .model-pill i { height: 6px; width: 6px; border-radius: 50%; background: #96a5be; }

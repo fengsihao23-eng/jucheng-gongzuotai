@@ -1,6 +1,6 @@
 <!-- 复合工作流 Plan Checklist：呈现多步业务规划与确认单断点进度 -->
 <template>
-  <section v-if="steps.length" class="plan-card" :class="{ compact, collapsed }" aria-label="执行计划进度">
+  <section v-if="steps.length" class="plan-card" :data-compact="compact || undefined" :data-collapsed="collapsed || undefined" aria-label="执行计划进度">
     <header class="plan-hd" @click="collapsed = !collapsed">
       <div class="plan-hd-left">
         <span class="plan-tag">执行计划</span>
@@ -209,7 +209,7 @@ watch(
   cursor: pointer;
 }
 .plan-toggle svg { transition: transform .16s ease; }
-.plan-card.collapsed .plan-toggle svg { transform: rotate(-90deg); }
+.plan-card[data-collapsed="true"] .plan-toggle svg { transform: rotate(-90deg); }
 
 .plan-bar {
   height: 3px;
@@ -309,8 +309,8 @@ watch(
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.plan-card.compact .plan-hd { padding: 7px 10px; }
-.plan-card.compact .plan-steps { padding: 5px 10px 8px; }
+.plan-card[data-compact="true"] .plan-hd { padding: 7px 10px; }
+.plan-card[data-compact="true"] .plan-steps { padding: 5px 10px 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   .step-pulse { animation: none; }
