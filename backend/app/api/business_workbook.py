@@ -263,6 +263,7 @@ class CollectionExecutionIn(BaseModel):
     next_step: str | None = Field(default=None, max_length=2000)
     expected_on: date | None = None
     expected_progress_id: int | None = Field(default=None, gt=0)
+    expected_shared_id: int | None = Field(default=None, gt=0)
 
 
 class CollectionDraftIn(BaseModel):

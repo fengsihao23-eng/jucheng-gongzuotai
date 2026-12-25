@@ -8,7 +8,7 @@
         <header class="record-head">
           <div class="record-identity">
             <div class="record-tags">
-              <StatusPill v-if="status || latest" :text="status || progressLabels[latest.status]"
+              <StatusPill v-if="status || latest" :text="status || latestLabel"
                 :tone="status ? statusTone : progressTones[latest.status]" dot />
               <span>{{ data?.record.module }}</span>
             </div>
@@ -32,6 +32,11 @@
         <div class="record-grid">
           <div class="record-stack">
             <slot name="details" />
+            <section v-if="isCollection && latest" class="record-section">
+              <h3>最新跟进 <small class="jc-muted">{{ datetime(latest.created_at) }}</small></h3>
+              <p class="record-text">{{ latest.content }}</p>
+              <p v-if="latest.expected_on" class="record-text">预计回款日 · {{ latest.expected_on }}</p>
+            </section>
             <section v-if="!$slots.details && (($slots.default && !fullWidthContent) || data?.record.context || (data?.record.path && linked))" class="record-section">
               <slot v-if="!fullWidthContent && $slots.default" />
               <template v-else-if="data?.record.context"><h3>{{ contextTitle || '业务内容' }}</h3><p class="record-text">{{ data.record.context }}</p></template>
@@ -164,10 +169,11 @@
         <strong>{{ item.title || actionLabels[item.action] || item.action }}</strong>
         <span v-if="item.recipient" class="jc-small jc-muted"> · 给 {{ item.recipient }}</span>
         <StatusPill v-if="item.action === 'request'" :text="item.replied ? '已回复' : '待回复'" :tone="item.replied ? 'up' : 'warn'" />
-        <StatusPill v-else-if="item.status" :text="progressLabels[item.status]" :tone="progressTones[item.status]" />
+        <StatusPill v-else-if="item.status && !(isCollection && item.title)" :text="progressLabels[item.status]" :tone="progressTones[item.status]" />
         <p class="record-text">{{ item.content }}</p>
         <p v-if="item.problems" class="record-text jc-down">阻碍 · {{ item.problems }}</p>
         <p v-if="item.next_step" class="record-text">下一步 · {{ item.next_step }} {{ item.next_due_on || '' }}</p>
+        <p v-if="item.expected_on" class="record-text">预计回款日 · {{ item.expected_on }}</p>
         <FeedbackAttachmentList :files="item.attachments" />
         <el-button v-if="item.can_reply" link type="primary" @click="beginReply(item); historyOpen = false">回复这条要求</el-button>
       </el-timeline-item>
@@ -214,11 +220,13 @@ const progressLabels = { doing: '推进中', blocked: '遇到阻碍', done: '已
 const progressTones = { doing: 'brand', blocked: 'down', done: 'up' }
 const actionLabels = { note: '留言', request: '办理要求', reply: '回复', progress: '进展反馈' }
 const latest = computed(() => data.value?.latest)
+const isCollection = computed(() => ['workbook-collections', 'workbook-sporadic'].includes(recordTarget.value?.kind))
+const latestLabel = computed(() => (isCollection.value && latest.value?.title) || progressLabels[latest.value?.status])
 const summary = computed(() => {
   const fields = props.facts || data.value?.record.facts || []
   if (!data.value || props.fixedFacts) return fields.slice(0, 4)
   const tracking = { label: data.value.pending ? '跟进情况' : '最新反馈',
-    value: (data.value.pending ? `${data.value.pending} 项待回复` : progressLabels[latest.value?.status]) || '待反馈',
+    value: (data.value.pending ? `${data.value.pending} 项待回复` : latestLabel.value) || '待反馈',
     hint: latest.value?.next_due_on ? `下次跟进 ${latest.value.next_due_on}` : undefined }
   return [...fields.slice(0, 3), tracking]
 })

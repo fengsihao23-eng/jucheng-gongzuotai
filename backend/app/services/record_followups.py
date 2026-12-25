@@ -13,7 +13,7 @@ from app.core.response import BizError, bad_request, conflict, forbidden, not_fo
 from app.core.timeutil import now
 from app.models import (BizProject, BizProjectFeedback, ContractWorkbook, KeyProjectTaskUpdate, MktCompetitorProject, MktCompetitorUpdate, OpsSchoolVisit,
                         RecordFollowup as Entry, RptReport, SysNotify, SysUser, WorkbookProjectFeedback)
-from app.services import feedback_attachments, notify_service, operations_scope, record_followup_targets as targets, workbook_project_feedback as workbook_feedback
+from app.services import feedback_attachments, notify_service, operations_scope, record_followup_targets as targets, sporadic_workbook, workbook_project_feedback as workbook_feedback
 
 NOTICE = "record_followup"
 
@@ -54,6 +54,9 @@ class FollowupIn(BaseModel):
 
 
 def _entries(record):
+    if record.shared_collection:
+        kinds = (sporadic_workbook.COLLECTION, sporadic_workbook.KIND)
+        return select(Entry).where(Entry.target_kind.in_(kinds), Entry.target_key == record.key)
     return select(Entry).where(Entry.target_kind == record.kind, Entry.target_key == record.key)
 
 
@@ -107,6 +110,10 @@ def _archive_feedback(db, record):
 
 
 def _legacy_rows(db, record):
+    if record.collection_keys:
+        from app.services.collection_followups import progress_history
+
+        return progress_history(db, record.workbook, record.sheet, record.collection_keys)
     if record.legacy is None:
         return []
     kind, ident = record.legacy
@@ -144,7 +151,7 @@ def _legacy_rows(db, record):
 
 
 def _latest_progress(db, record, legacy):
-    row = db.scalar(_entries(record).where(Entry.action == "progress").order_by(Entry.id.desc()).limit(1))
+    row = db.scalar(_entries(record).where(Entry.action == "progress").order_by(Entry.created_at.desc(), Entry.id.desc()).limit(1))
     baseline = legacy[0] if legacy else None
     key = (str(row.id) if row else "") + "/" + (baseline["key"] if baseline else "")
     if row and (not baseline or row.created_at >= baseline["created_at"]):
@@ -396,7 +403,8 @@ def archive(db, p, record, body):
 def write(db, p, record, body, *, notice_ids=None, uploads=None):
     client_id = str(body.client_id)
     _lock(db, f"record-followup-submission:{p.id}:{client_id}")
-    _lock(db, f"record-followup:{record.kind}:{record.key}")
+    lock_kind = sporadic_workbook.COLLECTION if record.shared_collection else record.kind
+    _lock(db, f"record-followup:{lock_kind}:{record.key}")
     if record.workbook:
         _lock_workbook(db, record)
     record = targets.resolve(db, p, record.kind, record.reference, lock=True)

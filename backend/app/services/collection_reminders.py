@@ -9,7 +9,7 @@ from app.core.audit import log_op
 from app.core.deps import build_principal
 from app.core.response import bad_request, conflict, forbidden
 from app.core.timeutil import TZ, day_bounds, now, today
-from app.models import (SysNotify, SysUser, WorkbookCollectionProgress as Progress,
+from app.models import (RecordFollowup, SysNotify, SysUser, WorkbookCollectionProgress as Progress,
                         WorkbookCollectionReminder as Rule, WorkbookCollectionRequest as Followup)
 from app.services import business_record_access as access, business_workbook as source, collection_followups as followups
 from app.services.collection_service import can_request
@@ -69,12 +69,27 @@ def scan_owner_followups(db):
 
 
 def _deadline(db, rule):
+    from app.services import sporadic_workbook
+    from app.services.record_followup_targets import workbook_record_key
+
     request = db.get(Followup, rule.request_id)
-    progress = db.scalar(select(Progress).join(Followup, Progress.request_id == Followup.id).where(
+    if not request:
+        return rule.due_on
+    native = db.scalar(select(Progress.created_at).join(Followup, Progress.request_id == Followup.id).where(
         Followup.workbook_id == rule.workbook_id, Followup.sheet_id == rule.sheet_id, Followup.row_key == rule.row_key,
         Progress.author_id == request.recipient_id, Progress.created_at >= rule.updated_at)
-        .order_by(Progress.id.desc()).limit(1)) if request else None
-    return max(rule.due_on, progress.created_at.astimezone(TZ).date() + timedelta(days=1 if rule.cadence == "daily" else 7)) if progress else rule.due_on
+        .order_by(Progress.created_at.desc()).limit(1))
+    key = workbook_record_key(rule.workbook_id, rule.sheet_id, rule.row_key)
+    shared = db.scalar(select(RecordFollowup.created_at).where(
+        RecordFollowup.target_kind.in_((sporadic_workbook.COLLECTION, sporadic_workbook.KIND)),
+        RecordFollowup.target_key == key, RecordFollowup.action == "progress",
+        RecordFollowup.author_id == request.recipient_id, RecordFollowup.created_at >= rule.updated_at)
+        .order_by(RecordFollowup.created_at.desc()).limit(1))
+    latest = max((stamp for stamp in (native, shared) if stamp), default=None)
+    if not latest:
+        return rule.due_on
+    interval = timedelta(days=1 if rule.cadence == "daily" else 7)
+    return max(rule.due_on, latest.astimezone(TZ).date() + interval)
 
 
 def find(db, wb, sheet, keys):

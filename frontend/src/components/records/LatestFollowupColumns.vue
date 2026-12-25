@@ -1,11 +1,13 @@
 <template>
   <el-table-column label="最新跟进时间" width="140">
-    <template #default="{ row }"><span class="jc-num">{{ datetime(row.latest_feedback?.created_at) }}</span></template>
+    <template #default="{ row }"><span class="jc-num">{{ datetime(row.latest_feedback?.created_at || row.latest_discussion?.created_at) }}</span></template>
   </el-table-column>
   <el-table-column :label="contentLabel" min-width="172" :show-overflow-tooltip="preview && overflowTooltip">
     <template #default="{ row }">
       <span :class="{ 'latest-followup-text jc-ellipsis': !preview }">
-        {{ row.latest_feedback?.content || (sourceProgress && row.progress ? `原表 · ${row.progress}` : '—') }}
+        <template v-if="row.latest_feedback">{{ row.latest_feedback.content }}</template>
+        <template v-else-if="row.latest_discussion">{{ row.latest_discussion.action === 'reply' ? '回复' : '留言' }} · {{ row.latest_discussion.content }}</template>
+        <template v-else>{{ sourceProgress && row.progress ? `原表 · ${row.progress}` : '—' }}</template>
       </span>
     </template>
   </el-table-column>

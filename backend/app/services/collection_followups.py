@@ -14,6 +14,7 @@ from app.core.timeutil import now, today, utcnow
 from app.integration import llm
 from app.models import (
     ContractWorkbook,
+    RecordFollowup,
     SysNotify,
     SysUser,
     WorkbookCollectionProgress as Progress,
@@ -104,9 +105,87 @@ def _brief(row, p, latest_prog=None):
     }
 
 
-def summaries(db, wb, p, items):
-    if not items:
-        return {}
+def progress_history(db, workbook_id, sheet_id, keys):
+    """Show contract execution updates in the record dialog without copying them."""
+    query = (select(Progress, SysUser.name).join(Followup, Followup.id == Progress.request_id)
+             .outerjoin(SysUser, SysUser.id == Progress.author_id)
+             .where(Followup.workbook_id == workbook_id, Followup.sheet_id == sheet_id,
+                    Followup.row_key.in_(keys), Followup.cancelled_at.is_(None))
+             .order_by(Progress.created_at.desc(), Progress.id.desc()))
+    entries = db.execute(query).all()
+    files = feedback_attachments.by_record(db, Progress, (row.id for row, _ in entries))
+    history = [{"key": f"collection-prog-{row.id}", "action": "progress", "title": STAGES.get(row.stage, "跟进反馈"),
+                "author": name or "历史成员", "created_at": row.created_at, "content": row.content,
+                "problems": row.problems, "next_step": row.next_step, "expected_on": row.expected_on,
+                "status": "blocked" if row.stage == "blocked" or row.problems else "doing",
+                "attachments": files[row.id]} for row, name in entries]
+    # Before stage tracking, a reply could be stored on the request alone.
+    replies = (select(Followup, SysUser.name).outerjoin(SysUser, SysUser.id == Followup.recipient_id)
+               .where(Followup.workbook_id == workbook_id, Followup.sheet_id == sheet_id,
+                      Followup.row_key.in_(keys), Followup.cancelled_at.is_(None), Followup.reply.is_not(None),
+                      Followup.replied_at.is_not(None), ~select(Progress.id).where(Progress.request_id == Followup.id).exists()))
+    for row, name in db.execute(replies):
+        history.append({"key": f"collection-reply-{row.id}", "action": "progress", "title": "跟进回复",
+                        "content": row.reply, "created_at": row.replied_at, "expected_on": row.expected_on,
+                        "author": name or "历史成员", "status": "doing", "attachments": []})
+    return sorted(history, key=lambda entry: entry["created_at"], reverse=True)
+
+
+def _shared_feedback(db, wb, p, items, *, include_discussion=False):
+    """Only join sporadic feedback for contracts accessible through both views."""
+    from app.services import sporadic_workbook
+    from app.services.record_followup_targets import workbook_record_key
+
+    keys = {}
+    shared = set()
+    for sheet in source.collection_sheets(wb):
+        entries, _, _ = sporadic_workbook.visible_entries(db, p, sheet)
+        roots = {entry["feedback_row"] for entry in entries if entry["feedback_row"]}
+        for item in items:
+            if item["sheet_id"] != sheet.id:
+                continue
+            number = item.get("group_row", item["row"])
+            identity = source.workbook_identity(sheet.rows.get(number))
+            if identity:
+                key = workbook_record_key(wb.id, sheet.id, identity)
+                keys[item["id"]] = key
+                if number in roots:
+                    shared.add(key)
+    if not keys:
+        return {}, {}
+    actions = ("progress", "note", "reply") if include_discussion else ("progress",)
+    query = (select(RecordFollowup, SysUser.name).outerjoin(SysUser, SysUser.id == RecordFollowup.author_id)
+             .where(RecordFollowup.action.in_(actions), or_(
+                 (RecordFollowup.target_kind == sporadic_workbook.COLLECTION) & RecordFollowup.target_key.in_(keys.values()),
+                 (RecordFollowup.target_kind == sporadic_workbook.KIND) & RecordFollowup.target_key.in_(shared)))
+             .order_by(RecordFollowup.target_key, RecordFollowup.action, RecordFollowup.created_at.desc(), RecordFollowup.id.desc())
+             .distinct(RecordFollowup.target_key, RecordFollowup.action))
+    latest, discussion = {}, {}
+    for row, author in db.execute(query):
+        if row.action != "progress":
+            last = discussion.get(row.target_key)
+            if not last or row.created_at > last["created_at"]:
+                discussion[row.target_key] = {"created_at": row.created_at, "content": row.content, "action": row.action}
+            continue
+        blocked = row.status == "blocked" or bool(row.problems)
+        stage_name = "跟进已完成" if row.status == "done" else "跟进中"
+        latest[row.target_key] = {
+            "shared_id": row.id, "progress_id": None, "stage": "blocked" if blocked else None,
+            "stage_name": "需协调" if blocked else stage_name,
+            "content": row.content, "author_name": author, "created_at": row.created_at,
+            "has_problem": blocked, "problems": row.problems or None, "next_step": row.next_step or None,
+            "next_due_on": row.next_due_on, "expected_on": None, "status": row.status,
+        }
+    return ({ident: latest[key] for ident, key in keys.items() if key in latest},
+            {ident: discussion[key] for ident, key in keys.items() if key in discussion})
+
+
+def _shared_progress(db, wb, p, item):
+    progress, _ = _shared_feedback(db, wb, p, [item])
+    return progress.get(item["id"])
+
+
+def _native_summaries(db, wb, p, items, *, active_only=False):
     sheets = {s.id: s for s in source.collection_sheets(wb)}
     keys = {
         r['id']: [(r['sheet_id'], k) for k in _keys(sheets[r['sheet_id']].rows[r['row']].get('record'))]
@@ -115,13 +194,10 @@ def summaries(db, wb, p, items):
     pairs = set(pair for values in keys.values() for pair in values)
     if not pairs:
         return {}
-    all_rows_for_pairs = list(db.scalars(
-        _participants(
-            select(Followup).where(Followup.workbook_id == wb.id, tuple_(Followup.sheet_id, Followup.row_key).in_(pairs)),
-            p,
-            wb,
-        ).order_by(Followup.id.desc())
-    ))
+    query = select(Followup).where(Followup.workbook_id == wb.id, tuple_(Followup.sheet_id, Followup.row_key).in_(pairs))
+    if active_only:
+        query = query.where(Followup.cancelled_at.is_(None))
+    all_rows_for_pairs = list(db.scalars(_participants(query, p, wb).order_by(Followup.id.desc())))
     if not all_rows_for_pairs:
         return {}
     req_ids = [r.id for r in all_rows_for_pairs]
@@ -155,7 +231,31 @@ def summaries(db, wb, p, items):
                 latest_feedback = {'created_at': reply.replied_at, 'content': reply.reply}
             elif latest_prog:
                 latest_feedback = {'created_at': latest_prog.created_at, 'content': latest_prog.content}
-            result[item_id] = {**_brief(chosen, p, latest_prog=latest_prog), 'latest_feedback': latest_feedback}
+            brief = _brief(chosen, p, latest_prog=latest_prog)
+            if not brief["latest_content"] and chosen.content != SELF_TRACK_MARKER:
+                brief["latest_content"] = chosen.content
+            if latest_feedback:
+                brief.update(latest_content=latest_feedback["content"], updated_at=latest_feedback["created_at"])
+            result[item_id] = {**brief, "latest_feedback": latest_feedback}
+    return result
+
+
+def summaries(db, wb, p, items, *, active_only=False, include_discussion=False):
+    if not items:
+        return {}
+    result = _native_summaries(db, wb, p, items, active_only=active_only)
+    progress, discussion = _shared_feedback(db, wb, p, items, include_discussion=include_discussion)
+    if include_discussion:
+        for item in items:
+            item["latest_discussion"] = discussion.get(item["id"])
+    for ident, update in progress.items():
+        tracking = result.setdefault(ident, {"state": "tracked", "can_reply": False, "expected_on": None})
+        native = tracking.get("latest_feedback")
+        if not native or update["created_at"] > native["created_at"]:
+            tracking.update(stage=update["stage"], stage_name=update["stage_name"], has_problem=update["has_problem"],
+                            problems=update["problems"], next_step=update["next_step"], next_due_on=update["next_due_on"],
+                            updated_at=update["created_at"], latest_content=update["content"], status=update["status"],
+                            latest_feedback={"content": update["content"], "created_at": update["created_at"]})
     return result
 
 
@@ -180,7 +280,9 @@ def history(db, p, sheet_id, row_number, revision):
     choices = _recipient_choices(db, p, item, keys, pending)
     name = source.layout.norm(item.get('owner'))
     matched = [u.id for u in choices if name and source.layout.norm(u.name) == name]
+    tracking = summaries(db, wb, p, [item]).get(item["id"])
     return {'entries': entries, 'name': item['name'], 'owner': item.get('owner'), 'pending': pending,
+            'latest_feedback': tracking.get("latest_feedback") if tracking else None,
             'can_request': bool(can_request(p) and keys and not pending and choices),
             'suggested_recipient_id': matched[0] if len(matched) == 1 else None,
             'choices': [{'id': u.id, 'name': u.name, 'department': u.dept_code} for u in choices]}
@@ -460,9 +562,18 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
 
     pending_req = next((r for r in reversed(records) if _state(r) == 'pending'), None)
     latest_prog = progs[-1] if progs else None
-    latest_stage = latest_prog.stage if latest_prog else None
-    latest_problems = (latest_prog.problems or '').strip() if latest_prog else ''
-    has_problem = bool(latest_stage == 'blocked' or latest_problems)
+    latest = {
+        'progress_id': latest_prog.id, 'stage': latest_prog.stage,
+        'stage_name': STAGES.get(latest_prog.stage, latest_prog.stage), 'content': latest_prog.content,
+        'problems': latest_prog.problems, 'next_step': latest_prog.next_step,
+        'expected_on': str(latest_prog.expected_on) if latest_prog.expected_on else None,
+        'author_name': users.get(latest_prog.author_id), 'created_at': latest_prog.created_at,
+    } if latest_prog else None
+    shared = _shared_progress(db, wb, p, item)
+    if shared and (not latest or shared["created_at"] > latest["created_at"]):
+        latest = {**shared, 'expected_on': latest.get('expected_on') if latest else None}
+    latest_stage = latest["stage"] if latest else None
+    has_problem = bool(latest and (latest_stage == 'blocked' or (latest['problems'] or '').strip()))
 
     if has_problem:
         status_label = '存在问题 · 需协调'
@@ -473,8 +584,8 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
     elif latest_stage == 'reported_paid':
         status_label = STAGES['reported_paid']
         status_tone = 'up'
-    elif latest_stage:
-        status_label = STAGES.get(latest_stage, '跟进中')
+    elif latest:
+        status_label = latest['stage_name']
         status_tone = 'info'
     else:
         status_label = '待登记跟进'
@@ -515,17 +626,8 @@ def execution_detail(db, p, sheet_id, row_number, revision=''):
             'can_cancel': pending_req.author_id == p.id,
             'is_recipient': pending_req.recipient_id == p.id,
         } if pending_req else None,
-        'latest': {
-            'progress_id': latest_prog.id,
-            'stage': latest_prog.stage,
-            'stage_name': STAGES.get(latest_prog.stage, latest_prog.stage),
-            'content': latest_prog.content,
-            'problems': latest_prog.problems,
-            'next_step': latest_prog.next_step,
-            'expected_on': str(latest_prog.expected_on) if latest_prog.expected_on else None,
-            'author_name': users.get(latest_prog.author_id) or '跟进人',
-            'created_at': latest_prog.created_at,
-        } if latest_prog else None,
+        'latest': latest,
+        'latest_shared_id': shared["shared_id"] if shared else None,
         'latest_progress_id': latest_prog.id if latest_prog else None,
         'updates': updates,
         'notification_deliveries': deliveries,
@@ -564,6 +666,10 @@ def submit_execution(db, p, sheet_id, row_number, body, *, uploads=None):
         last_prog = db.scalar(select(Progress).where(Progress.request_id.in_(req_ids)).order_by(Progress.id.desc()).limit(1)) if req_ids else None
         if body.expected_progress_id != (last_prog.id if last_prog else None):
             raise conflict('该条目跟进记录已有新变化，请刷新后继续提交')
+    if 'expected_shared_id' in body.model_fields_set:
+        shared = _shared_progress(db, wb, p, item)
+        if body.expected_shared_id != (shared["shared_id"] if shared else None):
+            raise conflict('该合同已有新的反馈，请查看后再提交')
 
     pending_req = next((r for r in records if _state(r) == 'pending'), None)
     notices = []
@@ -643,67 +749,6 @@ def draft_execution_text(db, p, sheet_id, row_number, text: str):
     if normalized != text.strip():
         return {'assisted': True, 'text': normalized}
     return {'assisted': False, 'text': cleaned}
-
-
-def all_active_followups(db, wb):
-    """Aggregate latest execution records across all collection items in the workbook for stage reporting."""
-    sheets = {s.id: s for s in source.collection_sheets(wb)}
-    all_reqs = list(db.scalars(select(Followup).where(
-        Followup.workbook_id == wb.id, Followup.cancelled_at.is_(None)
-    ).order_by(Followup.id.asc())))
-    if not all_reqs:
-        return {}
-    req_ids = [r.id for r in all_reqs]
-    progs = list(db.scalars(select(Progress).where(Progress.request_id.in_(req_ids)).order_by(Progress.id.asc())))
-    user_ids = {uid for r in all_reqs for uid in (r.author_id, r.recipient_id)} | {pr.author_id for pr in progs}
-    users = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(user_ids))).all()) if user_ids else {}
-
-    progs_by_req = {}
-    for pr in progs:
-        progs_by_req.setdefault(pr.request_id, []).append(pr)
-
-    by_pair = {}
-    for r in all_reqs:
-        pair = (r.sheet_id, r.row_key)
-        entry = by_pair.setdefault(pair, {'requests': [], 'progs': []})
-        entry['requests'].append(r)
-        entry['progs'].extend(progs_by_req.get(r.id, []))
-
-    result = {}
-    for s_id, sheet in sheets.items():
-        for item in sheet.items:
-            keys = _keys(sheet.rows[item['row']].get('record'))
-            reqs, item_progs = [], []
-            seen_req = set()
-            for k in keys:
-                data = by_pair.get((s_id, k))
-                if not data:
-                    continue
-                for r in data['requests']:
-                    if r.id not in seen_req:
-                        seen_req.add(r.id)
-                        reqs.append(r)
-                        item_progs.extend(progs_by_req.get(r.id, []))
-            if not reqs and not item_progs:
-                continue
-            item_progs.sort(key=lambda x: x.id)
-            latest_p = item_progs[-1] if item_progs else None
-            pending_r = next((r for r in reversed(reqs) if _state(r) == 'pending'), None)
-            stage = latest_p.stage if latest_p else None
-            problems = (latest_p.problems or '').strip() if latest_p else ''
-            result[item['id']] = {
-                'stage': stage,
-                'stage_name': STAGES.get(stage) if stage else ('待回复跟进' if pending_r else '已发起'),
-                'has_problem': bool(stage == 'blocked' or problems),
-                'content': latest_p.content if latest_p else (reqs[-1].reply or reqs[-1].content),
-                'problems': problems or None,
-                'next_step': latest_p.next_step if latest_p else None,
-                'expected_on': str(latest_p.expected_on) if (latest_p and latest_p.expected_on) else (str(reqs[-1].expected_on) if reqs[-1].expected_on else None),
-                'author_name': users.get(latest_p.author_id) if latest_p else users.get(reqs[-1].recipient_id),
-                'updated_at': latest_p.created_at if latest_p else (reqs[-1].replied_at or reqs[-1].created_at),
-                'pending': bool(pending_r),
-            }
-    return result
 
 
 def eligible_notice(db, notice):

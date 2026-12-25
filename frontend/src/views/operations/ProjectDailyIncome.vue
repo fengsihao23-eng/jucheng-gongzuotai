@@ -5,6 +5,7 @@
         <h3>项目日收入</h3>
         <p v-if="source?.paused" class="jc-small jc-muted">收入来源暂停，暂按 0 统计</p>
         <p v-else-if="source?.synced_at" class="jc-small jc-muted"><template v-if="xiyouImport">银行收款</template>更新于 {{ datetime(source.synced_at) }}<template v-if="source.enabled"> · 每 {{ source.poll_minutes / 60 }} 小时检查</template></p>
+        <p v-if="source?.retry_at" class="jc-small jc-muted" role="status">连接暂时中断，系统将自动重试，当前显示上次同步数据。</p>
         <p v-if="xiyouImport" class="jc-small jc-muted">{{ xiyouImport.uploaded_at ? '西柚订单上传于 ' + datetime(xiyouImport.uploaded_at) : '西柚订单待上传' }}</p>
       </div>
       <div class="jc-row wrap daily-controls">
@@ -88,7 +89,7 @@
       <el-empty v-else :image-size="50" description="所选月份暂无西柚订单" />
     </el-dialog>
 
-    <el-dialog v-model="sourcesOpen" title="日收入数据来源" width="min(620px, 96vw)" append-to-body @open="reviewPage = 1">
+    <el-dialog v-model="sourcesOpen" title="日收入数据来源" width="min(620px, 96vw)" append-to-body @open="resetReview">
       <ul class="daily-sources">
         <li v-for="document in source?.documents" :key="document.kind">
           <a v-if="document.url" :href="document.url" target="_blank" rel="noopener noreferrer">{{ document.title }}</a>
@@ -96,8 +97,15 @@
         </li>
       </ul>
       <p v-if="source?.checked_at" class="jc-muted">最近检查 {{ datetime(source.checked_at) }}</p>
+      <p v-if="source?.error_detail" class="jc-muted">{{ source.error_detail }}</p>
       <p v-if="xiyouImport?.filename" class="jc-muted">最近上传 {{ xiyouImport.filename }}</p>
-      <p v-if="source?.review?.count">待核对 {{ source.review.count }} 项<template v-if="source.review.count > source.review.items.length">，下方显示前 {{ source.review.items.length }} 项</template></p>
+      <el-radio-group v-if="source?.review?.source_count" v-model="reviewScope" aria-label="核对范围" @change="reviewPage = 1">
+        <el-radio-button value="project">本项目所选月（{{ source.review.count }}）</el-radio-button>
+        <el-radio-button value="source">全部原表（{{ source.review.source_count }}）</el-radio-button>
+      </el-radio-group>
+      <p v-if="reviewScope === 'source'" class="jc-muted">包含其他项目、往年记录和未能确认归属的收款。</p>
+      <p v-else-if="source?.review && !reviewRows.length && data?.month" class="jc-muted">本项目 {{ monthLabel(data.month) }} 暂无待核对记录。</p>
+      <p v-if="reviewCount > reviewRows.length" class="jc-muted">下方显示前 {{ reviewRows.length }} 项</p>
       <el-table v-if="reviewItems.length" :data="reviewItems" stripe max-height="330">
         <el-table-column label="来源" width="96">
           <template #default="{ row }">{{ sourceLabels[row.source] }}</template>
@@ -107,14 +115,14 @@
         </el-table-column>
         <el-table-column label="核对事项" prop="message" min-width="150" />
       </el-table>
-      <el-pagination v-if="source?.review?.items.length > 20" v-model:current-page="reviewPage"
-        :page-size="20" :total="source.review.items.length" layout="prev, pager, next" />
+      <el-pagination v-if="reviewRows.length > 20" v-model:current-page="reviewPage"
+        :page-size="20" :total="reviewRows.length" layout="prev, pager, next" />
     </el-dialog>
   </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import api from '@/api/client'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { datetime, money } from '@/utils/format'
@@ -139,7 +147,14 @@ const visibleSchools = computed(() => {
 const emptyText = computed(() => source.value?.synced_at || xiyouImport.value
   ? '该月份暂无项目日收入' : '等待企微收款原表同步')
 const reviewPage = ref(1)
-const reviewItems = computed(() => source.value?.review?.items.slice((reviewPage.value - 1) * 20, reviewPage.value * 20) || [])
+const reviewScope = ref('project')
+function resetReview() {
+  reviewPage.value = 1
+  reviewScope.value = 'project'
+}
+const reviewRows = computed(() => source.value?.review?.[reviewScope.value === 'source' ? 'source_items' : 'items'] || [])
+const reviewCount = computed(() => source.value?.review?.[reviewScope.value === 'source' ? 'source_count' : 'count'] || 0)
+const reviewItems = computed(() => reviewRows.value.slice((reviewPage.value - 1) * 20, reviewPage.value * 20))
 const warning = computed(() => error.value || source.value?.error || (source.value?.stale ? '企微检查延迟，当前显示上次同步数据' : ''))
 const monthLabel = value => value.slice(0, 4) + ' 年 ' + Number(value.slice(5)) + ' 月'
 const endpoint = computed(() => '/operations/' + props.projectId + '/income/daily-receipts')
@@ -164,7 +179,21 @@ async function load(quiet = false) {
   }
 }
 
+watch(() => props.projectId, () => {
+  data.value = null
+  month.value = ''
+  dayOpen.value = schoolsOpen.value = sourcesOpen.value = false
+  clearDay()
+})
 watch(() => [props.projectId, props.active, month.value], () => load(), { immediate: true })
+watch(() => [props.active, source.value?.retry_at], ([active, retryAt], _, cleanup) => {
+  if (!active || !retryAt) return
+  const timer = setInterval(() => {
+    if (!document.hidden && !loading.value) load(true)
+  }, 60000)
+  cleanup(() => clearInterval(timer))
+})
+onBeforeUnmount(() => { reportRequest++; detailRequest++ })
 useBusinessRefresh(() => load(true), { interval: AUTO_REFRESH_MS, enabled: () => props.active && !loading.value })
 
 function selectMonth(value) {

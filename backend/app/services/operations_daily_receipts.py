@@ -53,9 +53,21 @@ class Receipt:
     memo: str
     fingerprint: str
     project_id: int | None = None
+    account: str = ""
+    payer: str = ""
 
     def location(self):
-        return {"source": self.source, "sheet": self.sheet_name, "row": self.row}
+        return {"source": self.source, "sheet": self.sheet_name, "row": self.row,
+                "month": self.received_on.strftime("%Y-%m"), "project_ids": [self.project_id]}
+
+
+def _receipt_key(on, amount, account, payer, memo, project):
+    return json.dumps((on.isoformat(), str(amount), account, payer, memo, project),
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def _fingerprint(key, occurrence):
+    return hashlib.sha256(f"{occurrence}:{key}".encode()).hexdigest()
 
 
 def normalized(value):
@@ -156,21 +168,22 @@ def report_rows(source, tabs, projects):
                 counts["summary"] += 1
                 continue
             counts["rows"] += 1
-            location = {"source": source, "sheet": sheet_name, "row": number}
+            memo, project = plain["memo"], plain.get("project", "")
+            ids = project_candidates(projects, project, memo)
+            location = {"source": source, "sheet": sheet_name, "row": number, "project_ids": ids}
             try:
                 on = receipt_date(plain["date"], year)
+                location["month"] = on.strftime("%Y-%m")
                 amount = Decimal(finance.parse_money(plain["amount"]))
             except (ValueError, InvalidOperation):
                 counts["invalid"] += 1
                 issues.append({**location, "message": "收款日期或实收金额待核对"})
                 continue
-            memo, project = plain["memo"], plain.get("project", "")
             text = f"{project} {memo}".strip()
             if (not amount or text == "测试" or OTHER_RECEIPT.search(text) or
                     CHANNEL_SETTLEMENT.search(f"{plain.get('payer', '')} {text}")):
                 counts["excluded"] += 1
                 continue
-            ids = project_candidates(projects, project, memo)
             if len(ids) == 1 and not (amount > 0 and re.search(r"退款|退回|退还", text)):
                 project_id = ids[0]
                 if source == "bank" and project_names[project_id] == "英语听说" and not english_c_end(project, memo):
@@ -182,12 +195,12 @@ def report_rows(source, tabs, projects):
                 counts["unassigned"] += 1
                 reason = "项目归属待核对" if len(ids) != 1 else "退款说明与正向实收金额待核对"
                 issues.append({**location, "message": reason})
-            values = (on.isoformat(), str(amount), plain.get("account", ""), plain.get("payer", ""), memo, project)
-            key = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+            account, payer = plain.get("account", ""), plain.get("payer", "")
+            key = _receipt_key(on, amount, account, payer, memo, project)
             occurrences[tab_id, key] += 1
-            fingerprint = hashlib.sha256(f"{occurrences[tab_id, key]}:{key}".encode()).hexdigest()
+            fingerprint = _fingerprint(key, occurrences[tab_id, key])
             parsed.append(Receipt(source, tab_id, sheet_name, number, on, amount, project[:500], memo[:1000],
-                                  fingerprint, project_id))
+                                  fingerprint, project_id, account, payer))
     return parsed, counts, issues
 
 
@@ -201,17 +214,51 @@ def receipt_date(raw, year):
     return value
 
 
-def reconcile(receipts, posted):
+def _label_changes(missing, candidates):
+    """Match a label edit only if restoring the old text reproduces the posted fingerprint."""
+    def group(row):
+        return row.source, row.sheet_id, row.received_on, row.amount, row.project_id, row.memo
+
+    previous = defaultdict(list)
+    current = defaultdict(list)
+    for row in missing:
+        previous[group(row)].append(row)
+    for row in candidates:
+        if row.project_id is not None:
+            current[group(row)].append(row)
+    for key, old_rows in previous.items():
+        if len(old_rows) != 1 or len(current[key]) != 1:
+            continue
+        old, new = old_rows[0], current[key][0]
+        if old.project_label == new.project:
+            continue
+        original = _receipt_key(new.received_on, new.amount, new.account, new.payer, new.memo, old.project_label)
+        if old.fingerprint == _fingerprint(original, 1):
+            yield old, new
+
+
+def reconcile(receipts, posted, *, refreshed=None, label_updates=None):
     """Append verified rows; retain posted amounts, locations and project IDs."""
     key = lambda row: (row.source, row.sheet_id, row.fingerprint)
     prior = {key(row): row for row in posted}
     present = {key(row) for row in receipts}
-    missing = [row for old_key, row in prior.items() if old_key not in present]
+    missing = [row for old_key, row in prior.items() if old_key not in present
+               and (refreshed is None or row.source in refreshed)]
+    relabeled = {}
+    for old, new in _label_changes(missing, (row for row in receipts if key(row) not in prior)):
+        relabeled[key(old)] = new
+        if label_updates is not None:
+            label_updates[str(old.id)] = {"source": new.source, "row": new.row, "sheet": new.sheet_name,
+                                          "project_label": new.project}
+    known = {key(row) for row in relabeled.values()}
     cutoff, issues = {}, []
     for row in missing:
+        if key(row) in relabeled:
+            continue
         tab = (row.source, row.sheet_id)
         cutoff[tab] = max(row.received_on, cutoff.get(tab, date.min))
         issues.append({"source": row.source, "sheet": row.sheet_name, "row": row.source_row,
+                       "project_ids": [row.project_id], "month": row.received_on.strftime("%Y-%m"),
                        "message": "已归属明细在原表有变动，保留原收入"})
     for row in prior.values():
         tab = (row.source, row.sheet_id)
@@ -239,7 +286,7 @@ def reconcile(receipts, posted):
     additions = []
     for row in receipts:
         identity = key(row)
-        if identity in prior or row.project_id is None:
+        if identity in prior or identity in known or row.project_id is None:
             continue
         if row.received_on <= cutoff.get((row.source, row.sheet_id), date.min):
             issues.append({**row.location(), "message": "原表同一期间存在变动，此笔待核对"})

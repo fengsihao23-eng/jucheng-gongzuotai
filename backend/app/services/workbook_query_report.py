@@ -486,7 +486,7 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
         for it in b["items"]:
             plan_item_map.setdefault(it["id"], {})[key] = it
 
-    tracked_map = followups.all_active_followups(db, wb)
+    tracked_map = followups.summaries(db, wb, p, all_rows, active_only=True)
 
     # Filter candidate rows
     owner_norm = source.layout.norm(owner) if owner else ""
@@ -518,6 +518,9 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
 
     for r in scoped_rows:
         tr = tracked_map.get(r["id"])
+        stage_name = "未登记跟进"
+        if tr:
+            stage_name = tr["stage_name"] or ("待回复跟进" if tr["state"] == "pending" else "已发起")
         plans_here = plan_item_map.get(r["id"], {})
         cur_plan = plans_here.get("current")
         nxt_plan = plans_here.get("next")
@@ -539,9 +542,9 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
             "next_plan_amount": nxt_plan_amt,
             "source_progress": src_progress,
             "stage": tr["stage"] if tr else None,
-            "stage_name": tr["stage_name"] if tr else "未登记跟进",
+            "stage_name": stage_name,
             "has_problem": tr["has_problem"] if tr else False,
-            "content": tr["content"] if tr else None,
+            "content": tr["latest_content"] if tr else None,
             "problems": tr["problems"] if tr else None,
             "next_step": tr["next_step"] if tr else None,
             "expected_on": tr["expected_on"] if tr else None,
@@ -553,7 +556,7 @@ def build_collection_summary(db, p, *, scope: str = "all", owner: str = "", focu
         if tr:
             if tr.get("stage") in stage_counts:
                 stage_counts[tr["stage"]] += 1
-            elif tr.get("pending"):
+            elif tr.get("state") == "pending":
                 pending_count += 1
             if tr.get("has_problem"):
                 problem_items.append(entry)

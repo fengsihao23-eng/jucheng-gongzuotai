@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from openpyxl.utils.cell import get_column_letter, range_boundaries
@@ -144,6 +144,8 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
         fixtures["bank"]["rows"].append({"row": 6, "cells": [4, "2026-10-19", "中行", "新客户", 10, "智慧校园"]})
         versions["bank"] += 1
         assert income.scheduled(db)["rows"] == 1
+        assert len([c for c in calls if c == "sheet.workbook.get"]) == 1
+        assert income.config(db)["summary"]["sources"]["qr"]["rows"] == 3
         versions["qr"] += 1
         failure = True
         assert income.scheduled(db)["status"] == "failed"
@@ -163,14 +165,87 @@ def test_scheduled_sync_is_append_only_and_project_details_are_scoped(db, client
         assert result["source"]["error"] and result["source"]["poll_minutes"] == 120
         assert all(row["date"] != "2026-10-17" for row in result["days"])
         assert any(item["message"].startswith("已归属明细") for item in result["source"]["review"]["items"])
+        assert all(campus.id in item["project_ids"] and item["month"] == "2026-10"
+                   for item in result["source"]["review"]["items"])
+        assert not result["source"]["retry_at"]
         assert client.get(base + "?month=2026-10&day=2026-09-01", headers=admin).status_code == 400
         sports_view = income.view(db, build_principal(actor), sports, "2026-10", date(2026, 10, 17), 1, 20)
         assert sports_view["totals"]["total"] == "99.50"
         assert sports_view["details"]["items"][0]["source"] == "qr"
+        assert all(sports.id in item["project_ids"] for item in sports_view["source"]["review"]["items"])
+        assert sports_view["source"]["review"]["source_count"] > sports_view["source"]["review"]["count"]
     finally:
         db.execute(delete(OpsDailyReceipt))
         db.execute(delete(SysDict).where(SysDict.dict_type == income.JOB))
         db.delete(campus)
         db.delete(sports)
         db.delete(english)
+        db.commit()
+
+
+def test_label_correction_is_not_a_second_receipt_or_a_blocker_for_backfill():
+    from types import SimpleNamespace
+
+    projects = [(1, "智慧校园"), (2, "体育综合")]
+    old = [1, "2026-01-13", "银行甲", "客户甲", 10800, "", "体测服务"]
+    new = [2, "2026-01-02", "银行甲", "客户乙", 4400, "", "体育综合-测试服务协议"]
+    [original], _, _ = intake.report_rows("bank", [tab("bank", [old])], projects)
+    posted = SimpleNamespace(**vars(original), id=99, source_row=3, project_label=original.project)
+    renamed = [*old[:-1], "体育综合-中学体测服务"]
+    parsed, _, _ = intake.report_rows("bank", [tab("bank", [new, renamed])], projects)
+    labels = {}
+    additions, issues = intake.reconcile(parsed, [posted], label_updates=labels)
+    assert not issues and len(additions) == 1 and additions[0].amount == Decimal("4400")
+    assert labels["99"]["row"] == 4 and labels["99"]["project_label"] == renamed[-1]
+    added = SimpleNamespace(**vars(additions[0]), id=100, source_row=3, project_label=new[-1])
+    assert intake.reconcile(parsed, [posted, added]) == ([], [])
+    renamed[3] = "其他付款人"
+    changed, _, _ = intake.report_rows("bank", [tab("bank", [new, renamed])], projects)
+    additions, issues = intake.reconcile(changed, [posted, added])
+    assert not additions and len(issues) == 2
+    assert all(issue["project_ids"] == [2] and issue["month"] == "2026-01" for issue in issues)
+
+
+def test_connection_retry_is_bounded_and_clears_on_verified_success(db, monkeypatch):
+    actor = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    monkeypatch.setattr(type(settings), "source_mode", lambda *_: "live")
+    monkeypatch.setattr(settings, "scheduler_enabled", True)
+    clock = income.utcnow()
+    monkeypatch.setattr(income, "utcnow", lambda: clock)
+    configured = {"reader_id": actor.id, "binding_id": "trusted", "enabled": True, "versions": {"bank": "1", "qr": "2"},
+                  "synced_at": clock.isoformat(), "documents": {}, "summary": {}}
+    income.dict_service.put(db, income.JOB, income.CONFIG, configured)
+    db.commit()
+    calls = []
+    monkeypatch.setattr(income.cli, "recover_sync_reader", lambda uid, binding: calls.append((uid, binding)))
+    fail = True
+
+    def read(db, source):
+        if fail:
+            raise income.cli.connection_error("unavailable")
+        return source["versions"], None, None
+
+    monkeypatch.setattr(income, "preview", read)
+    try:
+        assert income.scheduled(db)["status"] == "failed"
+        state = income.config(db)
+        assert state["synced_at"] == configured["synced_at"]
+        assert income.scheduled(db, retry=True)["status"] == "skipped"
+        project = OpsProject(name="智慧校园", owner_id=actor.id)
+        status = income.source_status(db, build_principal(actor), project, "qr", "2026-10", state)
+        assert not status["error"] and status["retry_at"]
+        clock += timedelta(minutes=6)
+        fail = False
+        assert income.scheduled(db, retry=True)["rows"] == 0
+        assert calls == [(actor.id, "trusted")]
+        assert not income.config(db)["last_error"] and not income.config(db)["retry_at"]
+        fail = True
+        income.scheduled(db)
+        for delay in income.RETRY_MINUTES:
+            clock += timedelta(minutes=delay)
+            assert income.scheduled(db, retry=True)["status"] == "failed"
+        assert income.scheduled(db, retry=True)["status"] == "skipped"
+        assert income.source_status(db, build_principal(actor), project, "qr", "2026-10", income.config(db))["error"]
+    finally:
+        db.execute(delete(SysDict).where(SysDict.dict_type == income.JOB))
         db.commit()

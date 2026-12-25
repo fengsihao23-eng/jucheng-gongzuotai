@@ -132,7 +132,7 @@ def read_online(fetch, docid, previous=None, *, include_merges=True, select_shee
         rows.extend(_online_rows(fetch, args, title, data_left, data_top, data_right, bottom))
         snapshots.append({"id": sid, "name": title, "range": area, "merges": merges, "rows": rows})
     if _version(fetch, docid) != version:
-        raise bad_request("表格在读取期间被编辑，本次未更新，稍后自动重试")
+        raise BizError(40001, "表格在读取期间被编辑，本次未更新，稍后自动重试", {"retryable": True})
     return version, snapshots
 
 

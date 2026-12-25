@@ -1,12 +1,13 @@
 from copy import deepcopy
+import json
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app.core.data_sync import SYNC_MINUTES
 from app.core.response import BizError
 from app.jobs.contracts import sync_workbooks
-from app.models import BizPayment, FinReceipt
+from app.models import BizPayment, FinReceipt, WorkbookCollectionProgress, WorkbookCollectionRequest
 from app.services import contract_workbook_source
 from tests.conftest import data
 from tests.test_business_workbook import BASE, sales_row, source_only  # noqa: F401
@@ -131,7 +132,7 @@ def test_identifies_shifted_and_merged_cells_without_partial_combined_total(db, 
     assert only_sales["amount"] == "10800.00"
 
 
-def test_sporadic_feedback_stays_separate_and_survives_source_row_move(db, source_only, client, login):
+def test_sporadic_feedback_shares_contract_timeline_and_survives_source_row_move(db, source_only, client, login):
     book, _ = source_only
     book.sheets = sample_workbook()
     db.commit()
@@ -146,7 +147,21 @@ def test_sporadic_feedback_stays_separate_and_survives_source_row_move(db, sourc
         "expected_progress": initial["progress_revision"],
     }))
     assert saved["latest"]["content"] == "已核对零星回款事项"
-    assert data(client.get("/api/v1/record-followups/workbook-collections/3", params=params, headers=admin))["latest"] is None
+    main = "/api/v1/record-followups/workbook-collections/3"
+    assert data(client.get(main, params=params, headers=admin))["latest"]["content"] == saved["latest"]["content"]
+    assert data(client.get(main, params={**params, "sheet": "older"}, headers=admin))["latest"] is None
+    assert client.post(main, params=params, headers=admin, json={
+        "action": "progress", "status": "doing", "content": "过期提交", "client_id": str(uuid4()),
+        "expected_progress": initial["progress_revision"],
+    }).status_code == 409
+    data(client.post(main, params=params, headers=admin, json={
+        "action": "note", "content": "主表补充说明", "client_id": str(uuid4()),
+    }))
+    assert [row["content"] for row in data(client.get(followup, params=params, headers=admin))["items"]] == [
+        "主表补充说明", "已核对零星回款事项"]
+    first = data(client.get(SPORADIC, headers=admin))["items"][0]
+    assert first["latest_discussion"]["content"] == "主表补充说明"
+    assert first["latest_feedback"]["content"] == "已核对零星回款事项"
     assert data(client.get("/api/v1/collections/sporadic", headers=admin))["total"] == 0
 
     changed = deepcopy(book.sheets)
@@ -158,3 +173,65 @@ def test_sporadic_feedback_stays_separate_and_survives_source_row_move(db, sourc
     rows = data(client.get(SPORADIC, headers=admin))["items"]
     [moved] = [item for item in rows if item["cell"] == "N10"]
     assert moved["amount"] == "13000.00" and moved["latest_feedback"]["content"] == saved["latest"]["content"]
+
+
+def test_execution_and_sporadic_feedback_are_bidirectional_across_reports(db, source_only, client, login, monkeypatch):
+    from app.integration import llm
+
+    monkeypatch.setattr(llm, "complete", lambda **kw: None)
+    book, _ = source_only
+    book.sheets = sample_workbook()
+    db.commit()
+    admin = login("admin")
+    endpoint = f"{BASE}/collections/items/sales-sheet/3"
+    timeline = "/api/v1/record-followups/workbook-sporadic/3"
+    params = {"sheet": "sales-sheet", "revision": "1"}
+    before = data(client.get(timeline, params=params, headers=admin))
+    body = {"revision": "1", "stage": "approval", "content": "已交付款申请", "expected_on": "2026-11-02",
+            "expected_progress_id": None, "expected_shared_id": None}
+    files = {"files": ("审核单.txt", b"approval", "text/plain")}
+    try:
+        saved = data(client.post(endpoint + "/execution", headers=admin, data={"payload": json.dumps(body)}, files=files))
+        listed = data(client.get(SPORADIC, headers=admin))
+        assert listed["items"][0]["latest_feedback"]["content"] == body["content"]
+        history = data(client.get(timeline, params=params, headers=admin))
+        assert history["latest"]["content"] == body["content"] and len(history["legacy"]) == 1
+        assert history["latest"]["expected_on"] == body["expected_on"]
+        url = history["latest"]["attachments"][0]["url"]
+        assert client.get(url, headers=admin).content == b"approval"
+        assert client.get(url, headers=login("zhangzhenhua")).status_code == 404
+        feedback = {"action": "progress", "status": "blocked", "content": "学校要求补件", "problems": "缺签章",
+                    "next_step": "补签", "next_due_on": "2026-10-26", "client_id": str(uuid4()),
+                    "expected_progress": before["progress_revision"]}
+        assert client.post(timeline, params=params, headers=admin, json=feedback).status_code == 409
+        feedback["expected_progress"] = history["progress_revision"]
+        data(client.post(timeline, params=params, headers=admin, json=feedback))
+        retried = data(client.post(timeline, params=params, headers=admin, json=feedback))
+        assert len(retried["items"]) == 1 and len(retried["legacy"]) == 1
+        latest = data(client.get(endpoint + "/execution", headers=admin))
+        assert latest["latest"]["content"] == feedback["content"] and latest["has_problem"]
+        assert latest["latest"]["expected_on"] == body["expected_on"]
+        assert latest["latest"]["next_due_on"] == feedback["next_due_on"]
+        assert client.post(endpoint + "/execution", headers=admin, json={
+            **body, "expected_progress_id": saved["latest_progress_id"],
+        }).status_code == 409
+        for url in (f"{BASE}/collections", f"{BASE}/collections/periods/2026-10", SPORADIC):
+            row = next(r for r in data(client.get(url, headers=admin))["items"]
+                       if r["sheet_id"] == "sales-sheet" and r["row"] == 3)
+            assert row["latest_feedback"]["content"] == feedback["content"]
+        report = data(client.post(f"{BASE}/collections/summary-report", json={"scope": "problems"}, headers=admin))
+        assert report["items"][0]["content"] == feedback["content"]
+        assert "企微零星回款共 5 笔" in data(client.post("/api/v1/collections/summary", headers=admin))["text"]
+        assert data(client.get(SPORADIC, headers=admin))["amount"] == listed["amount"]
+        changed = deepcopy(book.sheets)
+        changed[0]["rows"][2]["cells"][13] = None
+        book.sheets, book.revision = changed, "2"
+        db.commit()
+        hidden = data(client.get(endpoint + "/execution", headers=admin))
+        assert hidden["latest"]["content"] == body["content"] and hidden["latest_shared_id"] is None
+        assert client.get(timeline, params={**params, "revision": "2"}, headers=admin).status_code == 404
+    finally:
+        db.execute(delete(WorkbookCollectionProgress).where(WorkbookCollectionProgress.request_id.in_(
+            select(WorkbookCollectionRequest.id).where(WorkbookCollectionRequest.workbook_id == book.id))))
+        db.execute(delete(WorkbookCollectionRequest).where(WorkbookCollectionRequest.workbook_id == book.id))
+        db.commit()

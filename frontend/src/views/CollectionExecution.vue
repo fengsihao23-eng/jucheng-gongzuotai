@@ -8,7 +8,7 @@
           <span class="jc-muted jc-small">{{ item.profile_label }} · 签订日期 {{ item.contract.date || '未注明' }}</span>
         </div>
       </template>
-      <el-button @click="returnToList(router, backTarget)">返回回款情况</el-button>
+      <el-button @click="returnToList(router, backTarget)">{{ backTarget.startsWith('/collections/sporadic') ? '返回零星回款' : '返回回款情况' }}</el-button>
       <el-button v-if="item" @click="goReport">项目报告</el-button>
       <el-button v-if="assistant.available && item" @click="withXiaoju">用小聚办理</el-button>
       <el-button v-if="item" type="primary" plain aria-haspopup="dialog" @click="openFeedback">互动反馈</el-button>
@@ -207,7 +207,8 @@ const sheet = computed(() => props.target?.sheet || route.params.sheet)
 const row = computed(() => props.target?.row || Number(route.params.row))
 const revision = computed(() => props.target?.revision ?? (typeof route.query.revision === 'string' ? route.query.revision : ''))
 const endpoint = computed(() => `/business-workbook/collections/items/${encodeURIComponent(sheet.value)}/${row.value}`)
-const backTarget = computed(() => props.target ? route.fullPath : detailBackTarget(route.query.back, '/collections'))
+const backTarget = computed(() => props.target ? route.fullPath :
+  detailBackTarget(route.query.back, '/collections', ['/collections', '/collections/sporadic']))
 const detailOpen = ref(false)
 const visible = computed({
   get: () => props.target ? props.modelValue : detailOpen.value,
@@ -218,7 +219,7 @@ const visible = computed({
 })
 const item = ref(null)
 const nativeHistory = computed(() => (item.value?.updates || []).map(update => ({
-  ...update, key: `collection-${update.id}`, author: update.author_name, next_due_on: update.expected_on,
+  ...update, key: `collection-${update.id}`, author: update.author_name,
 })))
 const loading = ref(false)
 const unavailable = ref('')
@@ -398,6 +399,7 @@ async function submit() {
         next_step: form.next_step.trim() || null,
         expected_on: form.expected_on || null,
         expected_progress_id: item.value.latest_progress_id,
+        expected_shared_id: item.value.latest_shared_id,
       },
       attachments.value,
     )

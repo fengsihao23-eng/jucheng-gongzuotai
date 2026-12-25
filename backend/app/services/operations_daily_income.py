@@ -16,7 +16,7 @@ from app.core.response import BizError, bad_request, conflict, forbidden
 from app.core.timeutil import month_range, today, utcnow
 from app.models import FinLedgerOnlineSource, OpsDailyReceipt, OpsProject, SysUser
 from app.services import contract_workbook_source as workbook, dict_service, operations_daily_receipts as receipts
-from app.services import finance_ledger_online, wecom_sync_catalog as catalog, wecom_sync_reader as reader
+from app.services import finance_ledger_online, wecom_cli_service as cli, wecom_sync_catalog as catalog, wecom_sync_reader as reader
 from app.services import operations_service as ops
 from app.services import operations_xiyou as xiyou
 
@@ -26,6 +26,7 @@ EXCLUSIONS = "operations_income_exclusions"
 PAUSED_SOURCE_PROJECTS = frozenset(("阳光饭堂", "阳光饭堂运营", "oa无纸化办公"))
 ZERO = Decimal("0.00")
 LOG = logging.getLogger(__name__)
+RETRY_MINUTES = (5, 10, 20)
 
 
 def config(db):
@@ -74,7 +75,8 @@ def discover(db):
 def snapshots(db, source, *, force=False):
     principal = source_reader(db, source)
     documents = source["documents"]
-    prior = source.get("versions") or {}
+    # Older snapshots have no per-project review scope. Rebuild those once.
+    prior = {} if force or "label_updates" not in source else source.get("versions") or {}
     with reader._request(principal, source["binding_id"]) as (_, fetch):
         def request(method, params):
             try:
@@ -85,31 +87,39 @@ def snapshots(db, source, *, force=False):
                 sleep(12)
                 return fetch(method, params)
 
-        versions = {kind: workbook._version(request, documents[kind]) for kind in receipts.TITLES}
-        if not force and versions == prior:
-            return versions, None
-        sheets = {}
-        for kind, ident in documents.items():
+        versions, sheets = {}, {}
+        for kind in receipts.TITLES:
             version, tabs = workbook.read_online(
-                request, ident, select_sheets=lambda tabs: receipts.selected_tabs(kind, tabs)
+                request, documents[kind], previous=prior.get(kind),
+                select_sheets=lambda tabs: receipts.selected_tabs(kind, tabs)
             )
+            versions[kind] = version
+            if tabs is None:
+                continue
             declared = {tab["id"]: receipts.tab_year(kind, tab["name"]) for tab in tabs}
             if any(declared.get(tab_id) != year for tab_id, year in source.get("tabs", {}).get(kind, {}).items()):
                 raise bad_request(f"「{receipts.TITLES[kind]}」已同步子表缺失或所属年份变化")
-            versions[kind] = version
             sheets[kind] = tabs
+        if not sheets:
+            return versions, None
         if any(workbook._version(request, documents[kind]) != versions[kind] for kind in receipts.TITLES):
-            raise conflict("收款原表在读取期间发生变化，本次保留上次数据")
+            raise BizError(40901, "收款原表在读取期间发生变化", {"retryable": True})
     return versions, sheets
 
 
-def prepare(db, sheets):
+def prepare(db, sheets, previous=None):
     projects = db.execute(select(OpsProject.id, OpsProject.name).where(OpsProject.status != "deleted")).all()
     names = dict(projects)
     xiyou_projects = {project_id for project_id, name in projects if name.strip() == xiyou.PROJECT}
     paused = {project_id for project_id, name in projects if income_source_paused(name)}
-    parsed, counts, issues, tabs = [], {}, [], {}
-    for kind in receipts.TITLES:
+    previous = previous or {}
+    state = previous.get("summary") or {}
+    counts = {kind: {**stats, "new": 0} for kind, stats in state.get("sources", {}).items() if kind not in sheets}
+    retained = [issue for issue in state.get("issues", []) if issue["source"] not in sheets]
+    label_updates = {k: v for k, v in previous.get("label_updates", {}).items() if v["source"] not in sheets}
+    tabs = dict(previous.get("tabs", {}))
+    parsed, issues = [], []
+    for kind in sheets:
         rows, stats, problems = receipts.report_rows(kind, sheets[kind], projects)
         parsed.extend(row for row in rows if row.project_id not in paused and
                       (kind != "qr" or row.project_id not in xiyou_projects))
@@ -118,13 +128,13 @@ def prepare(db, sheets):
         tabs[kind] = {tab["id"]: receipts.tab_year(kind, tab["name"]) for tab in sheets[kind]}
     # No changed row may replace a previously published receipt.
     posted = select(OpsDailyReceipt).where(OpsDailyReceipt.source.in_(receipts.TITLES))
-    additions, changes = receipts.reconcile(parsed, (
-        row for row in db.scalars(posted) if row.project_id not in paused and
-        (row.source != "qr" or row.project_id not in xiyou_projects)
-    ))
+    active = (row for row in db.scalars(posted) if row.project_id not in paused and
+              (row.source != "qr" or row.project_id not in xiyou_projects))
+    additions, changes = receipts.reconcile(parsed, active, refreshed=sheets, label_updates=label_updates)
     issues.extend(changes)
     for issue in issues:
         counts[issue["source"]]["review"] += 1
+    issues.extend(retained)
     for row in additions:
         counts[row.source]["new"] += 1
     amounts, numbers = defaultdict(lambda: ZERO), Counter()
@@ -132,7 +142,7 @@ def prepare(db, sheets):
         amounts[row.project_id] += row.amount
         numbers[row.project_id] += 1
     return additions, {"sources": counts, "tabs": tabs, "review_count": len(issues),
-                       "issues": issues[:1000], "projects": [
+                       "issues": issues, "label_updates": label_updates, "projects": [
                            {"name": names[ident], "count": numbers[ident], "amount": money(amounts[ident])}
                            for ident in sorted(numbers)]}
 
@@ -141,15 +151,16 @@ def preview(db, source, *, force=False):
     versions, sheets = snapshots(db, source, force=force)
     if sheets is None:
         return versions, None, None
-    additions, summary = prepare(db, sheets)
+    additions, summary = prepare(db, sheets, previous=source)
     return versions, additions, summary
 
 
 def apply(db, source, versions, additions, summary):
     checked = utcnow().isoformat()
-    updated = {**source, "enabled": True, "versions": versions, "last_error": None, "checked_at": checked}
+    updated = {**source, "enabled": True, "versions": versions, "last_error": None, "checked_at": checked,
+               "retry_at": None, "retry_count": 0}
     if summary is not None:
-        updated.update(tabs=summary["tabs"], synced_at=checked,
+        updated.update(tabs=summary["tabs"], synced_at=checked, label_updates=summary["label_updates"],
                        summary={key: summary[key] for key in ("sources", "review_count", "issues")})
         db.add_all(OpsDailyReceipt(
             project_id=row.project_id, received_on=row.received_on, amount=row.amount, source=row.source,
@@ -164,14 +175,31 @@ def apply(db, source, versions, additions, summary):
     return len(additions or [])
 
 
-def scheduled(db):
+def _retryable(exc):
+    if isinstance(exc, BizError):
+        data = exc.data if isinstance(exc.data, dict) else {}
+        return (exc.code == 42901 or data.get("binding_state") == "unavailable"
+                or data.get("retryable") is True)
+    return isinstance(exc, (TimeoutError, ConnectionError))
+
+
+def scheduled(db, *, retry=False):
     if settings.source_mode("wecom") != "live":
         return {"rows": 0, "message": "当前站点使用测试数据源"}
-    lock(db)
+    try:
+        lock(db)
+    except BizError as exc:
+        if exc.code == 40901:
+            return {"status": "skipped", "rows": 0, "message": exc.message}
+        raise
     source = config(db)
     if not source.get("enabled"):
         return {"rows": 0, "message": "尚未绑定运营项目日收入原表"}
+    if retry and (not source.get("retry_at") or utcnow() < datetime.fromisoformat(source["retry_at"])):
+        return {"status": "skipped", "rows": 0, "message": "暂无待重试的日收入同步"}
     try:
+        if retry:
+            cli.recover_sync_reader(source["reader_id"], source["binding_id"])
         versions, additions, summary = preview(db, source)
         count = apply(db, source, versions, additions, summary)
         message = "企微原表版本未变" if summary is None else f"日收入新增 {count} 笔，{summary['review_count']} 项待核对"
@@ -179,12 +207,18 @@ def scheduled(db):
     except Exception as exc:
         if not isinstance(exc, BizError):
             LOG.warning("运营项目日收入同步失败: %s", type(exc).__name__)
-        message = exc.message if isinstance(exc, BizError) else "读取或保存收款明细失败"
+        message = exc.message.rstrip("。") if isinstance(exc, BizError) else "读取或保存收款明细失败"
         db.rollback()
         lock(db)
         latest = config(db)
         if latest == source:
-            dict_service.put(db, JOB, CONFIG, {**latest, "checked_at": utcnow().isoformat(), "last_error": message})
+            checked = utcnow()
+            attempt = latest.get("retry_count", 0) if retry else 0
+            retry_at = None
+            if _retryable(exc) and attempt < len(RETRY_MINUTES):
+                retry_at = (checked + timedelta(minutes=RETRY_MINUTES[attempt])).isoformat()
+            dict_service.put(db, JOB, CONFIG, {**latest, "checked_at": checked.isoformat(), "last_error": message,
+                                             "retry_at": retry_at, "retry_count": attempt + 1})
             db.commit()
         return {"status": "failed", "rows": 0, "message": f"{message}，保留上次日收入"}
 
@@ -272,29 +306,33 @@ def monthly_performance(db, principal, project=None):
     return result
 
 
-def source_status(db, principal, project, secondary):
+def source_status(db, principal, project, secondary, month, source):
     if income_source_paused(project.name):
         return {"paused": True, "documents": []}
-    source = config(db)
     state = source.get("summary") or {}
     checked, synced = source.get("checked_at"), source.get("synced_at")
     enabled = bool(source.get("enabled") and settings.source_mode("wecom") == "live"
                    and (settings.scheduler_enabled or settings.scheduler_sync_only))
     manage = catalog.can_manage(principal)
+    retry_at = source.get("retry_at") if enabled else None
+    recovering = bool(retry_at and utcnow() <= datetime.fromisoformat(retry_at) + timedelta(minutes=10))
     result = {
         "checked_at": checked, "synced_at": synced, "enabled": enabled, "poll_minutes": SYNC_MINUTES,
-        "error": "企微检查失败，当前显示上次同步数据" if source.get("last_error") else "",
+        "retry_at": retry_at if recovering else None,
+        "error": "企微检查失败，当前显示上次同步数据" if source.get("last_error") and not recovering else "",
         "stale": bool(enabled and checked and utcnow() - datetime.fromisoformat(checked) > timedelta(minutes=SYNC_MINUTES + 10)),
         "documents": [{"kind": kind, "title": receipts.TITLES[kind]}
                       for kind in ("bank", secondary) if kind in receipts.TITLES],
     }
     if manage and source:
+        if result["error"]:
+            result["error_detail"] = source["last_error"]
         items = state.get("issues", [])
-        count = state.get("review_count", 0)
         if secondary == xiyou.SOURCE:
             items = [item for item in items if item["source"] == "bank"]
-            count = state.get("sources", {}).get("bank", {}).get("review", len(items))
-        result["review"] = {"count": count, "items": items}
+        scoped = [item for item in items if item.get("month") == month and project.id in item.get("project_ids", ())]
+        result["review"] = {"count": len(scoped), "items": scoped[:1000],
+                            "source_count": len(items), "source_items": items[:1000]}
         for item in result["documents"]:
             ident = source.get("documents", {}).get(item["kind"])
             if ident and workbook.SOURCE_ID.fullmatch(ident):
@@ -317,8 +355,9 @@ def view(db, principal, project, month, day, page, size):
         months = [today().strftime("%Y-%m")]
     month = month or (months[0] if months else "")
     empty = {"bank": "0.00", secondary: "0.00", "total": "0.00"}
+    source = config(db)
     result = {"months": months, "month": month, "days": [], "totals": empty, "secondary_source": secondary,
-              "count": 0, "details": None, "source": source_status(db, principal, project, secondary)}
+              "count": 0, "details": None, "source": source_status(db, principal, project, secondary, month, source)}
     has_school_totals = secondary == xiyou.SOURCE and day is None
     if has_school_totals:
         result["xiyou_schools"] = []
@@ -359,9 +398,11 @@ def view(db, principal, project, month, day, page, size):
     if day:
         rows = db.scalars(select(entry).where(*scope, entry.received_on == day)
                           .order_by(entry.source, entry.source_row, entry.id).offset((page - 1) * size).limit(size))
+        updates = source.get("label_updates", {})
         result["details"] = {"date": day.isoformat(), "page": page, "size": size,
                              "count": days.get(day, {}).get("count", 0), "items": [
                                  {"id": row.id, "source": row.source, "amount": money(row.amount),
                                   "project_label": row.project_label, "memo": row.memo, "school_name": row.school_name,
-                                  "sheet": row.sheet_name, "row": row.source_row} for row in rows]}
+                                  "sheet": row.sheet_name, "row": row.source_row,
+                                  **updates.get(str(row.id), {})} for row in rows]}
     return result

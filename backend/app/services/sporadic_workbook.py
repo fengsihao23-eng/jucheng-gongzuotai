@@ -1,10 +1,11 @@
-"""An independent read model of the two collection sheets' sporadic receipts."""
+"""Sporadic amounts from the two collection sheets, linked to their contract feedback."""
 from decimal import Decimal
 
 from app.core.response import not_found
 from app.services import business_record_access as access, business_workbook as source, contract_workbook_layout as layout
 
 KIND = "workbook-sporadic"
+COLLECTION = "workbook-collections"
 
 
 def sheet_entries(sheet):
@@ -45,9 +46,20 @@ def total_amount(entries):
     return source.decimal_text(sum((Decimal(row["amount"]) for row in entries), Decimal("0.00")))
 
 
-def listing(db, p, *, sheet_id, keyword, page, size):
-    from app.services.record_followup_targets import workbook_record_key
-    from app.services.record_followups import latest_progress_by_key
+def visible_entries(db, p, sheet):
+    rows, column, warning = sheet_entries(sheet)
+    rows = access.workbook_rows(db, p, rows, owner_field="owner_name")
+    # An amount on a continuation row can have a different owner from the
+    # parent contract. Sharing feedback requires visibility of both.
+    roots = {item["row"] for item in access.workbook_rows(db, p, sheet.items)}
+    for row in rows:
+        if row["feedback_row"] not in roots:
+            row["feedback_row"] = None
+    return rows, column, warning
+
+
+def listing(db, p, *, sheet_id="", keyword="", page=1, size=30):
+    from app.services.collection_workbook import _add_followups
 
     workbook = source.active_source(db, p, "collections")
     if workbook is None:
@@ -61,25 +73,25 @@ def listing(db, p, *, sheet_id, keyword, page, size):
     entries, briefs = [], []
     complete = bool(sheets)
     for sheet in sheets:
-        rows, column, warning = sheet_entries(sheet)
+        rows, column, warning = visible_entries(db, p, sheet)
         briefs.append({"id": sheet.id, "name": sheet.name, "column": column})
         if sheet_id and sheet.id != sheet_id:
             continue
         if warning:
             warnings.append(warning)
         complete = complete and column is not None
-        entries.extend(row for row in access.workbook_rows(db, p, rows, owner_field="owner_name") if not term or any(
+        entries.extend(row for row in rows if not term or any(
             term in layout.norm(row[key]) for key in ("name", "customer", "owner_name")))
 
     total = len(entries)
+    if size is None:
+        size = max(1, total)
     page = min(page, max(1, (total + size - 1) // size))
     items = entries[(page - 1) * size:page * size]
-    keys = {row["id"]: workbook_record_key(workbook.id, row["sheet_id"], row["identity"])
-            for row in items if row["identity"]}
-    feedback = latest_progress_by_key(db, KIND, keys.values())
     for row in items:
         row.pop("identity")
-        latest = feedback.get(keys.get(row["id"]))
-        row["latest_feedback"] = {"created_at": latest.created_at, "content": latest.content} if latest else None
+        row["latest_feedback"] = None
+        row["row"] = row["group_row"] = row["feedback_row"]
+    _add_followups(db, workbook, p, [row for row in items if row["feedback_row"]])
     return {"active": True, "source": source.source_info(workbook, p), "sheets": briefs, "warnings": warnings,
             "amount": total_amount(entries) if complete else None, "total": total, "page": page, "size": size, "items": items}

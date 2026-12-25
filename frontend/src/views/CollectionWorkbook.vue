@@ -212,7 +212,7 @@
                 <div v-else-if="row.receipt_evidence === 'manual'" class="jc-small jc-muted">人工确认</div>
               </template>
             </el-table-column>
-            <LatestFollowupColumns v-else :preview="false" />
+            <LatestFollowupColumns :preview="false" />
             <el-table-column label="操作" :width="receipts ? 145 : 100" :fixed="receipts ? false : 'right'">
               <template #default="{ row }">
                 <div v-if="receipts" class="row-ops">

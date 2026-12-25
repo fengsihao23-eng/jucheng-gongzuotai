@@ -1,7 +1,7 @@
 <template>
   <div class="jc-page sporadic-page">
     <el-button link @click="router.push('/collections')">← 回款情况</el-button>
-    <PageHeader eyebrow="回款情况" title="零星回款" desc="汇总两张企微子表的「小额零星回款」列，金额单独统计。">
+    <PageHeader eyebrow="回款情况" title="零星回款" desc="汇总企微「小额零星回款」列，同一合同与回款情况共用跟进记录。">
       <el-button @click="emit('manual')">手工跟进</el-button>
       <el-button v-if="source?.can_sync" :loading="syncing" @click="syncNow">检查表格更新</el-button>
       <el-button :loading="loading" @click="load()">刷新页面</el-button>
@@ -61,10 +61,12 @@
             </template>
           </el-table-column>
           <LatestFollowupColumns :preview="false" />
-          <el-table-column label="操作" width="100" fixed="right">
+          <el-table-column label="操作" width="112" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.feedback_row" link type="primary" aria-haspopup="dialog"
-                @click="showFeedback(row)">跟踪反馈</el-button>
+              <div v-if="row.feedback_row" class="sporadic-actions">
+                <el-button link type="primary" aria-haspopup="dialog" @click="showFeedback(row)">跟踪反馈</el-button>
+                <router-link :to="executionLink(row)">执行情况</router-link>
+              </div>
               <span v-else class="jc-muted" title="原表项目标识待核对">—</span>
             </template>
           </el-table-column>
@@ -77,7 +79,7 @@
     <el-skeleton v-else :rows="6" animated />
 
     <RecordDetailDialog v-if="target" v-model="feedbackOpen" :target="target" @closed="target = null"
-      dialog-title="跟踪反馈" progress-hint="填写此项小额零星回款的跟进情况。" />
+      dialog-title="跟踪反馈" progress-hint="填写跟进情况，同步显示在该合同的回款记录中。" />
   </div>
 </template>
 
@@ -151,6 +153,10 @@ function showFeedback(row) {
   target.value = { kind: 'workbook-sporadic', id: row.feedback_row, sheet: row.sheet_id, revision: source.value.revision }
   feedbackOpen.value = true
 }
+function executionLink(row) {
+  return { name: 'collection-execution', params: { sheet: row.sheet_id, row: row.feedback_row },
+    query: { revision: source.value.revision, back: router.currentRoute.value.fullPath } }
+}
 async function syncNow() {
   syncing.value = true
   try {
@@ -171,6 +177,7 @@ onBeforeUnmount(() => { version++ })
 .sync-status p { margin: 8px 0 0; }
 .sync-status :deep(.el-alert) { margin-top: 10px; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.sporadic-actions { display: grid; justify-items: start; gap: 2px; }
 .filters .el-input, .source-filter { width: 210px; max-width: 100%; }
 .pagination { padding: 12px 16px; }
 @media (max-width: 690px) {

@@ -103,6 +103,8 @@ class Record:
     archive_key: str | None = None
     operation_project_id: int | None = None
     biz_project_id: int | None = None
+    collection_keys: tuple[str, ...] = ()
+    shared_collection: bool = False
 
     @property
     def key(self):
@@ -189,10 +191,12 @@ def workbook_record(db, p, kind, ref):
     ident = str(row["row"])
     owner = item.get("owner")
     member_ids = access.owner_ids(db, owner)
+    collection_keys, matching = (), []
+    if view == "collections":
+        collection_keys = tuple(collection_followups._keys(row["record"]))
+        entries, _, _ = sporadic_workbook.visible_entries(db, p, sheet)
+        matching = [entry for entry in entries if entry["feedback_row"] == row["row"]]
     if sporadic:
-        entries, _, _ = sporadic_workbook.sheet_entries(sheet)
-        matching = [entry for entry in access.workbook_rows(db, p, entries, owner_field="owner_name")
-                    if entry["feedback_row"] == row["row"]]
         if not matching:
             raise not_found("小额零星回款项目")
         cells = "、".join(entry["cell"] for entry in matching)
@@ -202,7 +206,8 @@ def workbook_record(db, p, kind, ref):
         return Record(kind, ident, "零星回款跟踪反馈", item["name"], "零星回款",
                       member_ids if len(member_ids) == 1 else (), manager=collection_service.can_request(p),
                       facts=values, context=f"{sheet.name} · {cells}", path="/collections/sporadic",
-                      sheet=sheet.id, revision=wb.revision, workbook=wb.id, identity=identity)
+                      sheet=sheet.id, revision=wb.revision, workbook=wb.id, identity=identity,
+                      collection_keys=collection_keys, shared_collection=True)
     label, section, buttons = {
         "contracts": ("合同详情", "经营业绩", ("contracts:write",)),
         "collections": ("回款详情", "回款情况", ("collections:request", "receivables:receipt")),
@@ -221,7 +226,8 @@ def workbook_record(db, p, kind, ref):
     legacy = ("workbook", identity) if view in {"opportunities", "tender"} else None
     return Record(kind, ident, label, item["name"], section, member_ids, any(p.can(b) for b in buttons),
                   facts=values, context=sheet.name, path=path, sheet=sheet.id, revision=wb.revision,
-                  workbook=wb.id, identity=identity, legacy=legacy, archive_key=tracking_key(view, row) if legacy else None)
+                  workbook=wb.id, identity=identity, legacy=legacy, archive_key=tracking_key(view, row) if legacy else None,
+                  collection_keys=collection_keys, shared_collection=bool(matching))
 
 
 def resolve(db, p, kind, ref, *, lock=False):

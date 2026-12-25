@@ -1,4 +1,6 @@
+from copy import deepcopy
 from datetime import datetime
+from uuid import uuid4
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -55,6 +57,31 @@ def test_overdue_nodes_notify_once_and_feedback_rolls_deadline(client, login, db
     assert view["next_due_on"] == expected and not view["overdue"]
     assert not reminders.scan(db)["rows"]
     assert all(not reminders.eligible(db, n) for n in notices)
+
+
+def test_sporadic_owner_progress_advances_feedback_deadline_once(client, login, db, reminder_source):
+    wb, _ = reminder_source
+    sheets = deepcopy(wb.sheets)
+    for row in sheets[0]["rows"]:
+        row["cells"].insert(13, {1: "小额零星回款", 3: 500}.get(row["row"]))
+    wb.sheets = sheets
+    db.commit()
+    path, _, rule = settings(client, login, db, reminder_source)
+    db.get(WorkbookCollectionReminder, rule["id"]).updated_at = datetime(2026, 11, 17, 8, tzinfo=TZ)
+    db.commit()
+    endpoint = "/api/v1/record-followups/workbook-sporadic/3"
+    params = {"revision": wb.revision, "sheet": "sales-sheet"}
+    headers = login("xiekai")
+    initial = data(client.get(endpoint, headers=headers, params=params))
+    data(client.post(endpoint, headers=headers, params=params, json={
+        "action": "progress", "status": "doing", "content": "已联系学校", "client_id": str(uuid4()),
+        "expected_progress": initial["progress_revision"],
+    }))
+    actual = data(client.get(path + "/execution", headers=login("admin")))
+    assert actual["latest"]["content"] == "已联系学校"
+    assert actual["reminder"]["rule"]["next_due_on"] == "2026-11-19"
+    assert actual["pending_request"] is not None
+    assert not reminders.scan(db)["rows"]
 
 
 def test_reminder_revision_permissions_and_paid_source_stop_delivery(client, login, db, reminder_source):

@@ -6,7 +6,7 @@ from itertools import zip_longest
 
 from app.core.timeutil import today
 from app.integration import llm
-from app.services import business_workbook, collection_service, sporadic_collections, workbook_query_report
+from app.services import business_workbook, collection_service, sporadic_collections, sporadic_workbook, workbook_query_report
 
 
 def _money(value):
@@ -76,6 +76,12 @@ def _sections(notes):
 def build(db, p):
     day = today()
     amounts, tracking, notes = _ledger(db, p, day)
+    original = sporadic_workbook.listing(db, p, size=None)
+    if original["active"] and original["total"]:
+        rows = original["items"]
+        recorded = sum(bool(row["latest_feedback"]) for row in rows)
+        tracking += (f"\n企微零星回款共 {len(rows)} 笔，金额 {_money(original['amount'])}，"
+                     f"其中 {recorded} 笔有跟进反馈。")
     projects = sporadic_collections.report_rows(db, p)
     counts = Counter()
     sporadic = []
@@ -91,6 +97,9 @@ def build(db, p):
         sporadic.append({"name": project["name"], "progress": latest.get("content"),
                          "step": latest.get("next_step"), "risk": risk})
 
+    if projects:
+        tracking += (f"\n手工登记零星回款共 {len(projects)} 项，已完成 {counts['done']} 项，推进中 {counts['doing']} 项，"
+                     f"受阻 {counts['blocked']} 项，待反馈 {counts['unreported']} 项。")
     combined = [row for pair in zip_longest(notes, sporadic) for row in pair if row is not None]
     sections, assisted = _sections(combined)
     title = f"回款情况报告（{day:%Y-%m-%d}）"
@@ -102,8 +111,6 @@ def build(db, p):
         "",
         "二、项目跟进进展",
         tracking,
-        f"零星回款共 {len(projects)} 项，已完成 {counts['done']} 项，推进中 {counts['doing']} 项，"
-        f"受阻 {counts['blocked']} 项，待反馈 {counts['unreported']} 项。",
         sections["progress"],
         "",
         "三、风险与待协调事项",
