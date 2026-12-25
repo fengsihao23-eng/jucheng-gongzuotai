@@ -13,15 +13,17 @@
 ```sh
 cd /opt/jucheng/deploy
 install -d -m 0700 /etc/jucheng-hikvision /var/lib/jucheng-hikvision
-install -d -o 1000 -g 1000 -m 0700 /var/lib/jucheng-hikvision/session
 docker build -t jucheng-hikvision-collector:local hikvision
+collector_uid=$(docker run --rm --network none --entrypoint id jucheng-hikvision-collector:local -u)
+collector_gid=$(docker run --rm --network none --entrypoint id jucheng-hikvision-collector:local -g)
+install -d -o "$collector_uid" -g "$collector_gid" -m 0700 /var/lib/jucheng-hikvision/session
 install -m 0644 hikvision/jucheng-hikvision.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now jucheng-hikvision.timer
 systemctl start jucheng-hikvision.service
 ```
 
-首次连接和后续轮询可在「巡检状态」核验。密码更新后，替换配置并清理同一服务目录中的 `session.json` 和 `login-attention.json`，然后启动一次服务。
+首次连接和后续轮询可在「巡检状态」核验。密码更新后，替换配置并清理 `/var/lib/jucheng-hikvision/session/` 中的 `session.json` 和 `login-attention.json`，然后启动一次服务。
 
 ## 企微提醒
 
