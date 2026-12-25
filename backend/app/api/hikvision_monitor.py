@@ -14,7 +14,7 @@ from app.core.response import BizError, bad_request, forbidden, ok
 from app.services import hikvision_collector as collector, hikvision_monitor as monitor, notify_service
 from app.services.hikvision_workbook import build_workbook
 
-router = APIRouter(prefix="/technical-orders/hikvision", tags=["海康视频巡检"])
+router = APIRouter(prefix="/technical-orders/hikvision", tags=["一键报警无人值守"])
 Access = Depends(require_menu("technical_orders"))
 PRIVATE = {"Cache-Control": "private, no-store"}
 

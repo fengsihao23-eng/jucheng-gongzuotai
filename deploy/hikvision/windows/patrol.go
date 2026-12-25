@@ -225,7 +225,7 @@ func countText(value *int) string {
 func countLines(c counts) string {
 	return "视频监控点离线 " + countText(c.Camera) +
 		"\r\n录像机设备离线 " + countText(c.Encoder) +
-		"\r\n在线未录制监控点 " + countText(c.Unrecorded)
+		"\r\n未录制监控点 " + countText(c.Unrecorded)
 }
 
 func collectionText(r results) string {

@@ -65,7 +65,7 @@ def test_live_status_notifications_permissions_and_spreadsheet(client, db, login
     assert len(queued) == 1
     notice = db.get(SysNotify, queued[0])
     assert notice.user_id == member.id and notice.link == monitor.LINK
-    assert all(phrase in notice.content for phrase in ("视频监控点离线 1 个", "录像机设备离线 1 个", "在线未录制监控点 1 个"))
+    assert all(phrase in notice.content for phrase in ("视频监控点离线 1 个", "录像机设备离线 1 个", "未录制监控点 1 个"))
     sent = []
     monkeypatch.setattr(notify_service, "get_wecom", lambda: SimpleNamespace(
         send_app_message=lambda users, message: sent.append((users, message)) or SimpleNamespace(ok=True, invalid_users=[])))
@@ -76,10 +76,10 @@ def test_live_status_notifications_permissions_and_spreadsheet(client, db, login
     response = client.get(BASE + "/report.xlsx", headers=auth(member))
     assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
     book = load_workbook(BytesIO(response.content))
-    assert book.sheetnames == ["巡检状态", "当前离线", "离线历史", "在线未录制"]
-    assert book["在线未录制"]["A2"].value == "=1+2" and book["在线未录制"]["A2"].data_type == "s"
+    assert book.sheetnames == ["巡检状态", "当前离线", "离线历史", "未录制"]
+    assert book["未录制"]["A2"].value == "=1+2" and book["未录制"]["A2"].data_type == "s"
     assert camera in [row[5] for row in book["离线历史"].iter_rows(min_row=2, values_only=True)]
-    assert book["在线未录制"].freeze_panes == "A2"
+    assert book["未录制"].freeze_panes == "A2"
 
     failure = {"camera": {"error": "网络中断"}, "encoder": {"records": [item("device", "0")]},
                "unrecorded": {"records": [item("device", "0", "0")]}}

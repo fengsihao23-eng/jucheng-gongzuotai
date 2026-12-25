@@ -86,6 +86,6 @@ def test_scope_filters_existing_exports_and_new_uploads(db):
         codes = {row[5] for row in book["离线历史"].iter_rows(min_row=2, values_only=True)}
         assert {"scoped-open", "scoped-encoder"} <= codes
         assert not {"legacy-closed", "scoped-closed", "scoped-not-installed", "missing"} & codes
-        assert [r[2] for r in book["在线未录制"].iter_rows(min_row=2, values_only=True)] == ["ok-bridge"]
+        assert [r[2] for r in book["未录制"].iter_rows(min_row=2, values_only=True)] == ["ok-bridge"]
     finally:
         book.close()

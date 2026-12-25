@@ -87,7 +87,7 @@ func manager(root string) error {
 			return
 		}
 		if !cfg.Paired && desired.PairingCode == "" && cfg.PairingCode == "" {
-			walk.MsgBox(window, "需要接入码", "请在聚成工作台的海康视频巡检页面生成接入码。", walk.MsgBoxIconWarning)
+			walk.MsgBox(window, "需要接入码", "请在聚成工作台的一键报警无人值守页面生成接入码。", walk.MsgBoxIconWarning)
 			return
 		}
 		busy = true
@@ -125,7 +125,7 @@ func manager(root string) error {
 
 	if err := (MainWindow{
 		AssignTo: &window,
-		Title:    "聚成工作台 · 海康视频巡检",
+		Title:    "聚成工作台 · 一键报警无人值守",
 		MinSize:  Size{Width: 530, Height: 470},
 		Size:     Size{Width: 570, Height: 500},
 		Font:     Font{Family: "Microsoft YaHei UI", PointSize: 10},

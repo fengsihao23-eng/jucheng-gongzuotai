@@ -3,7 +3,7 @@
     <header class="patrol-header">
       <div>
         <router-link class="parent-link" to="/technical-orders">技术部工单</router-link>
-        <h1>海康视频巡检</h1>
+        <h1>一键报警无人值守</h1>
         <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span><span v-if="summary?.collector?.paired"> · {{ summary.collector.connected ? '采集电脑已连接' : '采集电脑等待连接' }}</span></p>
         <p v-if="summary?.school_scope" class="school-scope" :title="summary.school_scope.file_name">仅统计台账中判定为“已安装”的学校点位 · {{ formatCount(summary.school_scope.installed) }} 行</p>
       </div>
@@ -43,7 +43,7 @@
         </section>
         <section class="jc-card graphic" aria-labelledby="patrol-regions-title">
           <h2 id="patrol-regions-title">异常集中区域</h2>
-          <div class="legend"><span><i class="red" />监控点离线</span><span><i class="indigo" />录像机离线</span><span><i class="amber" />在线未录制</span></div>
+          <div class="legend"><span><i class="red" />监控点离线</span><span><i class="indigo" />录像机离线</span><span><i class="amber" />未录制</span></div>
           <div v-if="!summary.regions.length" class="empty-content">{{ latest ? '当前无区域异常数据' : '等待巡检数据' }}</div>
           <button v-for="region in regions" :key="region.name" type="button" class="region" :title="region.name"
                   @click="selectRegion(region)">
@@ -189,7 +189,7 @@ import { api } from '@/api/client'
 const url = '/technical-orders/hikvision'
 const titles = { camera: '视频监控点', encoder: '录像机设备' }
 const statusLabels = { offline: '离线', unverified: '待复核', recovered: '已恢复' }
-const categories = [{ key: 'current', label: '当前离线' }, { key: 'unrecorded', label: '在线未录制' }, { key: 'history', label: '离线历史' }]
+const categories = [{ key: 'current', label: '当前离线' }, { key: 'unrecorded', label: '未录制' }, { key: 'history', label: '离线历史' }]
 const pageSize = 20
 const format = new Intl.NumberFormat('zh-CN')
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -232,7 +232,7 @@ const metricCards = computed(() => {
   return [
     { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个', tab: 'current', filter: 'camera' },
     { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个', tab: 'current', filter: 'encoder' },
-    { kind: 'unrecorded', title: '在线未录制', value: f.unrecorded?.total, note: '监控点在线 · 硬盘未录制', icon: Bell, unit: '个', tab: 'unrecorded', filter: '' },
+    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '硬盘未录制', icon: Bell, unit: '个', tab: 'unrecorded', filter: '' },
     { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次', tab: 'history', filter: '' },
   ]
 })

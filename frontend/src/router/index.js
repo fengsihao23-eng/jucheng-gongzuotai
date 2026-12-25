@@ -42,7 +42,7 @@ const pages = [
   { path: 'reviews', name: 'reviews', component: () => import('@/views/Reviews.vue'), meta: { menu: 'reviews', title: '项目复盘' } },
   { path: 'tender', name: 'tender', component: () => import('@/views/Tender.vue'), meta: { menu: 'tender', title: '标书助手' } },
   { path: 'technical-orders', name: 'technical-orders', component: () => import('@/views/TechnicalOrders.vue'), meta: { menu: 'technical_orders', title: '技术部工单' } },
-  { path: 'technical-orders/hikvision', name: 'hikvision-monitor', component: () => import('@/views/HikvisionMonitor.vue'), meta: { menu: 'technical_orders', title: '海康视频巡检' } },
+  { path: 'technical-orders/hikvision', name: 'hikvision-monitor', component: () => import('@/views/HikvisionMonitor.vue'), meta: { menu: 'technical_orders', title: '一键报警无人值守' } },
   { path: 'service', name: 'service', component: () => import('@/views/Service.vue'), meta: { menu: 'service', title: '客服工单' } },
   // 客服部工作模块（R7）：三个新页面均跟随「客服工单」权限（menu: service）
   { path: 'service/consult', name: 'cs-consult', component: () => import('@/views/cs/ConsultOverview.vue'), meta: { menu: 'service', title: '日常咨询记录' } },

@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from io import BytesIO
 from threading import Barrier
 
+from openpyxl import load_workbook
 from sqlalchemy import delete, select
 
 from app.core.timeutil import utcnow
@@ -37,6 +39,7 @@ def test_manual_claim_withdrawal_and_concurrent_updates(client, db, login, hikvi
         headers = [auth(person) for person in people]
         readonly = auth(observer)
         assert claim_view(headers[0]) == {"claimed": False, "claimed_at": None, "claimed_by": None,
+                                          "withdrawn": False, "withdrawn_at": None,
                                           "can_claim": True, "can_withdraw": False}
         assert not claim_view(readonly)["can_claim"]
         assert update(readonly, True).status_code == 403
@@ -62,7 +65,18 @@ def test_manual_claim_withdrawal_and_concurrent_updates(client, db, login, hikvi
         monitor._record_offline(db, "camera", monitor._query_records([item(code, "0")]), stamp + timedelta(seconds=2), False)
         db.commit()
         assert claim_view(headers[winner]) == claimed
-        assert not update(headers[winner], False, claimed["claimed_at"]).json()["data"]["claimed"]
+        withdrawn = update(headers[winner], False, claimed["claimed_at"]).json()["data"]
+        assert not withdrawn["claimed"] and withdrawn["withdrawn"]
+        assert withdrawn["claimed_by"] == people[winner].name
+        assert withdrawn["claimed_at"] == claimed["claimed_at"] and withdrawn["withdrawn_at"]
+        book = load_workbook(BytesIO(client.get(BASE + "/report.xlsx", headers=headers[winner]).content), read_only=True)
+        try:
+            header = next(book["当前离线"].iter_rows(max_row=1, values_only=True))
+            assert list(header[-4:]) == ["接单状态", "接单人", "接单时间", "撤回状态"]
+            row = next(row for row in book["当前离线"].iter_rows(min_row=2, values_only=True) if row[4] == code)
+            assert row[10:14] == ("未接单", people[winner].name, row[12], "已撤回")
+        finally:
+            book.close()
         reassigned = update(headers[other], True).json()["data"]
         assert reassigned["claimed_by"] == people[other].name
         assert update(admin, False, claimed["claimed_at"]).status_code == 409

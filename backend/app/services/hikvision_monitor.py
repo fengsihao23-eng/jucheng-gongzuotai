@@ -15,6 +15,7 @@ from app.services import hikvision_school_scope as school_scope, notify_service
 from app.services.technical_orders import can_view_team, lead_userid
 
 LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在线未录制"}
+DISPLAY_LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "未录制"}
 OFFLINE_KINDS = ("camera", "encoder")
 NOTICE = "hikvision_offline"
 LINK = "/technical-orders/hikvision"
@@ -215,7 +216,7 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
              if _eligible_user(user)]
     if not users:
         return []
-    labels = {"camera": "视频监控点离线", "encoder": "录像机设备离线", "unrecorded": "在线未录制监控点"}
+    labels = {"camera": "视频监控点离线", "encoder": "录像机设备离线", "unrecorded": "未录制监控点"}
     lines = [f"{label} {totals[kind]} 个" if kind in totals else f"{label}待更新" for kind, label in labels.items()]
     lines.insert(0, f"{seen_at.astimezone(TZ):%m-%d %H:%M} 新增离线 {sum(new_counts.values())} 个。")
     body = "\n".join(lines)
@@ -259,11 +260,13 @@ def _claim_permissions(db, p):
 
 
 def _claim_state(row, p, manager, may_claim, claimant_name):
-    claimed = row.claimed_at is not None
+    claimed = row.claimed_at is not None and row.claim_withdrawn_at is None
     return {
         "claimed": claimed,
-        "claimed_at": row.claimed_at.astimezone(TZ) if claimed else None,
+        "claimed_at": row.claimed_at.astimezone(TZ) if row.claimed_at else None,
         "claimed_by": claimant_name,
+        "withdrawn": row.claim_withdrawn_at is not None,
+        "withdrawn_at": row.claim_withdrawn_at.astimezone(TZ) if row.claim_withdrawn_at else None,
         "can_claim": may_claim and not claimed,
         "can_withdraw": claimed and may_claim and (manager or row.claimed_by_id == p.id),
     }
@@ -281,20 +284,26 @@ def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
     if row is None:
         raise not_found("当前离线记录")
 
-    before = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at}
+    before = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at,
+              "claim_withdrawn_at": row.claim_withdrawn_at}
     if claimed:
-        if row.claimed_at is None:
+        if not row.claimed_at or row.claim_withdrawn_at is not None:
             row.claimed_by_id, row.claimed_at = p.id, utcnow()
+            row.claim_withdrawn_at = None
         elif row.claimed_by_id != p.id:
             raise conflict("该记录已被其他人接单")
     elif row.claimed_at is not None:
+        if row.claim_withdrawn_at is not None:
+            name = db.scalar(select(SysUser.name).where(SysUser.id == row.claimed_by_id)) if row.claimed_by_id else None
+            return _claim_state(row, p, manager, may_claim, name)
         if not (manager or row.claimed_by_id == p.id):
             raise forbidden("仅接单人或巡检管理员可撤回接单")
         if row.claimed_at != expected_claimed_at:
             raise conflict("接单状态已变化，请刷新后再撤回")
-        row.claimed_by_id = row.claimed_at = None
+        row.claim_withdrawn_at = utcnow()
 
-    after = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at}
+    after = {"claimed_by_id": row.claimed_by_id, "claimed_at": row.claimed_at,
+             "claim_withdrawn_at": row.claim_withdrawn_at}
     if before != after:
         action = "hikvision_incident_claim" if claimed else "hikvision_incident_withdraw"
         log_op(db, p.id, action, "hikvision_incident", row.id, before, after, ip)
