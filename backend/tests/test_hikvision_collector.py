@@ -9,7 +9,7 @@ from app.models import HikvisionCollector, HikvisionFeed, HikvisionIncident
 BASE = "/api/v1/technical-orders/hikvision"
 
 
-def test_window_collector_pairing_upload_and_revocation(client, db, login):
+def test_window_collector_pairing_upload_and_revocation(client, db, login, hikvision_test_scope):
     admin = login("admin")
     token = secrets.token_urlsafe(32)
     installation = secrets.token_urlsafe(32)

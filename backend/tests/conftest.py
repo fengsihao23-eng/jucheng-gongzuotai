@@ -46,6 +46,22 @@ def db():
     s.close()
 
 
+@pytest.fixture
+def hikvision_test_scope(db):
+    from app.core.timeutil import utcnow
+    from app.models import HikvisionSchoolScope
+
+    db.add(HikvisionSchoolScope(
+        id=1, revision="test", file_name="测试学校台账.xlsx", synced_at=utcnow(), installed=2,
+        identities={"names": {"测试区域": True, "测试点位": True}, "ips": {}, "codes": {}},
+    ))
+    db.commit()
+    yield
+    db.rollback()
+    db.delete(db.get(HikvisionSchoolScope, 1))
+    db.commit()
+
+
 _tokens: dict[str, str] = {}
 
 

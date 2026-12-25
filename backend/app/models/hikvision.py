@@ -38,6 +38,18 @@ class HikvisionIncident(TimestampMixin, Base):
     platform_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     initial: Mapped[bool] = mapped_column(Boolean)
+    in_scope: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
+
+class HikvisionSchoolScope(Base):
+    __tablename__ = "tech_hikvision_school_scope"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision: Mapped[str] = mapped_column(String(512))
+    file_name: Mapped[str] = mapped_column(String(300))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    installed: Mapped[int] = mapped_column(Integer)
+    identities: Mapped[dict] = mapped_column(JSON)
 
 
 class HikvisionParticipant(Base):

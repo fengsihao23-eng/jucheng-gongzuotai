@@ -5,6 +5,7 @@
         <router-link class="parent-link" to="/technical-orders">技术部工单</router-link>
         <h1>海康视频巡检</h1>
         <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span><span v-if="summary?.collector?.paired"> · {{ summary.collector.connected ? '采集电脑已连接' : '采集电脑等待连接' }}</span></p>
+        <p v-if="summary?.school_scope" class="school-scope" :title="summary.school_scope.file_name">仅统计台账中判定为“已安装”的学校点位 · {{ formatCount(summary.school_scope.installed) }} 行</p>
       </div>
       <div class="actions">
         <el-button v-if="summary?.can_manage" :icon="Monitor" @click="collectorOpen = true">采集端</el-button>
@@ -199,6 +200,7 @@ const feeds = computed(() => summary.value?.feeds || {})
 const latest = computed(() => Object.values(feeds.value).map(feed => feed.last_success).filter(Boolean)
   .sort((a, b) => new Date(b) - new Date(a))[0])
 const healthMessage = computed(() => {
+  if (!summary.value?.school_scope) return '等待学校台账同步，暂未纳入巡检设备。'
   const states = Object.values(feeds.value)
   if (states.some(feed => feed.state === 'archive') && !states.some(feed => feed.state === 'ok')) return '巡检电脑待接入，当前展示最后一次成功巡检的历史快照。'
   if (states.some(feed => feed.state === 'failed')) return '部分巡检查询失败。页面保留最近一次成功记录。'
@@ -208,7 +210,7 @@ const healthMessage = computed(() => {
 })
 const metricCards = computed(() => {
   const f = feeds.value
-  const source = feed => feed?.total == null ? '等待采集' : '巡检范围 ' + formatCount(feed.total) + ' 个'
+  const source = feed => feed?.total == null ? '巡检总数待更新' : '巡检范围 ' + formatCount(feed.total) + ' 个'
   return [
     { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个', tab: 'current', filter: 'camera' },
     { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个', tab: 'current', filter: 'encoder' },

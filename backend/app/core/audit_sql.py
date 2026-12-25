@@ -53,6 +53,8 @@ BEGIN
   ELSIF TG_TABLE_NAME='tech_hikvision_collector' AND TG_OP='UPDATE' THEN
     IF (prior - ARRAY['last_seen_at','last_captured_at','last_sequence'])
         IS NOT DISTINCT FROM (following - ARRAY['last_seen_at','last_captured_at','last_sequence']) THEN RETURN NEW; END IF;
+  ELSIF TG_TABLE_NAME='tech_hikvision_school_scope' THEN
+    prior := prior - 'identities'; following := following - 'identities';
   END IF;
   SELECT jsonb_agg(key ORDER BY key) INTO keys FROM (
     SELECT k AS key FROM jsonb_object_keys(COALESCE(following,prior)) AS x(k)

@@ -2,16 +2,16 @@
 from collections import Counter
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
 from app.core.config import settings
 from app.core.deps import Principal, build_principal
-from app.core.response import bad_request, forbidden, page_data
+from app.core.response import BizError, bad_request, forbidden, page_data
 from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionFeed, HikvisionIncident, HikvisionParticipant, SysNotify, SysUser
-from app.services import notify_service
+from app.services import hikvision_school_scope as school_scope, notify_service
 from app.services.technical_orders import can_view_team, lead_userid
 
 LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在线未录制"}
@@ -50,7 +50,13 @@ def _eligible_user(user):
 
 
 def eligible_notice(db, user, row):
-    return user is not None and row.link == LINK and db.get(HikvisionParticipant, user.id) and _eligible_user(user)
+    scope = school_scope.current(db)
+    return (scope is not None and (row.ref_id or "").startswith(_notice_prefix(scope))
+            and user is not None and row.link == LINK and db.get(HikvisionParticipant, user.id) and _eligible_user(user))
+
+
+def _notice_prefix(scope):
+    return f"{int(scope.synced_at.timestamp() * 1_000_000)}:"
 
 
 def _active_users():
@@ -134,12 +140,14 @@ def _record_offline(db, kind, batch, seen_at, initial):
     new_count = 0
     for code, item in batch.items():
         incident = incidents.get(code)
-        if item["online"] == "1" and incident:
-            incident.recovered_at = seen_at
+        if incident:
+            incident.in_scope = True
+            if item["online"] == "1":
+                incident.recovered_at = seen_at
         if item["online"] != "0":
             continue
         if incident is None:
-            incident = HikvisionIncident(kind=kind, asset_code=code, found_at=seen_at, initial=initial)
+            incident = HikvisionIncident(kind=kind, asset_code=code, found_at=seen_at, initial=initial, in_scope=True)
             db.add(incident)
             new_count += 1
         incident.name, incident.region, incident.ip = item["name"], item["region"], item["ip"]
@@ -151,6 +159,9 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
     """Commit through the caller. Failed feeds keep the last known data and cannot create recoveries."""
     seen_at = seen_at or utcnow()
     _lock(db)
+    scope = school_scope.current(db)
+    if scope is None:
+        raise BizError(50301, "等待工作台核对学校台账，请稍后重试上传")
     new_counts = {}
     totals = {}
     for kind in LABELS:
@@ -173,6 +184,12 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
         except (ValueError, AttributeError, TypeError):
             feed.error = "网页查询未返回完整、可核对的数据，保留上次结果。"
             continue
+        accepted = {
+            code: item for code, item in batch.items()
+            if school_scope.allows(scope.identities, kind, code, item["name"], item["region"], item["ip"])
+        }
+        rejected = batch.keys() - accepted.keys()
+        batch = accepted
         count = Counter(row["online"] for row in batch.values())
         feed.succeeded_at, feed.error, feed.total = seen_at, None, len(batch)
         if kind == "unrecorded":
@@ -184,6 +201,11 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
             continue
         feed.offline, feed.unknown = count["0"], len(batch) - count["0"] - count["1"]
         totals[kind] = feed.offline
+        if rejected:
+            db.execute(update(HikvisionIncident).where(
+                HikvisionIncident.kind == kind, HikvisionIncident.asset_code.in_(rejected),
+                HikvisionIncident.in_scope.is_(True),
+            ).values(in_scope=False))
         new = _record_offline(db, kind, batch, seen_at, initial)
         if new and not initial:
             new_counts[kind] = new
@@ -198,13 +220,37 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
     lines.insert(0, f"{seen_at.astimezone(TZ):%m-%d %H:%M} 新增离线 {sum(new_counts.values())} 个。")
     body = "\n".join(lines)
     rows = notify_service.send(db, users, NOTICE, "海康巡检发现设备离线", body,
-                               link=LINK, ref_type="hikvision_monitor", ref_id=str(int(seen_at.timestamp())),
+                               link=LINK, ref_type="hikvision_monitor", ref_id=_notice_prefix(scope) + str(int(seen_at.timestamp())),
                                defer=True, md=False, wecom_content="".join(f'<div class="normal">{line}</div>' for line in lines))
     return [row.id for row in rows if row.channel == "wecom_app"]
 
 
 def feed_map(db):
     return {feed.kind: feed for feed in db.scalars(select(HikvisionFeed))}
+
+
+def reconcile_school_scope(db, identities):
+    feeds = feed_map(db)
+    offline = Counter()
+    for row in db.scalars(select(HikvisionIncident).execution_options(yield_per=1000)):
+        row.in_scope = school_scope.allows_row(identities, row)
+        feed = feeds.get(row.kind)
+        if row.in_scope and row.recovered_at is None and feed and row.last_offline_at == feed.succeeded_at:
+            offline[row.kind] += 1
+    for kind in OFFLINE_KINDS:
+        if (feed := feeds.get(kind)) is not None and feed.succeeded_at is not None:
+            feed.offline = offline[kind]
+            # Prior uploads did not retain online device identifiers. A fresh poll sets the new denominator.
+            feed.total = feed.unknown = None
+    if (recording := feeds.get("unrecorded")) is not None and recording.succeeded_at is not None:
+        recording.records = [row for row in recording.records if school_scope.allows(
+            identities, "unrecorded", row["asset_code"], row["name"], row["region"], row["ip"],
+        )]
+        recording.total = len(recording.records)
+
+
+def visible_incidents():
+    return select(HikvisionIncident).where(HikvisionIncident.in_scope.is_(True))
 
 
 def _feed_status(feed, as_of):
@@ -236,11 +282,13 @@ def incident_status(row, feed):
 
 def overview(db, p):
     require_view(db, p)
-    feeds = feed_map(db)
+    scope = school_scope.current(db)
+    feeds = feed_map(db) if scope else {}
     as_of = utcnow()
     by_region = {}
     pending = 0
-    active = db.scalars(select(HikvisionIncident).where(HikvisionIncident.recovered_at.is_(None)))
+    visible = visible_incidents()
+    active = db.scalars(visible.where(HikvisionIncident.recovered_at.is_(None)))
     for row in active:
         if incident_status(row, feeds.get(row.kind)) == "offline":
             by_region.setdefault(row.region or "未分配区域", Counter())[row.kind] += 1
@@ -252,18 +300,21 @@ def overview(db, p):
             by_region.setdefault(row["region"] or "未分配区域", Counter())["unrecorded"] += 1
     regions = [{"name": region, **{kind: counts[kind] for kind in LABELS}}
                for region, counts in sorted(by_region.items(), key=lambda entry: (-sum(entry[1].values()), entry[0]))[:8]]
-    history_count = db.scalar(select(func.count()).select_from(HikvisionIncident))
+    history_count = db.scalar(select(func.count()).select_from(visible.subquery()))
     may_manage = can_manage(db, p)
     return {
         "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
         "regions": regions, "pending": pending, "history_count": history_count,
         "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
+        "school_scope": {"file_name": scope.file_name, "installed": scope.installed, "synced_at": scope.synced_at} if scope else None,
         "can_manage": may_manage,
     }
 
 
 def detail(db, p, tab, kind, keyword, page, size):
     require_view(db, p)
+    if school_scope.current(db) is None:
+        return page_data([], 0, page, size)
     feeds = feed_map(db)
     if tab == "unrecorded":
         feed = feeds.get("unrecorded")
@@ -273,7 +324,7 @@ def detail(db, p, tab, kind, keyword, page, size):
                                                 for key in ("name", "region", "asset_code", "ip"))]
         items = sorted(items, key=lambda row: (row["region"], row["name"], row["asset_code"]))
         return page_data(items[(page - 1) * size:page * size], len(items), page, size)
-    query = select(HikvisionIncident)
+    query = visible_incidents()
     if tab == "current":
         query = query.where(HikvisionIncident.recovered_at.is_(None))
     if kind:

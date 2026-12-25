@@ -7,11 +7,10 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import select
-
 from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionIncident
-from app.services.hikvision_monitor import LABELS, clean_time, feed_map, incident_status, read_status
+from app.services import hikvision_school_scope
+from app.services.hikvision_monitor import LABELS, clean_time, feed_map, incident_status, read_status, visible_incidents
 
 STATUS = {"offline": "离线", "unverified": "待复核", "recovered": "已恢复"}
 FEED_STATUS = {"ok": "采集成功", "archive": "历史快照", "waiting": "等待接入",
@@ -58,7 +57,8 @@ def _filter(sheet, columns, rows):
 
 
 def build_workbook(db):
-    feeds = feed_map(db)
+    scope = hikvision_school_scope.current(db)
+    feeds = feed_map(db) if scope else {}
     workbook = Workbook(write_only=True)
     health = _sheet(workbook, "巡检状态", ["类型", "采集结果", "本轮返回", "本轮离线", "未检测或未知",
                                            "最近尝试（北京时间）", "最近成功（北京时间）", "说明"],
@@ -76,12 +76,14 @@ def build_workbook(db):
             note = "在线状态为在线且录制状态为未录制"
         if data["state"] == "archive" and not note:
             note = "服务器采集待接入，显示最近导入结果"
+        if scope and data["offline"] is not None and data["total"] is None and not note:
+            note = "按已安装学校整理的离线数，巡检总数待下次成功采集"
         _append(health, (label, FEED_STATUS[data["state"]], data["total"], data["offline"], data["unknown"],
                          data["last_attempt"], data["last_success"], note))
     _filter(health, 8, 4)
 
     current_rows = history_rows = part = 1
-    query = select(HikvisionIncident).order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
+    query = visible_incidents().order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
     for row in db.scalars(query.execution_options(yield_per=1000)):
         data = [LABELS[row.kind], STATUS[incident_status(row, feeds.get(row.kind))], row.name, row.region,
                 row.asset_code, row.ip, row.found_at, row.last_offline_at, row.platform_at,

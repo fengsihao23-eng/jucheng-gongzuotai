@@ -40,7 +40,7 @@ def patrol(db, when, candidates, recording=()):
     return notices
 
 
-def test_live_status_notifications_permissions_and_spreadsheet(client, db, login, monkeypatch):
+def test_live_status_notifications_permissions_and_spreadsheet(client, db, login, monkeypatch, hikvision_test_scope):
     admin = login("admin")
     member = user(db, "hikvision-test-member", "巡检接收人")
     outside = user(db, "hikvision-test-outsider", "未加入巡检")
