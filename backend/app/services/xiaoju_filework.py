@@ -28,12 +28,55 @@ _INPUT = {
 }
 _COLUMNS = {"type": "array", "uniqueItems": True, "maxItems": 8,
             "items": {"type": "string", "minLength": 1, "maxLength": 128}}
+_KPI_ITEM = {
+    "type": "object", "additionalProperties": False, "required": ["label", "value"],
+    "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 48},
+        "value": {"type": "string", "minLength": 1, "maxLength": 48},
+        "note": {"type": "string", "maxLength": 80},
+        "tone": {"type": "string", "enum": ["default", "up", "warn", "down", "success", "warning", "danger"]},
+    },
+}
+_SECTION_TABLE = {
+    "type": "object", "additionalProperties": False, "required": ["headers", "rows"],
+    "properties": {
+        "headers": {"type": "array", "minItems": 1, "maxItems": 12,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 48}},
+        "rows": {"type": "array", "maxItems": 100,
+                 "items": {"type": "array", "maxItems": 12,
+                           "items": {"anyOf": [{"type": "string", "maxLength": 240}, {"type": "number"}, {"type": "boolean"}, {"type": "null"}]}}},
+    },
+}
+_SECTION_CHART = {
+    "type": "object", "additionalProperties": False, "required": ["chartType", "categories", "series"],
+    "properties": {
+        "chartType": {"type": "string", "enum": ["bar", "line", "pie", "horizontal_bar"]},
+        "unit": {"type": "string", "maxLength": 24},
+        "categories": {"type": "array", "minItems": 1, "maxItems": 30,
+                       "items": {"type": "string", "minLength": 1, "maxLength": 48}},
+        "series": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+            "type": "object", "additionalProperties": False, "required": ["name", "data"],
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 60},
+                "data": {"type": "array", "maxItems": 30, "items": {"anyOf": [{"type": "number"}, {"type": "null"}]}},
+            },
+        }},
+    },
+}
 _SECTION = {
     "type": "object", "additionalProperties": False, "required": ["heading", "points"],
     "properties": {
         "heading": {"type": "string", "minLength": 1, "maxLength": 64},
-        "points": {"type": "array", "minItems": 1, "maxItems": 20,
+        "points": {"type": "array", "minItems": 0, "maxItems": 20,
                    "items": {"type": "string", "minLength": 1, "maxLength": 800}},
+        "layout": {"type": "string", "enum": ["default", "two_col", "kpi", "table", "chart", "risk"]},
+        "kpis": {"type": "array", "maxItems": 8, "items": _KPI_ITEM},
+        "table": _SECTION_TABLE,
+        "chart": _SECTION_CHART,
+        "left_title": {"type": "string", "maxLength": 48},
+        "right_title": {"type": "string", "maxLength": 48},
+        "right_points": {"type": "array", "maxItems": 20,
+                         "items": {"type": "string", "minLength": 1, "maxLength": 800}},
     },
 }
 
@@ -55,12 +98,15 @@ def specs(spec):
               "group_page": {"type": "integer", "minimum": 1, "maximum": 50000},
               "export_name": {"type": "string", "maxLength": 100}}, ["inputs"]),
         spec("create_proposal",
-             "将核实的材料或明确标注的建议制作为可预览的 PPTX 演示、PDF 报告或 Word 方案。"
-             "sections 逐节提供 heading 和 points，建议包含目标、具体实施步骤、进度与验收、风险和待核实项。"
+             "将核实的材料或明确标注的建议制作为可预览的 16:9 多版式 PPTX 演示、PDF 报告或 Word 方案。"
+             "sections 逐节提供 heading 和 points，并可选传 layout（default/two_col/kpi/table/chart/risk）、"
+             "kpis、table、chart；PPTX 会自动融入本轮已生成的真实图表与表格工件。"
              "若使用本轮联网资料，将用到的来源编号填入 source_numbers（从 1 起），自动附可点击的出处。不要编造来源。",
              {"title": {"type": "string", "minLength": 1, "maxLength": 90},
               "format": {"type": "string", "enum": ["pptx", "pdf", "docx"]},
               "subtitle": {"type": "string", "maxLength": 120},
+              "kpis": {"type": "array", "maxItems": 8, "items": _KPI_ITEM},
+              "include_artifacts": {"type": "boolean"},
               "sections": {"type": "array", "minItems": 1, "maxItems": 40, "items": _SECTION},
               "source_numbers": {"type": "array", "uniqueItems": True, "maxItems": 20,
                                  "items": {"type": "integer", "minimum": 1}}},
@@ -585,25 +631,99 @@ def _sources(tools, numbers):
     return result
 
 
-def _proposal(tools, title, format, sections, subtitle="", source_numbers=None):
+def _proposal(tools, title, format, sections, subtitle="", source_numbers=None, kpis=None, include_artifacts=True):
     from app.core.response import bad_request
+    from app.services import xiaoju_office as office
     from app.services.xiaoju_tools import redact
 
     def clean(value):
-        return " ".join(re.sub(r"[\x00-\x1f]", " ", redact(value)).split())
+        return " ".join(re.sub(r"[\x00-\x1f]", " ", redact(str(value if value is not None else ""))).split())
+
+    def clean_kpi_list(items):
+        out = []
+        for k in items or []:
+            label, val = clean(k.get("label")), clean(k.get("value"))
+            if label and val:
+                out.append({"label": label, "value": val, "note": clean(k.get("note", "")),
+                            "tone": str(k.get("tone") or "default")})
+        return out
 
     title, subtitle = clean(title), clean(subtitle)
-    sections = [(clean(s["heading"]), [clean(point) for point in s["points"]]) for s in sections]
-    if not title or any(not h or not all(points) for h, points in sections):
+    clean_kpis = clean_kpi_list(kpis)
+    clean_sections = []
+    total_chars = 0
+    for s in sections:
+        heading = clean(s["heading"])
+        points = [clean(point) for point in (s.get("points") or [])]
+        sec_kpis = clean_kpi_list(s.get("kpis"))
+        sec_table = None
+        if isinstance(s.get("table"), dict):
+            headers = [clean(h) for h in (s["table"].get("headers") or [])]
+            rows = [[clean(c) if not isinstance(c, (int, float, bool)) else c for c in row]
+                    for row in (s["table"].get("rows") or [])]
+            if headers:
+                sec_table = {"headers": headers, "rows": rows}
+        sec_chart = None
+        if isinstance(s.get("chart"), dict):
+            c = s["chart"]
+            sec_chart = {
+                "chartType": str(c.get("chartType") or "bar"),
+                "unit": clean(c.get("unit", "")),
+                "categories": [clean(cat) for cat in (c.get("categories") or [])],
+                "series": [{"name": clean(item.get("name")), "data": list(item.get("data") or [])}
+                           for item in (c.get("series") or [])],
+            }
+        right_points = [clean(p) for p in (s.get("right_points") or []) if clean(p)]
+        has_structured = bool(sec_kpis or sec_table or sec_chart or right_points)
+        if not heading or (not points and not has_structured) or any(not p for p in points):
+            raise bad_request("方案标题、章节和要点不能为空")
+        total_chars += sum(len(p) for p in points) + sum(len(p) for p in right_points)
+        entry = {"heading": heading, "points": points, "layout": str(s.get("layout") or "default")}
+        if sec_kpis:
+            entry["kpis"] = sec_kpis
+        if sec_table:
+            entry["table"] = sec_table
+        if sec_chart:
+            entry["chart"] = sec_chart
+        if s.get("left_title"):
+            entry["left_title"] = clean(s["left_title"])
+        if s.get("right_title"):
+            entry["right_title"] = clean(s["right_title"])
+        if right_points:
+            entry["right_points"] = right_points
+        clean_sections.append(entry)
+
+    if not title:
         raise bad_request("方案标题、章节和要点不能为空")
-    if sum(len(p) for _, points in sections for p in points) > 48000:
+    if total_chars > 48000:
         raise bad_request("方案超过 4.8 万字，请按章节分开导出")
+
     refs = _sources(tools, source_numbers or [])
-    build = {"pdf": _pdf, "docx": _word, "pptx": _slides}[format]
-    content = build(title, subtitle, sections, refs)
-    name = _publish(tools, title, format, content)
-    return {"ok": True, "message": f"已生成可预览的《{name}》。", "filename": name,
-            "section_count": len(sections), "reference_count": len(refs)}
+    artifacts = list(getattr(tools, "artifacts", []) or []) if include_artifacts else []
+    generated = office.generate_unified_office(
+        format,
+        title,
+        subtitle=subtitle,
+        sections=clean_sections,
+        artifacts=artifacts,
+        refs=refs,
+        kpis=clean_kpis or None,
+        user_id=tools.user_id,
+        session_id=tools.session_id,
+    )
+    name = generated["filename"]
+    tools.documents.append(name)
+    return {
+        "ok": True,
+        "message": f"已生成可预览的《{name}》。",
+        "filename": name,
+        "format": generated["format"],
+        "size": generated["size"],
+        "workspace_path": generated["workspace_path"],
+        "preview_meta": generated["preview_meta"],
+        "section_count": len(clean_sections),
+        "reference_count": len(refs),
+    }
 
 
 _NAVY = "17376A"
@@ -725,103 +845,10 @@ def _wrap(text, width):
     return lines + [row]
 
 
-def _slides(title, subtitle, sections, refs):
-    from pptx import Presentation
-    from pptx.dml.color import RGBColor
-    from pptx.enum.shapes import MSO_SHAPE
-    from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
-    from pptx.oxml.xmlchemy import OxmlElement
-    from pptx.util import Pt
-    from app.core.response import bad_request
+def _slides(title, subtitle, sections, refs, *, kpis=None, artifacts=None):
+    from app.services.xiaoju_ppt_builder import build_presentation
 
-    deck = Presentation()
-    deck.slide_width, deck.slide_height = Pt(960), Pt(540)
-    deck.core_properties.title = title
-
-    def bar(x, y, w, h, color):
-        shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Pt(x), Pt(y), Pt(w), Pt(h))
-        shape.fill.solid()
-        shape.fill.fore_color.rgb = RGBColor.from_string(color)
-        shape.line.fill.background()
-
-    def label(x, y, width, text, size, color, bold=False, url=None):
-        shape = slide.shapes.add_textbox(Pt(x), Pt(y), Pt(width), Pt(size * 1.6))
-        frame = shape.text_frame
-        frame.auto_size = MSO_AUTO_SIZE.NONE
-        frame.vertical_anchor = MSO_ANCHOR.TOP
-        frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
-        frame.word_wrap = False
-        para = frame.paragraphs[0]
-        run = para.add_run()
-        run.text = text
-        run.font.name, run.font.size, run.font.bold = "Noto Sans CJK SC", Pt(size), bold
-        ea = OxmlElement("a:ea")
-        ea.set("typeface", "Noto Sans CJK SC")
-        run._r.get_or_add_rPr().append(ea)
-        if url:
-            run.hyperlink.address = url
-        run.font.color.rgb = RGBColor.from_string(color)
-        return shape
-
-    def next_slide(cover=False):
-        if len(deck.slides) >= 100:
-            raise bad_request("演示内容超过 100 页，请精简或分批输出")
-        current = deck.slides.add_slide(deck.slide_layouts[6])
-        current.background.fill.solid()
-        current.background.fill.fore_color.rgb = RGBColor.from_string(_NAVY if cover else _WHITE)
-        return current
-
-    slide = next_slide(True)
-    bar(55, 50, 25, 4, "60D8C5")
-    label(55, 63, 460, "聚成数智   /   小聚", 14, "C9E2F2")
-    size = 40 if len(title) < 40 else 30
-    title_lines = _wrap(title, 820 // size)
-    subtitle_lines = _wrap(subtitle, 44) if subtitle else []
-    top = 265 - (len(title_lines) * int(size * 1.45) + len(subtitle_lines) * 25) / 2
-    for part in title_lines:
-        label(55, top, 850, part, size, _WHITE, True)
-        top += int(size * 1.45)
-    for part in subtitle_lines:
-        label(55, top + 10, 850, part, 17, "C9E2F2")
-        top += 25
-    label(55, 471, 400, f"{len(sections):02d}   章节", 14, "C9E2F2")
-    bar(55, 510, 850, 2, "456896")
-
-    def section_page(heading, tag, continuation):
-        nonlocal slide, y
-        slide = next_slide()
-        label(55, 32, 450, tag + ("   /   续" if continuation else ""), 13, _TEAL, True)
-        label(866, 32, 50, f"{len(deck.slides):02d}", 13, _MUTED)
-        size = 26 if len(heading) <= 60 else 23
-        y = 65
-        for part in _wrap(heading, 820 // size):
-            label(55, y, 850, part, size, _NAVY, True)
-            y += int(size * 1.4)
-        bar(55, y + 10, 850, 1, "D7E2EE")
-        y += 32
-        label(55, 505, 800, "聚成数智    /    小聚", 11, _MUTED)
-
-    y = 0
-    headings = [(f"第 {i:02d} 节", h, [(point, None) for point in points])
-                for i, (h, points) in enumerate(sections, 1)]
-    if refs:
-        headings.append(("资料来源", "参考资料", refs))
-    for tag, heading, entries in headings:
-        section_page(heading, tag, False)
-        for number, (point, url) in enumerate(entries, 1):
-            lines = _wrap(point, 39)
-            if y + min(len(lines), 6) * 27 > 480:
-                section_page(heading, tag, True)
-            label(57, y + 2, 58, f"{number:02d}" if not url else "↗", 16, _TEAL, True)
-            for part in lines:
-                if y + 27 > 480:
-                    section_page(heading, tag, True)
-                label(112, y, 790, part, 18, _TEAL if url else _INK, url=url)
-                y += 27
-            y += 15
-    out = io.BytesIO()
-    deck.save(out)
-    return out.getvalue()
+    return build_presentation(title, subtitle=subtitle, sections=sections, refs=refs, kpis=kpis, artifacts=artifacts)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 - 配置：LLM_BASE_URL / LLM_API_KEY / LLM_MODEL（只来自环境变量）
 - DeepSeek V4.1 Flash：模型名形如 deepseek-v4.1-flash-1017；LLM_THINKING_MODE=disabled 可关闭默认思考
-- 扫描件/图片：vision() 走同一个网关和密钥，模型可取 LLM_VISION_MODEL，留空沿用 LLM_MODEL
+- 扫描件/图片：vision() / vision_multi() 走同一个网关和密钥，模型优先取 LLM_VISION_MODEL，留空沿用 LLM_MODEL
 - 未配置或调用失败一律返回 None，调用方必须有规则引擎兜底（DEV_GUIDE 约定）
 - 不记录 prompt 原文、图片内容与密钥，只记录耗时、体积与错误类型
 """
@@ -17,6 +17,8 @@ from app.core.config import settings
 log = logging.getLogger("llm")
 TIMEOUT_SECONDS = 60
 VISION_MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 单张已压缩图片；更大会被网关拒绝，调用方应先压缩
+VISION_MAX_MULTI_IMAGES = 8
+VISION_MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
 
 def enabled() -> bool:
@@ -25,6 +27,12 @@ def enabled() -> bool:
 
 def vision_model() -> str:
     return (settings.llm_vision_model or settings.llm_model).strip()
+
+
+def vision_is_dedicated() -> bool:
+    """判断是否独立配置了专用视觉模型 LLM_VISION_MODEL（区分于沿用主对话模型）。"""
+    dedicated = (settings.llm_vision_model or "").strip()
+    return bool(dedicated and settings.llm_api_key and settings.llm_base_url)
 
 
 def vision_enabled() -> bool:
@@ -81,6 +89,73 @@ def image_mime(data: bytes) -> str:
     return "image/jpeg"
 
 
+def _normalize_vision_items(images) -> list[tuple[str, bytes, str]]:
+    """标准化多图输入为 [(label, raw_bytes, mime), ...]。"""
+    normalized: list[tuple[str, bytes, str]] = []
+    for idx, entry in enumerate(images or [], 1):
+        label = ""
+        mime = ""
+        data = b""
+        if isinstance(entry, (bytes, bytearray)):
+            data = bytes(entry)
+        elif isinstance(entry, (tuple, list)) and len(entry) == 2:
+            first, second = entry
+            if isinstance(second, (bytes, bytearray)):
+                data = bytes(second)
+                if isinstance(first, str) and first.lower().startswith("image/"):
+                    mime = first.lower()
+                elif isinstance(first, str):
+                    label = first.strip()[:80]
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 3:
+            first, second, third = entry[0], entry[1], entry[2]
+            if isinstance(second, (bytes, bytearray)):
+                label = str(first or "").strip()[:80]
+                data = bytes(second)
+                mime = str(third or "").strip().lower()
+        if not data or len(data) > VISION_MAX_IMAGE_BYTES:
+            return []
+        normalized.append((label or f"图片 {idx}", data, mime or image_mime(data)))
+    return normalized
+
+
+def _call_vision_endpoint(payload: dict, *, image_count: int, total_bytes: int, timeout_seconds: float) -> str | None:
+    t0 = time.perf_counter()
+    model_name = payload.get("model", "")
+    try:
+        with httpx.Client(timeout=timeout_seconds) as c:
+            r = c.post(_endpoint(), json=payload,
+                       headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"})
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        if r.status_code >= 400:
+            log.warning(
+                "llm vision http %s model=%s images=%d total_kb=%d cost=%.0fms",
+                r.status_code, model_name, image_count, total_bytes // 1024, elapsed_ms,
+            )
+            return None
+        body = r.json()
+        choice = (body.get("choices") or [{}])[0]
+        text = choice.get("message", {}).get("content")
+        log.info(
+            "llm vision ok model=%s images=%d total_kb=%d cost=%.0fms",
+            model_name, image_count, total_bytes // 1024, elapsed_ms,
+        )
+        if choice.get("finish_reason") == "length":
+            log.warning("llm vision hit max_tokens model=%s images=%d", model_name, image_count)
+        return text.strip() if isinstance(text, str) and text.strip() else None
+    except httpx.TimeoutException:
+        log.warning(
+            "llm vision timeout model=%s images=%d total_kb=%d timeout=%ss cost=%.0fms",
+            model_name, image_count, total_bytes // 1024, timeout_seconds, (time.perf_counter() - t0) * 1000,
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001  任何失败都交给上层保留原件、提示重试
+        log.warning(
+            "llm vision failed: %s model=%s images=%d cost=%.0fms",
+            exc.__class__.__name__, model_name, image_count, (time.perf_counter() - t0) * 1000,
+        )
+        return None
+
+
 def vision(system: str, prompt: str, image: bytes, mime: str | None = None, model: str | None = None,
            max_tokens: int = 8192, timeout_seconds: float | None = None) -> str | None:
     """把一张图片交给多模态模型转录/理解。返回模型文本；未配置、超时、HTTP 错误、空响应 → None。
@@ -105,22 +180,63 @@ def vision(system: str, prompt: str, image: bytes, mime: str | None = None, mode
     }
     if settings.llm_thinking_mode:
         payload["thinking"] = {"type": settings.llm_thinking_mode}
-    t0 = time.perf_counter()
-    try:
-        with httpx.Client(timeout=timeout_seconds or settings.llm_vision_timeout_seconds) as c:
-            r = c.post(_endpoint(), json=payload,
-                       headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"})
-        if r.status_code >= 400:
-            log.warning("llm vision http %s model=%s", r.status_code, payload["model"])
-            return None
-        body = r.json()
-        choice = (body.get("choices") or [{}])[0]
-        text = choice.get("message", {}).get("content")
-        log.info("llm vision ok model=%s image_kb=%d cost=%.0fms", payload["model"], len(image) // 1024,
-                 (time.perf_counter() - t0) * 1000)
-        if choice.get("finish_reason") == "length":
-            log.warning("llm vision hit max_tokens model=%s", payload["model"])
-        return text.strip() if isinstance(text, str) and text.strip() else None
-    except Exception as exc:  # noqa: BLE001  任何失败都交给上层保留原件、提示重试
-        log.warning("llm vision failed: %s (%.0fms)", exc.__class__.__name__, (time.perf_counter() - t0) * 1000)
+    return _call_vision_endpoint(
+        payload,
+        image_count=1,
+        total_bytes=len(image),
+        timeout_seconds=timeout_seconds or settings.llm_vision_timeout_seconds,
+    )
+
+
+def vision_multi(
+    system: str,
+    prompt: str,
+    images: list,
+    *,
+    model: str | None = None,
+    max_tokens: int = 8192,
+    timeout_seconds: float | None = None,
+    temperature: float = 0.1,
+) -> str | None:
+    """单次多图视觉推理（最多 8 张图）。支持并排核对发票、合同条款、表格截图、架构图与白板照片。
+
+    images 每项可为 bytes、(filename_or_mime, bytes) 或 (filename, bytes, mime)。
+    未配置、图片超限、超时或网关错误时一律返回 None（绝不记录图片原文或凭证）。
+    """
+    if not vision_enabled() or not images or len(images) > VISION_MAX_MULTI_IMAGES:
         return None
+    normalized = _normalize_vision_items(images)
+    if not normalized:
+        return None
+    total_bytes = sum(len(data) for _, data, _ in normalized)
+    if total_bytes > VISION_MAX_TOTAL_BYTES:
+        log.warning("llm vision_multi rejected: total_kb=%d exceeds limit", total_bytes // 1024)
+        return None
+
+    user_content: list[dict] = [{"type": "text", "text": prompt}]
+    for idx, (label, data, mime) in enumerate(normalized, 1):
+        user_content.append({"type": "text", "text": f"[图 {idx}：{label}]"})
+        user_content.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"},
+        })
+
+    payload: dict = {
+        "model": model or vision_model(),
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if settings.llm_thinking_mode:
+        payload["thinking"] = {"type": settings.llm_thinking_mode}
+
+    return _call_vision_endpoint(
+        payload,
+        image_count=len(normalized),
+        total_bytes=total_bytes,
+        timeout_seconds=timeout_seconds or settings.llm_vision_timeout_seconds,
+    )
