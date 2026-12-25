@@ -87,6 +87,21 @@ TOOL_META: dict[str, dict] = {
                            "desc": "一句话登记客户问题，自动分类、去重、关联相似历史工单并给出排查建议（含知识库出处）。"},
     "market.weekly_report": {"name": "重点项目周报", "roles": ["SC", "ZB", "ADMIN"],
                              "desc": "汇总本周（或指定周/月）重点项目周报：项目进度、合同与回款动态、风险，返回汇总稿与 docx 文件。"},
+    # ---- U20 新增 7 个高价值安全只读 MCP 工具（统一走权限/限流/审计闭环） ----
+    "jc_vehicle_summary": {"name": "车辆管理汇总", "roles": ["*"],
+                           "desc": "查询当前账号权限范围内的车辆管理仪表盘、本月油费/维保费用及保险年检到期告警汇总（只读，校验 vehicles 权限）。"},
+    "jc_tender_overview": {"name": "招投标项目概况", "roles": ["*"],
+                           "desc": "查询招投标项目台账、中标/在跟概况与标书合规检查统计（只读，校验 tender 菜单权限）。"},
+    "jc_finance_ledger_summary": {"name": "财务账套与收支台账汇总", "roles": ["*"],
+                                  "desc": "按当前账号权限汇总指定期间的财务账套凭证、日记账收支台账及回款概况（只读，严格遵循 finance_data / collections 权限）。"},
+    "jc_hikvision_patrol": {"name": "海康离线巡检态势", "roles": ["*"],
+                            "desc": "查询海康视频离线巡检最新态势、区域分布、采集器状态与当前告警汇总（只读，校验 hikvision_monitor 权限）。"},
+    "jc_kb_wiki_graph": {"name": "知识库双向链接图谱", "roles": ["*"],
+                         "desc": "检索并汇总当前用户有权查看的知识库文档双向链接关系图谱、反向引用与枢纽文档（只读，严格隔离不可见文档）。"},
+    "jc_xiaoju_brief": {"name": "小聚只读经营快报", "roles": ["*"],
+                        "desc": "按当前用户角色与模块授权生成高管/部门视角只读经营快报（自动按已授权板块拼接，绝不越权读取未授权模块）。"},
+    "jc_my_permissions": {"name": "我的权限与范围自检", "roles": ["*"],
+                          "desc": "查询当前 MCP Token 持有人的角色、部门、可见菜单模块、数据范围与可调用 MCP 工具清单，便于外部 AI 自检权限边界。"},
 }
 
 _calls: dict[int, deque] = defaultdict(deque)
@@ -505,6 +520,674 @@ def t_ops_review(db, p, task_id: int, decision: str, comment: str, expected_revi
     return {"data": ops.task_detail(db, p, task.id), "summary": "本级审核结果已保存，请查看当前审核状态。"}
 
 
+# =========================== U20 新增 7 个高价值安全只读工具实现 ===========================
+def t_jc_vehicle_summary(db, p, start: str | None = None, end: str | None = None, vehicle_id: int | None = None):
+    """车辆管理仪表盘与本月油费/维保汇总（只读，校验 vehicles 权限）。"""
+    from decimal import Decimal
+    from app.core.deps import owner_scope
+    from app.models import HrVehicle, HrVehicleEvent
+    from app.services import vehicle_report, vehicle_service
+
+    if not (p.is_admin or p.has_menu("vehicles") or p.has_section("hr", "vehicles")):
+        raise ToolDenied("denied", "无权查看车辆管理汇总（缺少 vehicles 权限）")
+
+    start_d = _d(start)
+    end_d = _d(end)
+    if p.has_section("hr", "vehicles"):
+        dash = vehicle_report.dashboard(db, p, start=start_d, end=end_d, vehicle_id=vehicle_id)
+        totals = dash.get("totals") or {}
+        fleet = dash.get("vehicles") or []
+        alerts = dash.get("alerts") or []
+        expense_total = float(totals.get("expense_total") or 0)
+        fuel_amount = float(totals.get("fuel_amount") or 0)
+        repair_amount = float(totals.get("repair_amount") or 0)
+        service_amount = float(totals.get("service_amount") or 0)
+        use_count = int(totals.get("use_count") or 0)
+        data = {
+            "start": dash.get("start"),
+            "end": dash.get("end"),
+            "vehicle_count": len(fleet),
+            "active_vehicles": sum(1 for v in fleet if v.get("active")),
+            "totals": totals,
+            "alerts_count": len(alerts),
+            "alerts": alerts[:20],
+            "fleet": [
+                {
+                    "id": v.get("id"),
+                    "plate": v.get("plate"),
+                    "model": v.get("model"),
+                    "keeper_name": v.get("keeper_name"),
+                    "active": v.get("active"),
+                    "odometer": v.get("odometer"),
+                }
+                for v in fleet[:50]
+            ],
+        }
+    else:
+        s_day, e_day = vehicle_report.period(start_d, end_d)
+        q = select(HrVehicle).where(owner_scope(HrVehicle.keeper_id, p))
+        if vehicle_id is not None:
+            q = q.where(HrVehicle.id == vehicle_id)
+        vehicles = list(db.scalars(q.order_by(HrVehicle.active.desc(), HrVehicle.plate)).all())
+        v_ids = [v.id for v in vehicles]
+        events = list(
+            db.scalars(
+                select(HrVehicleEvent).where(
+                    HrVehicleEvent.vehicle_id.in_(v_ids),
+                    HrVehicleEvent.occurred_on.between(s_day, e_day),
+                )
+            ).all()
+        ) if v_ids else []
+        fuel_amt = sum((e.amount for e in events if e.kind == "fuel"), Decimal("0"))
+        repair_amt = sum((e.amount for e in events if e.kind == "repair"), Decimal("0"))
+        service_amt = sum((e.amount for e in events if e.kind == "service"), Decimal("0"))
+        total_amt = sum((e.amount for e in events), Decimal("0"))
+        expense_total, fuel_amount, repair_amount, service_amount = (
+            float(total_amt), float(fuel_amt), float(repair_amt), float(service_amt)
+        )
+        use_count = 0
+        alerts = []
+        data = {
+            "start": s_day,
+            "end": e_day,
+            "vehicle_count": len(vehicles),
+            "active_vehicles": sum(1 for v in vehicles if v.active),
+            "totals": {
+                "expense_total": total_amt,
+                "fuel_amount": fuel_amt,
+                "repair_amount": repair_amt,
+                "service_amount": service_amt,
+                "event_count": len(events),
+            },
+            "alerts_count": 0,
+            "alerts": [],
+            "fleet": [vehicle_service.describe(db, v) for v in vehicles[:50]],
+        }
+
+    maint_amount = repair_amount + service_amount
+    summary = (
+        f"车辆统计（{data['start']} 至 {data['end']}）：共 {data['vehicle_count']} 辆（启用 {data['active_vehicles']} 辆），"
+        f"合计费用 ¥{expense_total:,.2f}（油费 ¥{fuel_amount:,.2f}，维保费 ¥{maint_amount:,.2f}），"
+        f"用车申请 {use_count} 次，到期提醒 {len(alerts)} 项。"
+    )
+    return {"summary": summary, "data": data}
+
+
+def t_jc_tender_overview(db, p, keyword: str | None = None, limit: int = 20):
+    """招投标项目台账与中标/在跟概况（只读，校验 tender 菜单权限）。"""
+    from decimal import Decimal
+    from app.models import BizProject, ProdBidCheck, ProdGeneration, ProdTenderDoc
+    from app.services import project_service, tender_service
+
+    if not (p.is_admin or p.has_menu("tender")):
+        raise ToolDenied("denied", "无权查看招投标概况（缺少 tender 菜单权限）")
+
+    lim = max(1, min(int(limit or 20), 100))
+    can_view_pipeline = p.is_admin or p.has_menu("tender_projects") or p.has_menu("projects")
+    pipeline_items = (
+        project_service.list_projects(db, p, keyword=keyword, scope="pipeline") if can_view_pipeline else []
+    )
+    following = [x for x in pipeline_items if x.get("status") == 1]
+    won_in_progress = [x for x in pipeline_items if x.get("status") == 2]
+
+    delivered_count = 0
+    if p.is_admin or p.has_menu("projects"):
+        from sqlalchemy import func
+        delivered_count = int(
+            db.scalar(
+                select(func.count()).select_from(
+                    project_service.visible_query(p).where(BizProject.status.in_((3, 4, 5))).subquery()
+                )
+            )
+            or 0
+        )
+
+    doc_q = select(ProdTenderDoc)
+    if keyword:
+        doc_q = doc_q.where(ProdTenderDoc.title.ilike(f"%{keyword}%"))
+    docs = list(db.scalars(doc_q.order_by(ProdTenderDoc.id.desc()).limit(200)).all())
+    doc_counts = {"tender": 0, "bid": 0, "material": 0}
+    for d in docs:
+        if d.doc_type in doc_counts:
+            doc_counts[d.doc_type] += 1
+
+    checks = [
+        c
+        for c in db.scalars(select(ProdBidCheck).order_by(ProdBidCheck.id.desc()).limit(100)).all()
+        if tender_service.can_read_result(db, p, c)
+    ]
+    high_risk_total = sum(
+        sum(1 for f in (c.findings or []) if isinstance(f, dict) and f.get("severity") == "高")
+        for c in checks
+    )
+    gens = [
+        g
+        for g in db.scalars(select(ProdGeneration).order_by(ProdGeneration.id.desc()).limit(100)).all()
+        if tender_service.can_read_result(db, p, g)
+    ]
+
+    budget_total = sum((Decimal(str(x.get("budget_amount") or 0)) for x in pipeline_items), Decimal("0"))
+    contract_total = sum((Decimal(str(x.get("contract_amount") or 0)) for x in pipeline_items), Decimal("0"))
+
+    data = {
+        "pipeline_accessible": can_view_pipeline,
+        "pipeline_total": len(pipeline_items),
+        "following_count": len(following),
+        "won_active_count": len(won_in_progress),
+        "delivered_won_count": delivered_count,
+        "budget_total": budget_total,
+        "contract_total": contract_total,
+        "projects": [
+            {
+                "project_code": x.get("project_code"),
+                "name": x.get("name"),
+                "customer_name": x.get("customer_name"),
+                "business_line": x.get("business_line"),
+                "status": x.get("status"),
+                "status_text": x.get("status_text"),
+                "budget_amount": x.get("budget_amount"),
+                "contract_amount": x.get("contract_amount"),
+                "bid_deadline": x.get("bid_deadline"),
+                "owner_name": x.get("owner_name"),
+            }
+            for x in pipeline_items[:lim]
+        ],
+        "tender_docs": {
+            "total": len(docs),
+            **doc_counts,
+            "bid_checks_count": len(checks),
+            "bid_checks_high_risks": high_risk_total,
+            "generations_count": len(gens),
+        },
+    }
+    summary = (
+        f"招投标概况：在跟/筹备项目 {len(following)} 个、中标在建 {len(won_in_progress)} 个"
+        f"（累计预算 ¥{float(budget_total):,.0f}，已签合同 ¥{float(contract_total):,.0f}）；"
+        f"标书库共 {len(docs)} 份文档（需求书 {doc_counts['tender']}、投标文件 {doc_counts['bid']}），"
+        f"合规检查 {len(checks)} 次（高风险 {high_risk_total} 项）。"
+    )
+    return {"summary": summary, "data": data}
+
+
+def t_jc_finance_ledger_summary(db, p, period: str | None = None):
+    """财务账套与收支台账汇总（只读，严格遵循 finance_data / collections 权限）。"""
+    from decimal import Decimal
+    from sqlalchemy import func
+    from app.core.timeutil import month_range, today
+    from app.models import FinLedgerEntry, FinVoucher, SyncLemonBatch
+    from app.services import collection_service, finance_ledger_fields as flf
+
+    has_fin_data = p.has_menu("finance_data")
+    has_collections = p.has_menu("collections")
+    if not (has_fin_data or has_collections):
+        raise ToolDenied("denied", "无权查看财务账套与收支台账汇总（缺少 finance_data 或 collections 权限）")
+
+    per = (period or today().strftime("%Y-%m")).strip()
+    if len(per) != 7 or per[4] != "-":
+        raise BizError(40001, "period 格式应为 YYYY-MM")
+    start_d, end_d = month_range(per)
+
+    authorized_sections: list[str] = []
+    result_data: dict[str, Any] = {"period": per, "authorized_sections": authorized_sections}
+    summary_parts: list[str] = [f"{per} 财务账套与收支汇总"]
+
+    if has_fin_data:
+        authorized_sections.append("finance_data")
+        debit_total = Decimal(
+            db.scalar(
+                select(func.coalesce(func.sum(FinVoucher.amount), 0)).where(
+                    FinVoucher.voucher_date.between(start_d, end_d), FinVoucher.direction == 1
+                )
+            )
+            or 0
+        )
+        credit_total = Decimal(
+            db.scalar(
+                select(func.coalesce(func.sum(FinVoucher.amount), 0)).where(
+                    FinVoucher.voucher_date.between(start_d, end_d), FinVoucher.direction == 2
+                )
+            )
+            or 0
+        )
+        voucher_lines = int(
+            db.scalar(
+                select(func.count(FinVoucher.id)).where(FinVoucher.voucher_date.between(start_d, end_d))
+            )
+            or 0
+        )
+        latest_batch = db.scalar(
+            select(SyncLemonBatch)
+            .where(SyncLemonBatch.period == per)
+            .order_by(SyncLemonBatch.id.desc())
+            .limit(1)
+        )
+
+        # 仅汇总用户有读取权的财务收支账表
+        readable_kinds = [k for k in flf.ACTIVE_KINDS if flf.can_read(p, k)]
+        ledgers: dict[str, dict[str, Any]] = {}
+        total_inflow = Decimal("0")
+        total_outflow = Decimal("0")
+        for kind in readable_kinds:
+            cnt, inflow, outflow = db.execute(
+                select(
+                    func.count(FinLedgerEntry.id),
+                    func.coalesce(func.sum(FinLedgerEntry.inflow), 0),
+                    func.coalesce(func.sum(FinLedgerEntry.outflow), 0),
+                ).where(
+                    FinLedgerEntry.kind == kind,
+                    FinLedgerEntry.period == per,
+                    FinLedgerEntry.deleted_at.is_(None),
+                )
+            ).one()
+            in_d, out_d = Decimal(inflow or 0), Decimal(outflow or 0)
+            ledgers[kind] = {
+                "label": flf.LEDGERS[kind].label,
+                "count": int(cnt or 0),
+                "inflow": in_d,
+                "outflow": out_d,
+            }
+            total_inflow += in_d
+            total_outflow += out_d
+
+        result_data["finance_data"] = {
+            "vouchers": {
+                "line_count": voucher_lines,
+                "debit_total": debit_total,
+                "credit_total": credit_total,
+                "balanced": debit_total == credit_total,
+                "latest_sync_status": latest_batch.reconcile_status if latest_batch else None,
+            },
+            "ledgers": ledgers,
+            "ledger_inflow_total": total_inflow,
+            "ledger_outflow_total": total_outflow,
+            "ledger_net_total": total_inflow - total_outflow,
+        }
+        summary_parts.append(
+            f"凭证分录 {voucher_lines} 条（借 ¥{float(debit_total):,.2f} / 贷 ¥{float(credit_total):,.2f}），"
+            f"已授权台账流入 ¥{float(total_inflow):,.2f}、流出 ¥{float(total_outflow):,.2f}"
+        )
+
+    if has_collections:
+        authorized_sections.append("collections")
+        receipts = collection_service.monthly_receipts(db, p, page=1, size=1)
+        board = collection_service.board(
+            db, p, year=start_d.year, basis="due", bucket="", keyword="", owner_id=None, state="open", page=1, size=5
+        )
+        all_outstanding = next((row["amount"] for row in board["totals"] if row["key"] == "all"), Decimal("0"))
+        result_data["collections"] = {
+            "scope": "all" if p.can_view_all_business else "owner",
+            "month_period": receipts["period"],
+            "month_received_amount": receipts["amount"],
+            "month_received_count": receipts["count"],
+            "open_items_count": board["total"],
+            "outstanding_total": all_outstanding,
+        }
+        summary_parts.append(
+            f"回款（{'全公司' if p.can_view_all_business else '本人负责'}）：本月实收 ¥{float(receipts['amount']):,.2f}"
+            f"（{receipts['count']} 笔），待收余额 ¥{float(all_outstanding):,.2f}（{board['total']} 项）"
+        )
+
+    return {"summary": "；".join(summary_parts) + "。", "data": result_data}
+
+
+def t_jc_hikvision_patrol(db, p, include_incidents: bool = True, limit: int = 10):
+    """海康离线巡检最新态势与告警汇总（只读，校验 hikvision_monitor 权限）。"""
+    from app.services import hikvision_collector, hikvision_monitor
+
+    has_direct_menu = p.has_menu("hikvision_monitor")
+    if not has_direct_menu:
+        if not p.has_menu("technical_orders"):
+            raise ToolDenied("denied", "无权查看海康离线巡检态势（缺少 hikvision_monitor / 技术部工单巡检权限）")
+        try:
+            hikvision_monitor.require_view(db, p)
+        except BizError as exc:
+            raise ToolDenied("denied", exc.message) from exc
+
+    lim = max(1, min(int(limit or 10), 50))
+    try:
+        ov = hikvision_monitor.overview(db, p)
+        incidents = (
+            hikvision_monitor.detail(db, p, "current", None, "", 1, lim)["items"]
+            if include_incidents
+            else []
+        )
+    except BizError as exc:
+        raise ToolDenied("denied", exc.message) from exc
+
+    col_status = hikvision_collector.status(db)
+    feeds = ov.get("feeds") or {}
+    cam_off = (feeds.get("camera") or {}).get("offline")
+    enc_off = (feeds.get("encoder") or {}).get("offline")
+    unrec_tot = (feeds.get("unrecorded") or {}).get("total")
+
+    data = {
+        **ov,
+        "collector": col_status,
+        "current_incidents": incidents,
+    }
+    summary = (
+        f"海康巡检态势：监控点离线 {cam_off if cam_off is not None else '待更新'} 个，"
+        f"编码设备离线 {enc_off if enc_off is not None else '待更新'} 个，"
+        f"在线未录制 {unrec_tot if unrec_tot is not None else '待更新'} 个，"
+        f"待核实 {ov.get('pending', 0)} 个，历史累计记录 {ov.get('history_count', 0)} 条。"
+    )
+    return {"summary": summary, "data": data}
+
+
+def t_jc_kb_wiki_graph(db, p, query: str | None = None, category: str | None = None, max_nodes: int = 30):
+    """知识库双向链接图谱摘要与检索（仅限当前用户有权查看的已发布文档）。"""
+    import re
+    from collections import Counter, defaultdict
+    from app.models import KbDocument
+    from app.services import kb_service
+
+    if not p.has_menu("kb"):
+        raise ToolDenied("denied", "无权访问知识库（缺少 kb 菜单权限）")
+
+    lim = max(5, min(int(max_nodes or 30), 100))
+    doc_q = select(KbDocument).where(KbDocument.status == "published").order_by(KbDocument.updated_at.desc(), KbDocument.id.desc())
+    if category:
+        doc_q = doc_q.where(KbDocument.category == category)
+    all_published = list(db.scalars(doc_q.limit(500)).all())
+    visible_docs = [d for d in all_published if kb_service.can_view(db, p, d)]
+
+    by_id = {d.id: d for d in visible_docs}
+    by_title = {d.title.strip().lower(): d.id for d in visible_docs if d.title}
+
+    wiki_re = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+    link_id_re = re.compile(r"/kb/(?:docs/)?(\d+)")
+
+    edges: list[dict[str, Any]] = []
+    seen_edges: set[tuple[int, int, str]] = set()
+    out_links: dict[int, set[int]] = defaultdict(set)
+    backlinks: dict[int, set[int]] = defaultdict(set)
+
+    # 1. 显式双向链接 [[标题]] 与 /kb/<id>（仅连接当前用户双端可见的文档）
+    for doc in visible_docs:
+        text_blob = doc.content_text or ""
+        for raw_title in wiki_re.findall(text_blob):
+            target_id = by_title.get(raw_title.strip().lower())
+            if target_id and target_id != doc.id and (doc.id, target_id, "wikilink") not in seen_edges:
+                seen_edges.add((doc.id, target_id, "wikilink"))
+                edges.append({"source": doc.id, "target": target_id, "type": "wikilink"})
+                out_links[doc.id].add(target_id)
+                backlinks[target_id].add(doc.id)
+        for raw_id in link_id_re.findall(text_blob):
+            target_id = int(raw_id)
+            if target_id in by_id and target_id != doc.id and (doc.id, target_id, "wikilink") not in seen_edges:
+                seen_edges.add((doc.id, target_id, "wikilink"))
+                edges.append({"source": doc.id, "target": target_id, "type": "wikilink"})
+                out_links[doc.id].add(target_id)
+                backlinks[target_id].add(doc.id)
+
+    # 2. 共享标签知识图谱关联（补充显式双链之外的知识聚类）
+    tag_index: dict[str, list[int]] = defaultdict(list)
+    for doc in visible_docs:
+        for tag in doc.tags or []:
+            clean_tag = str(tag).strip()
+            if clean_tag:
+                tag_index[clean_tag].append(doc.id)
+    for tag, ids in tag_index.items():
+        if len(ids) < 2 or len(ids) > 25:
+            continue
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                a, b = ids[i], ids[j]
+                if (a, b, "shared_tag") not in seen_edges and len(edges) < 300:
+                    seen_edges.add((a, b, "shared_tag"))
+                    edges.append({"source": a, "target": b, "type": "shared_tag", "tag": tag})
+
+    hits = kb_service.search(db, query, category=category, limit=6, viewer=p) if query else []
+    hit_ids = {h["doc_id"] for h in hits if h.get("doc_id") in by_id}
+    if query:
+        q_low = query.strip().lower()
+        for d in visible_docs:
+            if q_low and (q_low in (d.title or "").lower() or any(q_low in str(t).lower() for t in (d.tags or []))):
+                hit_ids.add(d.id)
+
+    # 优先保留命中节点及其直接关联邻居，其余按度数排序截断至 max_nodes
+    if hit_ids:
+        selected_ids = set(hit_ids)
+        for e in edges:
+            if e["source"] in hit_ids:
+                selected_ids.add(e["target"])
+            elif e["target"] in hit_ids:
+                selected_ids.add(e["source"])
+        ordered_docs = [by_id[i] for i in selected_ids if i in by_id]
+        ordered_docs.sort(key=lambda d: (d.id not in hit_ids, -(len(out_links[d.id]) + len(backlinks[d.id])), -d.id))
+    else:
+        ordered_docs = sorted(
+            visible_docs,
+            key=lambda d: (-(len(out_links[d.id]) + len(backlinks[d.id])), -d.id),
+        )
+
+    kept_docs = ordered_docs[:lim]
+    kept_ids = {d.id for d in kept_docs}
+    kept_edges = [e for e in edges if e["source"] in kept_ids and e["target"] in kept_ids]
+
+    nodes = [
+        {
+            "id": d.id,
+            "title": d.title,
+            "category": d.category,
+            "subcategory": d.subcategory,
+            "tags": list(d.tags or []),
+            "in_degree": len(backlinks[d.id]),
+            "out_degree": len(out_links[d.id]),
+            "backlink_ids": sorted(backlinks[d.id])[:20],
+            "matched": d.id in hit_ids,
+        }
+        for d in kept_docs
+    ]
+    hubs = sorted(nodes, key=lambda n: (-(n["in_degree"] + n["out_degree"]), n["id"]))[:5]
+    categories = dict(Counter(d.category for d in visible_docs))
+    wikilink_count = sum(1 for e in edges if e["type"] == "wikilink")
+
+    summary = (
+        f"知识库图谱（仅含当前账号可见文档）：可见已发布文档 {len(visible_docs)} 篇，"
+        f"双向链接 {wikilink_count} 条，关联边共 {len(edges)} 条"
+        + (f"，关键词「{query}」命中 {len(hits)} 篇" if query else "")
+        + "。"
+    )
+    return {
+        "summary": summary,
+        "data": {
+            "stats": {
+                "visible_docs": len(visible_docs),
+                "shown_nodes": len(nodes),
+                "total_edges": len(edges),
+                "wikilink_edges": wikilink_count,
+                "categories": categories,
+            },
+            "nodes": nodes,
+            "edges": kept_edges,
+            "hubs": [{"id": h["id"], "title": h["title"], "in_degree": h["in_degree"], "out_degree": h["out_degree"]} for h in hubs],
+            "search_hits": [
+                {**h, "snippet": h["snippet"].replace("<mark>", "").replace("</mark>", "")}
+                for h in hits
+            ],
+        },
+    }
+
+
+def t_jc_xiaoju_brief(db, p, period: str | None = None):
+    """生成当前用户视角的高管/部门只读经营快报（严格按已授权模块拼装）。"""
+    from decimal import Decimal
+    from sqlalchemy import func
+    from app.core.timeutil import month_of, month_range, today
+    from app.models import CsTicket
+    from app.services import business_workbook, collection_service, operations_service, project_service, xiaoju_access
+
+    if not xiaoju_access.can_access(p):
+        raise ToolDenied("denied", "当前账号未开通小聚，无法生成经营快报")
+
+    T = today()
+    per = (period or month_of(T)).strip()
+    if len(per) != 7 or per[4] != "-":
+        raise BizError(40001, "period 格式应为 YYYY-MM")
+    start_d, end_d = month_range(per)
+
+    access_info = xiaoju_access.summary(db, p)
+    sections: dict[str, Any] = {}
+    lines: list[str] = [
+        f"### 经营只读快报（{per}）",
+        f"- 视角：{p.user.name}（{'、'.join(access_info['roles'])}｜默认范围：{access_info['scope_label']}）",
+    ]
+
+    # 1. 经营看板（仅限有权访问看板数据源的用户）
+    if p.has_menu("board"):
+        try:
+            wb = business_workbook.configured_source(db)
+            if wb is None or business_workbook.can_access_view(p, wb.config, "board"):
+                from app.services import board_service
+                sign_amt, sign_cnt = board_service.sign_sum(db, start_d, end_d)
+                pay_amt = board_service.payment_sum(db, start_d, end_d)
+                targets = board_service.target_of(db, per)
+                target_sum = sum(targets.values(), Decimal("0"))
+                rate = round(float(pay_amt) / float(target_sum), 4) if target_sum else None
+                sections["board"] = {
+                    "period": per,
+                    "month_sign_amount": sign_amt,
+                    "month_sign_count": sign_cnt,
+                    "month_payment_amount": pay_amt,
+                    "month_payment_target": target_sum,
+                    "payment_rate": rate,
+                }
+                rate_str = f"（达成率 {rate * 100:.1f}%）" if rate is not None else ""
+                lines.append(
+                    f"- **经营看板**：{per} 签约 {sign_cnt} 份 ¥{float(sign_amt):,.0f}，回款 ¥{float(pay_amt):,.0f}{rate_str}"
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 2. 回款概况（按负责人范围隔离）
+    if p.has_menu("collections"):
+        receipts = collection_service.monthly_receipts(db, p, page=1, size=1)
+        board = collection_service.board(
+            db, p, year=start_d.year, basis="due", bucket="", keyword="", owner_id=None, state="open", page=1, size=1
+        )
+        outstanding = next((row["amount"] for row in board["totals"] if row["key"] == "all"), Decimal("0"))
+        sections["collections"] = {
+            "scope": "all" if p.can_view_all_business else "owner",
+            "month_received": receipts["amount"],
+            "month_count": receipts["count"],
+            "open_count": board["total"],
+            "outstanding_total": outstanding,
+        }
+        lines.append(
+            f"- **回款情况**：实收 ¥{float(receipts['amount']):,.0f}（{receipts['count']} 笔），待收 ¥{float(outstanding):,.0f}（{board['total']} 项）"
+        )
+
+    # 3. 运营项目与待办
+    if p.has_menu("operations"):
+        ops_data = operations_service.list_projects(db, p)
+        sections["operations"] = {
+            "projects_count": len(ops_data.get("items") or []),
+            "todos_count": len(ops_data.get("todos") or []),
+        }
+        lines.append(
+            f"- **运营项目**：可见项目 {sections['operations']['projects_count']} 个，当前待办 {sections['operations']['todos_count']} 项"
+        )
+
+    # 4. 项目进度与延期提醒
+    if p.has_menu("projects") or p.has_menu("market"):
+        projs = project_service.list_projects(db, p, scope="all")
+        delayed_projects = sum(1 for x in projs if (x.get("delayed_nodes") or 0) > 0)
+        key_count = sum(1 for x in projs if x.get("is_key"))
+        sections["projects"] = {
+            "total": len(projs),
+            "key_projects": key_count,
+            "delayed_projects": delayed_projects,
+        }
+        lines.append(
+            f"- **项目交付**：可见项目 {len(projs)} 个（重点项目 {key_count} 个），存在延期节点项目 {delayed_projects} 个"
+        )
+
+    # 5. 客服工单
+    if p.has_menu("service"):
+        open_tickets = int(
+            db.scalar(select(func.count(CsTicket.id)).where(CsTicket.status.in_((1, 2)))) or 0
+        )
+        sections["service"] = {"open_tickets": open_tickets}
+        lines.append(f"- **客服工单**：待处理/排查中工单 {open_tickets} 单")
+
+    # 6. 车辆提醒
+    if p.has_section("hr", "vehicles"):
+        from app.services import vehicle_report
+        v_dash = vehicle_report.dashboard(db, p, start=start_d, end=end_d)
+        v_tot = v_dash.get("totals") or {}
+        sections["vehicles"] = {
+            "vehicle_count": len(v_dash.get("vehicles") or []),
+            "expense_total": v_tot.get("expense_total", Decimal("0")),
+            "alerts_count": len(v_dash.get("alerts") or []),
+        }
+        lines.append(
+            f"- **车辆管理**：{sections['vehicles']['vehicle_count']} 辆车，本月费用 ¥{float(v_tot.get('expense_total') or 0):,.2f}，到期告警 {sections['vehicles']['alerts_count']} 项"
+        )
+
+    return {
+        "summary": "\n".join(lines),
+        "data": {
+            "period": per,
+            "viewer": {
+                "id": p.id,
+                "name": p.user.name,
+                "dept_code": p.dept_code,
+                "roles": access_info["roles"],
+                "data_scope": p.data_scope,
+            },
+            "covered_sections": list(sections.keys()),
+            "sections": sections,
+        },
+    }
+
+
+def t_jc_my_permissions(db, p):
+    """查询当前 MCP Token 持有人的角色、可见模块、数据范围与可调用工具清单。"""
+    from app.services import xiaoju_access
+
+    access_info = xiaoju_access.summary(db, p)
+    tools = list(db.scalars(select(McpTool).order_by(McpTool.id)).all())
+    callable_tools = []
+    for t in tools:
+        allowed = set(t.allowed_roles or [])
+        if t.enabled and ("*" in allowed or p.is_admin or bool(allowed & set(p.role_codes)) or p.dept_code in allowed):
+            callable_tools.append({"tool_code": t.tool_code, "name": t.name})
+
+    dept_name = p.user.department.name if p.user.department else None
+    data = {
+        "user": {
+            "id": p.id,
+            "wecom_userid": p.user.wecom_userid,
+            "name": p.user.name,
+            "dept_code": p.dept_code,
+            "dept_name": dept_name,
+            "position": p.user.position,
+            "is_admin": p.is_admin,
+        },
+        "role_codes": list(p.role_codes),
+        "roles": access_info["roles"],
+        "data_scope": p.data_scope,
+        "scope_label": access_info["scope_label"],
+        "project_scope": access_info["project_scope"],
+        "business_scope": access_info["business_scope"],
+        "menu_keys": sorted(p.menus),
+        "pages": access_info["pages"],
+        "actions": access_info["actions"],
+        "restricted_sources": access_info.get("restricted_sources", []),
+        "business_views": access_info.get("business_views", []),
+        "callable_tools_count": len(callable_tools),
+        "callable_tools": callable_tools,
+    }
+    summary = (
+        f"当前令牌持有人：{p.user.name}（{dept_name or '未分配部门'}｜角色：{'、'.join(access_info['roles'])}），"
+        f"默认数据范围：{access_info['scope_label']}，项目范围：{access_info['project_scope']}，"
+        f"经营负责人范围：{access_info['business_scope']}，可见模块 {len(access_info['pages'])} 个，"
+        f"当前启用可调用 MCP 工具 {len(callable_tools)} 个。"
+    )
+    return {"summary": summary, "data": data}
+
+
 def _register():
     async def ops_task_create(ctx: Context, project_id: int, title: str, owner_id: int, due_date: str,
                               source: str = "company", plan_month: str | None = None, description: str = "",
@@ -593,6 +1276,36 @@ def _register():
         """重点项目周报/月报。period_type: weekly|monthly；period: 2026-W43 或 2026-10（默认本周/本月）"""
         return await anyio.to_thread.run_sync(lambda: _run("market.weekly_report", ctx, {"period_type": period_type, "period": period}, t_market_weekly))
 
+    async def jc_vehicle_summary(ctx: Context, start: str | None = None, end: str | None = None,
+                                 vehicle_id: int | None = None) -> str:
+        """车辆管理汇总。start/end: YYYY-MM-DD（默认本月）；vehicle_id: 指定车辆ID（可选）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_vehicle_summary", ctx, {"start": start, "end": end, "vehicle_id": vehicle_id}, t_jc_vehicle_summary))
+
+    async def jc_tender_overview(ctx: Context, keyword: str | None = None, limit: int = 20) -> str:
+        """招投标项目台账与中标/在跟概况。keyword: 项目或文档关键字（可选）；limit: 返回项目上限（默认20）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_tender_overview", ctx, {"keyword": keyword, "limit": limit}, t_jc_tender_overview))
+
+    async def jc_finance_ledger_summary(ctx: Context, period: str | None = None) -> str:
+        """财务账套与收支台账汇总。period: 月份 YYYY-MM（默认本月）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_finance_ledger_summary", ctx, {"period": period}, t_jc_finance_ledger_summary))
+
+    async def jc_hikvision_patrol(ctx: Context, include_incidents: bool = True, limit: int = 10) -> str:
+        """海康离线巡检最新态势与告警汇总。include_incidents: 是否附带当前未恢复告警；limit: 告警返回条数（默认10）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_hikvision_patrol", ctx, {"include_incidents": include_incidents, "limit": limit}, t_jc_hikvision_patrol))
+
+    async def jc_kb_wiki_graph(ctx: Context, query: str | None = None, category: str | None = None,
+                               max_nodes: int = 30) -> str:
+        """知识库双向链接图谱摘要与检索。query: 检索关键词（可选）；category: 一级分类（可选）；max_nodes: 节点数上限（默认30）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_kb_wiki_graph", ctx, {"query": query, "category": category, "max_nodes": max_nodes}, t_jc_kb_wiki_graph))
+
+    async def jc_xiaoju_brief(ctx: Context, period: str | None = None) -> str:
+        """生成当前用户视角的高管/部门只读经营快报。period: 月份 YYYY-MM（默认本月）"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_xiaoju_brief", ctx, {"period": period}, t_jc_xiaoju_brief))
+
+    async def jc_my_permissions(ctx: Context) -> str:
+        """查询当前 MCP Token 持有人的角色、可见模块、数据范围与可调用 MCP 工具清单。"""
+        return await anyio.to_thread.run_sync(lambda: _run("jc_my_permissions", ctx, {}, t_jc_my_permissions))
+
     for code, fn in [("ops.task_create", ops_task_create), ("ops.task_review", ops_task_review),
                      ("ops.project_status", ops_project_status), ("ops.task_feedback", ops_task_feedback),
                      ("fin.daily_expense_report", fin_daily_expense_report), ("fin.project_profit", fin_project_profit),
@@ -600,7 +1313,11 @@ def _register():
                      ("crm.contract_register", crm_contract_register), ("board.executive_daily", board_executive_daily),
                      ("board.compare", board_compare), ("kb.search", kb_search), ("kb.bid_check", kb_bid_check),
                      ("hr.attendance_summary", hr_attendance_summary), ("proj.milestone_update", proj_milestone_update),
-                     ("cs.ticket_register", cs_ticket_register), ("market.weekly_report", market_weekly_report)]:
+                     ("cs.ticket_register", cs_ticket_register), ("market.weekly_report", market_weekly_report),
+                     ("jc_vehicle_summary", jc_vehicle_summary), ("jc_tender_overview", jc_tender_overview),
+                     ("jc_finance_ledger_summary", jc_finance_ledger_summary), ("jc_hikvision_patrol", jc_hikvision_patrol),
+                     ("jc_kb_wiki_graph", jc_kb_wiki_graph), ("jc_xiaoju_brief", jc_xiaoju_brief),
+                     ("jc_my_permissions", jc_my_permissions)]:
         mcp_server.tool(name=code, description=f"{TOOL_META[code]['name']}：{TOOL_META[code]['desc']}\n\n{fn.__doc__}")(fn)
 
 
