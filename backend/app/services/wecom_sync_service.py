@@ -91,20 +91,32 @@ def _moment(value) -> datetime | None:
     return None
 
 
+def _source_rows(data, field, identifier):
+    rows = data.get(field) if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or data.get("truncated") or
+            any(not isinstance(row, dict) or not isinstance(row.get(identifier), (int, str))
+                or isinstance(row[identifier], bool) or not str(row[identifier]).strip() for row in rows)):
+        raise BizError(50201, "企业微信返回的资料格式不完整，已保留此前的同步记录")
+    return rows
+
+
 @puller("todo")
 def _todos(user_id: int, binding_id) -> list[dict]:
-    body, items = {}, []
-    for _ in range(6):
+    body, items, seen = {}, [], set()
+    for _ in range(50):
         data = cli._run(user_id, ["todo", "list", "--json", json.dumps(body, ensure_ascii=False)], binding_id=binding_id)
-        for item in data.get("items") or []:
+        for item in _source_rows(data, "items", "todo_id"):
             items.append({"external_id": str(item.get("todo_id") or ""), "title": item.get("title") or "未命名待办",
                           "summary": item.get("description"), "status": item.get("status") or item.get("user_status"),
                           "starts_at": None, "ends_at": _moment(item.get("deadline")), "link": None, "payload": item})
         cursor = data.get("next_cursor")
-        if not data.get("has_more") or not cursor:
-            break
+        if data.get("has_more") in (False, 0, "0", "false", None) and not cursor:
+            return items
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            raise BizError(50201, "企业微信待办未返回完整分页，已保留此前的同步记录")
+        seen.add(cursor)
         body["cursor"] = cursor
-    return items
+    raise BizError(50201, "企业微信待办读取达到分页上限，已保留此前的同步记录")
 
 
 @puller("calendar")
@@ -114,7 +126,10 @@ def _schedules(user_id: int, binding_id) -> list[dict]:
     data = cli._run(user_id, ["calendar", "schedules", "list", "--json",
                               json.dumps({"begin_time": begin, "end_time": end}, ensure_ascii=False)], binding_id=binding_id)
     items = []
-    for item in data.get("schedule_list") or []:
+    records = _source_rows(data, "schedule_list", "schedule_id")
+    if data.get("has_more") or data.get("next_cursor"):
+        raise BizError(50201, "日程列表尚未读取完整，已保留上次同步的日程")
+    for item in records:
         meeting = item.get("meeting") if isinstance(item.get("meeting"), dict) else {}
         items.append({"external_id": str(item.get("schedule_id") or ""), "title": item.get("subject") or "未命名日程",
                       "summary": item.get("description") or item.get("location"), "status": "scheduled",
@@ -124,9 +139,10 @@ def _schedules(user_id: int, binding_id) -> list[dict]:
 
 
 def sync_user(db: Session, user_id: int) -> dict:
-    binding_id = _active_binding(user_id)
+    info = cli.status(user_id)
+    binding_id = _active_binding(user_id, info)
     if not binding_id:
-        return {"skipped": True, "message": cli.status(user_id)["message"]}
+        return {"skipped": True, "message": info.get("message"), "binding_state": info.get("binding_state")}
     result: dict = {}
     for service, pull in PULLERS.items():
         try:
@@ -141,7 +157,7 @@ def sync_user(db: Session, user_id: int) -> dict:
             select(SysWecomItem).where(SysWecomItem.user_id == user_id, SysWecomItem.service == service))}
         created = updated = 0
         seen = set()
-        for item in items:
+        for item in {row["external_id"]: row for row in items}.values():
             if not item["external_id"]:
                 continue
             seen.add(item["external_id"])
@@ -163,7 +179,7 @@ def sync_user(db: Session, user_id: int) -> dict:
             for ident, row in rows.items():
                 if ident not in seen and row.status != "removed" and (row.payload or {}).get("_binding_id") == binding_id:
                     row.status, row.synced_at = "removed", now()
-        result[service] = {"items": len(items), "created": created, "updated": updated}
+        result[service] = {"items": len(seen), "created": created, "updated": updated}
     with cli.connection_lock(user_id, shared=True):
         if _active_binding(user_id) != binding_id:
             db.rollback()
@@ -173,10 +189,17 @@ def sync_user(db: Session, user_id: int) -> dict:
     return result
 
 
+def sync_outcome(result):
+    if result.get("skipped"):
+        return "skipped"
+    done = sum("items" in result.get(key, {}) for key in SERVICES)
+    return "success" if done == len(SERVICES) else "partial" if done else "failed"
+
+
 def sync_all(db: Session) -> dict:
     users = db.scalars(select(SysUser.id).where(SysUser.status == 1, SysUser.is_deleted.is_(False),
                                                 SysUser.workbench_enabled.is_(True))).all()
-    synced = rows = 0
+    synced = rows = partial = 0
     errors = []
     for user_id in users:
         try:
@@ -187,12 +210,22 @@ def sync_all(db: Session) -> dict:
                 continue
         except Exception as error:  # noqa: BLE001 单个账号失败不影响其他人
             db.rollback()
-            errors.append({"user_id": user_id, "error": str(error)[:120]})
+            errors.append({"user_id": user_id, "error": "读取异常，请由本人检查连接后重试"})
             continue
+        outcome = sync_outcome(result)
+        if outcome == "failed":
+            errors.append({"user_id": user_id, "error": "待办和日程均未同步成功"})
+            continue
+        partial += int(outcome == "partial")
         synced += 1
         rows += sum(item.get("items", 0) for item in result.values() if isinstance(item, dict))
-    return {"rows": rows, "message": f"同步 {synced} 个已绑定账号，共 {rows} 条数据"
-            + (f"；{len(errors)} 个账号失败" if errors else ""), "users": synced, "errors": errors[:5]}
+    if not synced:
+        status = "failed" if errors else "skipped"
+    else:
+        status = "partial" if partial or errors else "success"
+    message = (f"{synced - partial} 个账号完成同步，{partial} 个部分完成，{len(errors)} 个失败，共读取 {rows} 条资料"
+               if synced or errors else "暂无可同步的已核验绑定账号")
+    return {"status": status, "rows": rows, "message": message, "users": synced, "errors": errors[:5]}
 
 
 def status(db: Session, user_id: int) -> dict:

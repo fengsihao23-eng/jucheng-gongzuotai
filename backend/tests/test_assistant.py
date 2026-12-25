@@ -208,3 +208,37 @@ def test_workbuddy_configuration_uses_real_mcp_handshake(client, login):
     token = data(client.post("/api/v1/auth/mcp-token/reset", headers=login("zengli")))["token"]
     result = data(client.post("/api/v1/mcp-config/test", headers=login("zengli"), json={"token": token}))
     assert result["ok"] and "kb.search" in result["tools"]
+
+
+def test_imported_connection_can_be_tested_and_saved_without_the_model(client, login, monkeypatch):
+    observed = []
+    def probe(provider, config):
+        observed.append((provider, config.copy()))
+        return dict(SUCCESS)
+
+    monkeypatch.setattr(service, "probe", probe)
+    from app.integration import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **k: pytest.fail("credentials must not reach the model"))
+    headers = login("admin")
+    endpoint = "/api/v1/assistant/credentials/import"
+
+    def stage(values):
+        response = client.post(endpoint, headers=headers, data={"provider": "wecom"},
+                               files={"file": ("wecom.json", json.dumps(values))})
+        assert WECOM["wecom_secret"] not in response.text
+        return data(response)
+
+    first = stage(WECOM)
+    second = stage({**WECOM, "wecom_corp_id": "ww-new-fixture"})
+    path = "/api/v1/assistant/connectors/wecom/configure"
+    assert first["fields"] == sorted(WECOM)
+    assert client.post(path, headers=login("zengli"), json={"import_id": second["import_id"]}).status_code == 403
+    assert client.post(path, headers=headers, json={"import_id": first["import_id"]}).status_code == 409
+    assert not observed
+    check = data(client.post(path, headers=headers, json={"import_id": second["import_id"], "save": False}))
+    assert check["ok"] and not check["saved"]
+    assert observed[-1] == ("wecom", {**WECOM, "wecom_corp_id": "ww-new-fixture", "wecom_agent_id": 1000002})
+    assert not settings.wecom_secret
+    saved = data(client.post(path, headers=headers, json={"import_id": second["import_id"], "save": True}))
+    assert saved["saved"] and saved["activated"]
+    assert settings.wecom_corp_id == "ww-new-fixture"

@@ -17,12 +17,13 @@ from decimal import Decimal
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.core.response import encode
+from app.core.response import BizError, encode
 from app.core.storage import read_bytes, save_bytes
 from app.core.timeutil import month_range, today
 from app.integration.bankflow.parser import norm, parse_datetime, parse_money
-from app.integration.lemoncloud import get_lemoncloud
+from app.integration.lemoncloud import connection_status, get_lemoncloud
 from app.integration.lemoncloud.base import SUBJECTS, DateRange, VoucherDto
+from app.integration.lemoncloud.live import LemonCloudApiError
 from app.models import FinCashJournal, FinSubjectBalance, FinVoucher, SyncLemonBatch, SysFile
 from app.services import dict_service
 
@@ -245,17 +246,35 @@ def _apply(batch: SyncLemonBatch, rec: dict) -> None:
     batch.reconcile_status, batch.diffs = rec["status"], encode(rec["diffs"])
 
 
+def _api_error(exc: Exception) -> str:
+    if isinstance(exc, (BizError, LemonCloudApiError)):
+        return str(exc)[:500]
+    return "柠檬云读取失败，请核对接口连通性和账套配置。"
+
+
 def sync_api(db: Session, period: str | None = None) -> SyncLemonBatch:
     period = period or f"{today():%Y-%m}"
     start, end = month_range(period)
-    prov = get_lemoncloud(db)
     batch = SyncLemonBatch(batch_no=_batch_no(db, period, "api"), channel="api", period=period, errors=[], diffs=[])
     db.add(batch)
     try:
-        vouchers = prov.fetch_vouchers(DateRange(start, end))
-        balances = prov.fetch_subject_balances(period)
+        provider = get_lemoncloud(db)
+        vouchers = provider.fetch_vouchers(DateRange(start, end))
+        balances = provider.fetch_subject_balances(period)
+        if any(not start <= voucher.voucher_date <= end for voucher in vouchers):
+            raise BizError(50201, "接口返回了其他期间的凭证，已保留原台账。")
+        if connection_status()["mode"] == "live":
+            if not balances:
+                raise BizError(50201, "接口未返回科目余额，已保留原台账。")
+            if len(set(b.subject_code for b in balances)) != len(balances):
+                raise BizError(50201, "接口返回了重复的科目余额，已保留原台账。")
+            if (len({(v.voucher_date, v.voucher_no, v.line_no) for v in vouchers}) != len(vouchers)
+                    or any(bool(v.debit) == bool(v.credit) for v in vouchers)):
+                raise BizError(50201, "接口返回了重复或借贷方向异常的分录，已保留原台账。")
+            if not vouchers and db.scalar(select(FinVoucher.id).where(FinVoucher.voucher_date.between(start, end)).limit(1)):
+                raise BizError(50201, "接口返回零笔凭证，但本期已有凭证，请先核对账套和期间。")
     except Exception as exc:  # noqa: BLE001
-        batch.reconcile_status, batch.errors = "error", [{"row": 0, "field": "API", "message": str(exc)[:500]}]
+        batch.reconcile_status, batch.errors = "error", [{"row": 0, "field": "API", "message": _api_error(exc)}]
         db.flush()
         return batch
     _replace_vouchers(db, period, vouchers, batch.batch_no, "api")
@@ -265,6 +284,8 @@ def sync_api(db: Session, period: str | None = None) -> SyncLemonBatch:
                                   debit_balance=b.debit_balance, credit_balance=b.credit_balance,
                                   sync_batch=batch.batch_no) for b in balances])
     _apply(batch, reconcile(db, period, vouchers))
+    if not vouchers and batch.reconcile_status == "pass":
+        batch.reconcile_status = "empty"
     db.flush()
     return batch
 
@@ -276,6 +297,10 @@ def sync_file(db: Session, file_bytes: bytes, filename: str, uploader_id: int | 
     errors = list(res["errors"])
     if res.get("periods") and len(res["periods"]) > 1:
         errors.append({"row": 0, "field": "凭证日期", "message": f"文件跨多个期间：{', '.join(res['periods'])}，请按月导出"})
+    elif res.get("period") and res["period"] != period:
+        errors.append({"row": 0, "field": "凭证日期", "message": f"文件期间 {res['period']} 与所选期间 {period} 不一致"})
+    if not res["vouchers"] and not errors:
+        errors.append({"row": 0, "field": "文件", "message": "文件未包含可登记的凭证"})
     f = save_bytes(db, data=file_bytes, filename=filename, category="lemoncloud",
                    key=f"lemoncloud/{period}/{filename}", uploader_id=uploader_id)
     batch = SyncLemonBatch(batch_no=_batch_no(db, period, "file"), channel="file", period=period, file_id=f.id,
@@ -293,13 +318,25 @@ def sync_file(db: Session, file_bytes: bytes, filename: str, uploader_id: int | 
 
 
 def rerun_reconcile(db: Session, batch: SyncLemonBatch) -> SyncLemonBatch:
-    if batch.channel == "file" and batch.file_id:
-        f = db.get(SysFile, batch.file_id)
+    if batch.reconcile_status == "error" or batch.errors:
+        raise BizError(40901, "此批次未成功入库，请修正来源后重新同步。")
+    if batch.channel == "file":
+        f = db.get(SysFile, batch.file_id) if batch.file_id else None
+        if not f:
+            raise BizError(40401, "未找到该批次的凭证原件。")
         res = parse_file(db, read_bytes(f), f.filename)
+        if res["errors"] or not res["vouchers"] or res["period"] != batch.period:
+            raise BizError(42201, "该批次原件无法完整复核，请重新上传对应期间的凭证文件。")
         rec = reconcile(db, batch.period, res["vouchers"], res["declared"])
     else:
-        start, end = month_range(batch.period)
-        rec = reconcile(db, batch.period, get_lemoncloud(db).fetch_vouchers(DateRange(start, end)))
+        rows = db.scalars(select(FinVoucher).where(FinVoucher.sync_batch == batch.batch_no)).all()
+        if not rows or len({r.voucher_no for r in rows}) != batch.voucher_count:
+            raise BizError(40901, "该批次已被后续同步替代，请核对最新入库批次。")
+        vouchers = [VoucherDto(row.voucher_no, row.line_no, row.voucher_date, row.summary, row.subject_code,
+                              row.subject_name, debit=row.amount if row.direction == 1 else D(0),
+                              credit=row.amount if row.direction == 2 else D(0), aux_project=row.aux_project)
+                    for row in rows]
+        rec = reconcile(db, batch.period, vouchers)
     _apply(batch, rec)
     db.flush()
     return batch
@@ -311,15 +348,28 @@ def _key(v: VoucherDto) -> tuple:
 
 def consistency(db: Session, period: str) -> dict:
     """API 与文件双通道同周期一致性：API 实时拉取 vs 最新文件批次原件逐张比对。"""
-    start, end = month_range(period)
-    api_v = get_lemoncloud(db).fetch_vouchers(DateRange(start, end))
+    connection = connection_status()
+    if not connection["available"]:
+        return {"period": period, "status": "unavailable", "message": connection["message"]}
     fb = db.scalar(select(SyncLemonBatch).where(SyncLemonBatch.period == period, SyncLemonBatch.channel == "file",
                                                 SyncLemonBatch.file_id.is_not(None))
                    .order_by(SyncLemonBatch.id.desc()).limit(1))
     if not fb:
         return {"period": period, "status": "no_file", "message": "该期间尚无文件通道批次，请先上传柠檬云导出凭证"}
     f = db.get(SysFile, fb.file_id)
-    file_v = parse_file(db, read_bytes(f), f.filename)["vouchers"]
+    if not f or fb.reconcile_status == "error" or fb.errors:
+        return {"period": period, "status": "invalid_file", "message": "最新上传的凭证批次未入库，请修正文件后重新校验。"}
+    parsed = parse_file(db, read_bytes(f), f.filename)
+    if parsed["errors"] or not parsed["vouchers"] or parsed["period"] != period:
+        return {"period": period, "status": "invalid_file", "message": "文件原件无法完整复核，请重新上传对应期间的凭证。"}
+    file_v = parsed["vouchers"]
+    try:
+        start, end = month_range(period)
+        api_v = get_lemoncloud(db).fetch_vouchers(DateRange(start, end))
+        if any(not start <= voucher.voucher_date <= end for voucher in api_v):
+            raise BizError(50201, "接口返回了其他期间的凭证，请核对账套配置。")
+    except Exception as exc:  # noqa: BLE001
+        return {"period": period, "status": "error", "message": _api_error(exc)}
 
     def group(vs):
         g: dict[str, dict] = {}
@@ -350,7 +400,8 @@ def batch_row(db: Session, b: SyncLemonBatch) -> dict:
     from app.core.storage import file_brief
     return {"id": b.id, "batch_no": b.batch_no, "channel": b.channel, "period": b.period,
             "voucher_count": b.voucher_count, "debit_total": b.debit_total, "credit_total": b.credit_total,
-            "source_count": b.source_count, "source_total": b.source_total, "reconcile_status": b.reconcile_status,
+            "source_count": b.source_count, "source_total": b.source_total,
+            "reconcile_status": "empty" if b.reconcile_status == "pass" and not b.voucher_count else b.reconcile_status,
             "diff_count": len(b.diffs or []), "error_count": len(b.errors or []), "created_at": b.created_at,
             "file": file_brief(db.get(SysFile, b.file_id)) if b.file_id else None}
 

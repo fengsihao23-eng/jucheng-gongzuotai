@@ -355,3 +355,31 @@ def test_unpublished_run_and_original_require_the_bound_reader(remote, client, l
     current = next(x for x in detail["sources"] if x["id"] == source["id"])
     assert not current.get("current_run") and not current.get("original_url")
     assert not current.get("url") and not current.get("file_id")
+
+
+def test_reader_can_reinspect_same_source_after_permission_change(remote, client, login, db, monkeypatch):
+    from app.services import wecom_import_service
+
+    replies, calls, loc = remote
+    online(replies, [["编号", "内容"], ["01", "核对记录"]])
+    headers = login("admin")
+    source, path = bind(client, login, "operations", f"https://doc.weixin.qq.com/sheet/{loc}", keys=["A"])
+    publish(client, path, headers)
+    monkeypatch.setattr(wecom_import_service, "_scope", lambda p: "e" * 64)
+    module = data(client.get(f"{BASE}/operations", headers=headers))
+    blocked = next(item for item in module["sources"] if item["id"] == source["id"])
+    assert blocked["sync_block"] and not blocked["url"] and blocked["current_run"] is None
+    assert client.post(path + "/runs", headers=headers, json={}).status_code == 403
+    endpoint = f"{BASE}/operations/inspect"
+    read_count = len(calls)
+    assert client.post(endpoint, headers=login("songjia"), json={"source_id": source["id"]}).status_code in (403, 404)
+    assert len(calls) == read_count
+    inspection = data(client.post(endpoint, headers=headers, json={"source_id": source["id"]}))
+    assert inspection["sample"] and inspection["structure"] == blocked["mapping"]["structure"]
+    saved = data(client.patch(path + "/mapping", headers=headers,
+        json={"revision": blocked["revision"], "header_row": 1, "mapping": {
+            key: blocked["mapping"][key] for key in ("structure", "columns", "keys", "links", "fixed")
+        }}))
+    assert not saved["sync_block"] and not saved["automatic"]
+    publish(client, path, headers)
+    assert published(client, path, headers)["total"] == 1

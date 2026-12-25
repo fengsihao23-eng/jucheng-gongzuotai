@@ -96,7 +96,7 @@ function pickDemo(uid) {
 async function wecom(auto = false) {
   const r = await api.get('/auth/wecom/authorize-url', { qr: !inWeCom, redirect: route.query.redirect || '/' })
   if (r.mock) {
-    if (!auto) ElMessage.info('当前为演示数据模式，企业微信凭证配置后即可扫码登录')
+    if (!auto) ElMessage.info('此站尚未启用企业微信扫码登录')
     return
   }
   location.href = r.url

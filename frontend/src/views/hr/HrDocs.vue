@@ -14,10 +14,11 @@
       </Panel>
 
       <Panel :title="curName" :sub="cur === 'pack' ? '劳动合同 + 保密协议 + 入职须知 + 工作交接清单，打包 zip，亦可单独下载' : ''">
+        <el-alert v-if="notice" :title="notice" type="warning" :closable="false" class="mb-16" />
         <el-form label-position="top" class="frm">
           <div v-if="needsUser" class="jc-grid c2">
             <el-form-item label="选择员工（自动带出姓名/部门/岗位/入职与合同日期）">
-              <el-select v-model="userId" filterable clearable :placeholder="scoped ? '请选择员工' : '可不选，手工填写'" @change="riskCheck">
+              <el-select v-model="userId" filterable clearable :placeholder="scoped ? '请选择员工' : '可不选，手工填写'" @change="changeEmployee">
                 <el-option v-for="e in employees" :key="e.user_id" :label="`${e.name} · ${e.dept_name} · ${e.position || ''}`" :value="e.user_id" />
               </el-select>
             </el-form-item>
@@ -51,8 +52,8 @@
         <div v-else-if="checked" class="ok jc-small">未识别到规则库中的用工风险点。{{ disclaimer }}</div>
 
         <div class="jc-row mt-16">
-          <el-button v-if="auth.can('hr:write')" type="primary" :disabled="missingTarget" :loading="busy" @click="generate">{{ cur === 'pack' ? '一键生成入职资料包' : '生成文书' }}</el-button>
-          <el-button :disabled="missingTarget" @click="riskCheck">风险检查</el-button>
+          <el-button v-if="auth.can('hr:write')" type="primary" :disabled="missingTarget || !loaded" :loading="busy" @click="generate">{{ cur === 'pack' ? '一键生成入职资料包' : '生成文书' }}</el-button>
+          <el-button v-if="cur !== 'minutes'" :disabled="missingTarget || !loaded" @click="riskCheck">风险检查</el-button>
           <template v-if="result">
             <FileLink :file="result.file" />
             <template v-for="d in result.docs || []" :key="d.id"><FileLink :file="d.file" :label="d.type_name" /></template>
@@ -86,7 +87,7 @@
 
 <script setup>
 import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
@@ -115,6 +116,9 @@ const busy = ref(false)
 const result = ref(null)
 const actions = ref([])
 const history = ref([])
+const loaded = ref(false)
+const notice = ref('')
+let riskRequest = 0
 
 const grouped = computed(() => types.value.reduce((m, t) => ((m[t.group] ||= []).push(t), m), {}))
 const meta = computed(() => types.value.find((t) => t.type === cur.value))
@@ -131,6 +135,8 @@ const isDate = (k) => k.endsWith('_date') || ['date', 'contract_start', 'report_
 const docType = () => (cur.value === 'pack' ? 'labor_contract' : cur.value)
 
 function pick(t) {
+  riskRequest++
+  notice.value = ''
   cur.value = t
   form.value = {}
   risks.value = []
@@ -139,25 +145,45 @@ function pick(t) {
   actions.value = []
   if (!USER_DOCS.includes(t)) userId.value = null
 }
+function changeEmployee() {
+  result.value = null
+  actions.value = []
+  return riskCheck()
+}
 async function riskCheck() {
+  const request = ++riskRequest
+  checked.value = false
+  risks.value = []
   if (cur.value === 'minutes' || missingTarget.value) return
-  const r = await api.post('/hr/docs/risk-check', { doc_type: docType(), user_id: userId.value, params: form.value }, { silent: true })
-  risks.value = r.risks
-  checked.value = true
+  try {
+    const r = await api.post('/hr/docs/risk-check', { doc_type: docType(), user_id: userId.value, params: form.value }, { silent: true })
+    if (request !== riskRequest) return
+    notice.value = ''
+    risks.value = r.risks
+    checked.value = true
+  } catch (e) {
+    if (request === riskRequest) notice.value = e.message || '未完成用工风险检查，请重试'
+  }
 }
 async function generate() {
   busy.value = true
+  const type = cur.value, target = userId.value
+  const current = () => cur.value === type && userId.value === target
+  riskRequest++
   try {
-    if (cur.value === 'pack') {
+    if (type === 'pack') {
       const r = await api.post('/hr/docs/onboarding-pack', { user_id: userId.value, params: form.value })
+      if (!current()) return await loadHistory()
       result.value = { file: r.package.file, docs: r.documents }
       risks.value = r.risks
-    } else if (cur.value === 'minutes') {
+    } else if (type === 'minutes') {
       const r = await api.post('/hr/docs/minutes', form.value)
+      if (!current()) return await loadHistory()
       result.value = { file: r.document.file }
       actions.value = r.actions || []
     } else {
       const r = await api.post('/hr/docs/generate', { doc_type: cur.value, user_id: userId.value, params: form.value })
+      if (!current()) return await loadHistory()
       result.value = { file: r.document.file }
       risks.value = r.risks
     }
@@ -167,14 +193,24 @@ async function generate() {
   } finally { busy.value = false }
 }
 async function loadHistory() { history.value = await api.get('/hr/docs') }
+function applyDocLink() {
+  if (!loaded.value || route.query.tab !== 'docs' || !types.value.some(t => t.type === route.query.doc)) return
+  pick(route.query.doc)
+  const target = Number(route.query.user)
+  userId.value = employees.value.some(e => e.user_id === target) ? target : null
+  if (route.query.user && userId.value === null) notice.value = '原链接员工不在当前可选范围内，请核对后选择员工'
+}
+watch([() => route.query.doc, () => route.query.user, () => route.query.tab], applyDocLink)
 onMounted(async () => {
-  const [t, e] = await Promise.all([api.get('/hr/docs/types'), auth.hasSection('hr','employees') ? api.get('/hr/employees') : []])
-  types.value = scoped.value ? t.types.filter(t => USER_DOCS.includes(t.type)) : t.types
-  disclaimer.value = t.disclaimer
-  employees.value = e.filter((x) => x.status === 1 || x.leave_date)
-  if (types.value.some(t => t.type === route.query.doc)) pick(route.query.doc)
-  if (employees.value.some(e => e.user_id === Number(route.query.user))) userId.value = Number(route.query.user)
-  loadHistory()
+  try {
+    const [t, targets] = await Promise.all([api.get('/hr/docs/types'), api.get('/hr/docs/targets')])
+    types.value = scoped.value ? t.types.filter(t => USER_DOCS.includes(t.type)) : t.types
+    disclaimer.value = t.disclaimer
+    employees.value = targets
+    loaded.value = true
+    applyDocLink()
+    await loadHistory()
+  } catch (e) { notice.value = e.message || '读取文书配置失败' }
 })
 </script>
 

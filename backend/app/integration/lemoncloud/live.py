@@ -1,13 +1,11 @@
-"""柠檬云 Live：开放平台 HTTP 调用（专业版及以上开通开放 API，App ID + 密钥授权）。
+"""柠檬云兼容网关读取适配器。
 
-凭证配置：settings.lemoncloud_app_id / lemoncloud_app_secret / lemoncloud_api_base（环境变量 LEMONCLOUD_*）。
-接口路径/字段以柠檬云开放平台文档为准，集中定义在 PATHS / 字段映射函数中，联调时仅需调整这里。
-- 鉴权：POST {base}/oauth/token {app_id, app_secret, grant_type=client_credentials} → access_token（缓存至过期前 60s）
-- 业务接口统一带 Authorization: Bearer <token>，返回 {code:0, data:{list:[...], total}}；分页 page/page_size
-- 错误：code != 0 抛 LemonCloudApiError；429/5xx 指数退避重试 3 次
+PATHS 是既有网关契约。柠檬云财税原生接口使用独立的用户令牌和账套编号。
+配置真实数据源时须先确认账套读取授权与兼容网关响应。
 """
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from datetime import date
@@ -26,6 +24,7 @@ PATHS = {
     "project_aux": "/api/v1/aux/project/summary",
 }
 PAGE_SIZE = 500
+MAX_PAGES = 500
 
 
 class LemonCloudApiError(Exception):
@@ -41,28 +40,51 @@ def _d(v) -> Decimal:
 class LiveLemonCloud:
     _lock = threading.Lock()
     _token: str | None = None
+    _last_config: str | None = None
     _exp: float = 0
 
     def __init__(self, db=None, client: httpx.Client | None = None):
         if not settings.lemoncloud_app_id or not settings.lemoncloud_app_secret:
             raise LemonCloudApiError("config", "未配置 LEMONCLOUD_APP_ID / LEMONCLOUD_APP_SECRET")
         self.base = settings.lemoncloud_api_base.rstrip("/")
+        self.app_id, self.app_secret = settings.lemoncloud_app_id, settings.lemoncloud_app_secret
+        self._config = hashlib.sha256("\0".join((self.base, self.app_id, self.app_secret)).encode()).hexdigest()
         self.http = client or httpx.Client(timeout=30)
+
+    @staticmethod
+    def _response_object(response):
+        try:
+            result = response.json()
+            if not isinstance(result, dict):
+                raise TypeError()
+        except (ValueError, TypeError):
+            raise LemonCloudApiError("response", "接口未返回可识别的 JSON 对象。") from None
+        return result
 
     # ---- 基础 ----
     def _get_token(self) -> str:
         with self._lock:
-            if self._token and time.time() < self._exp - 60:
+            if self._token and self._last_config == self._config and time.time() < self._exp - 60:
                 return self._token
             r = self.http.post(self.base + PATHS["token"], json={
-                "app_id": settings.lemoncloud_app_id, "app_secret": settings.lemoncloud_app_secret,
+                "app_id": self.app_id, "app_secret": self.app_secret,
                 "grant_type": "client_credentials"})
-            body = r.json()
-            if r.status_code != 200 or body.get("code", 0) != 0:
-                raise LemonCloudApiError(body.get("code", r.status_code), body.get("msg") or body.get("message"))
+            if r.status_code != 200:
+                raise LemonCloudApiError(r.status_code, "账套接口鉴权失败。")
+            body = self._response_object(r)
+            if body.get("code", 0) not in (0, "0"):
+                raise LemonCloudApiError("token", "账套接口鉴权未通过。")
             data = body.get("data") or body
-            LiveLemonCloud._token = data["access_token"]
-            LiveLemonCloud._exp = time.time() + int(data.get("expires_in", 7200))
+            token = data.get("access_token") if isinstance(data, dict) else None
+            if not isinstance(token, str) or not token.strip():
+                raise LemonCloudApiError("token", "接口未返回可用的访问令牌。")
+            try:
+                expires_in = int(data.get("expires_in", 7200))
+            except (ValueError, TypeError):
+                raise LemonCloudApiError("token", "接口未返回有效的授权期限。") from None
+            LiveLemonCloud._last_config = self._config
+            LiveLemonCloud._token = token
+            LiveLemonCloud._exp = time.time() + expires_in
             return LiveLemonCloud._token
 
     def _call(self, path: str, params: dict) -> dict:
@@ -71,25 +93,46 @@ class LiveLemonCloud:
             if r.status_code in (429, 500, 502, 503, 504) and attempt < 3:
                 time.sleep(2 ** attempt)
                 continue
-            body = r.json()
-            code = body.get("code", 0)
-            if code in (401, 40001, "TOKEN_EXPIRED") and attempt < 3:
+            if r.status_code == 401 and attempt < 3:
                 LiveLemonCloud._token = None
                 continue
-            if code != 0:
-                raise LemonCloudApiError(code, body.get("msg") or body.get("message"))
-            return body.get("data") or {}
+            if r.status_code != 200:
+                raise LemonCloudApiError(r.status_code, "账套接口请求未完成，请核对接口地址与权限。")
+            body = self._response_object(r)
+            code = body.get("code")
+            if code in (401, "401", 40001, "40001", "TOKEN_EXPIRED") and attempt < 3:
+                LiveLemonCloud._token = None
+                continue
+            data = body.get("data")
+            if code not in (0, "0") or not isinstance(data, dict):
+                raise LemonCloudApiError("response", "接口未返回成功的账套数据。")
+            return data
         raise LemonCloudApiError("retry", "重试次数用尽")
 
     def _pages(self, path: str, params: dict) -> list[dict]:
-        out, page = [], 1
-        while True:
+        out = []
+        for page in range(1, MAX_PAGES + 1):
             data = self._call(path, {**params, "page": page, "page_size": PAGE_SIZE})
-            rows = data.get("list") or []
-            out += rows
-            if len(rows) < PAGE_SIZE or len(out) >= int(data.get("total", len(out))):
+            rows = data.get("list")
+            if not isinstance(rows, list) or len(rows) > PAGE_SIZE or any(not isinstance(row, dict) for row in rows):
+                raise LemonCloudApiError("response", "接口未返回完整的分页记录。")
+            out.extend(rows)
+            total = data.get("total")
+            if total is not None:
+                try:
+                    total = int(total)
+                except (TypeError, ValueError):
+                    raise LemonCloudApiError("response", "接口分页合计格式无效。") from None
+                if len(out) > total or not rows and len(out) != total:
+                    raise LemonCloudApiError("response", "分页记录数量与接口合计不符。")
+                if len(out) == total:
+                    return out
+            elif data.get("has_more") in (True, 1, "1", "true"):
+                if not rows:
+                    raise LemonCloudApiError("response", "下一页记录缺失，已暂停同步。")
+            elif len(rows) < PAGE_SIZE or data.get("has_more") in (False, 0, "0", "false"):
                 return out
-            page += 1
+        raise LemonCloudApiError("page_limit", "接口返回的数据超出分页读取上限。")
 
     # ---- 契约 ----
     def fetch_vouchers(self, date_range: DateRange) -> list[VoucherDto]:
@@ -98,7 +141,12 @@ class LiveLemonCloud:
                                                   "end_date": date_range.end.isoformat()}):
             no = f"{v.get('word', '记')}-{int(v.get('num', v.get('voucher_num', 0))):03d}"
             vd = date.fromisoformat(str(v.get("date") or v.get("voucher_date"))[:10])
-            for i, e in enumerate(v.get("entries") or v.get("lines") or [], start=1):
+            entries = v.get("entries") or v.get("lines")
+            if not isinstance(entries, list) or not entries:
+                raise LemonCloudApiError("voucher", "接口返回的凭证缺少分录。")
+            for i, e in enumerate(entries, start=1):
+                if not isinstance(e, dict) or not e.get("subject_code"):
+                    raise LemonCloudApiError("voucher", "接口返回的分录缺少科目。")
                 aux = e.get("aux") or {}
                 out.append(VoucherDto(no, i, vd, e.get("summary") or v.get("summary") or "",
                                       str(e.get("subject_code")), e.get("subject_name") or "",

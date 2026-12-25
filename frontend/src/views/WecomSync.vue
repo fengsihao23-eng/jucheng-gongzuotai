@@ -83,14 +83,16 @@
               <div class="active-title">
                 <h2>{{ active.title }}</h2>
                 <p>{{ active.published_at ? '最近发布 ' + when(active.published_at) : '待首次核对发布' }}
-                  <template v-if="active.automatic"> · 每 {{ active.interval_minutes / 60 }} 小时</template></p>
+                  <template v-if="active.sync_block"> · 同步暂停，正在显示上次发布的记录</template>
+                  <template v-else-if="active.automatic"> · 每 {{ active.interval_minutes / 60 }} 小时</template></p>
               </div>
               <div class="inline-actions">
                 <el-button v-if="active.original_url" tag="a" :href="active.original_url" target="_blank" rel="noopener noreferrer"
                            :icon="Link" plain>打开企微原文件</el-button>
                 <el-button v-else-if="active.can_download_original" :icon="Download" :loading="work === 'original'"
                            @click="downloadOriginal">下载企微原件</el-button>
-                <el-button v-if="manageable" :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
+                <el-button v-if="manageable && !active.sync_block" :icon="Refresh" :disabled="running" :loading="work === 'run'" @click="start()">读取预览</el-button>
+                <el-button v-if="manageable && active.sync_block" type="primary" :disabled="running || !!work" @click="editMapping">重新核对来源</el-button>
               </div>
             </div>
 
@@ -207,7 +209,8 @@
 
               <el-tab-pane v-if="manageable" label="同步设置" name="settings">
                 <div class="settings-form">
-                  <label><strong>定时同步</strong><el-switch v-model="settings.automatic" /></label>
+                  <label><strong>定时同步</strong><el-switch v-model="settings.automatic" :disabled="!!active.sync_block && !settings.automatic" /></label>
+                  <p v-if="active.sync_block" class="subtle">读取授权已变化。可先关闭定时同步并清空共享范围，或重新核对来源。</p>
                   <label><strong>读取间隔</strong><span>每 2 小时</span></label>
                   <label><strong>可查看的部门</strong>
                     <el-select v-model="settings.audience" multiple filterable placeholder="仅同步管理员可见" aria-label="可查看的部门">
@@ -216,8 +219,8 @@
                   </label>
                   <p class="subtle">{{ moduleKey === 'operations' ? '需先关联固定运营项目。部门成员需有该项目访问权限。' : '部门成员需同时拥有该模块及全量查看权限。' }}发布首版后可开启定时同步。</p>
                   <div class="inline-actions">
-                    <el-button :disabled="running" @click="binding = { source: active }">核对列映射</el-button>
-                    <el-button type="primary" :loading="work === 'settings'" @click="saveSettings">保存设置</el-button>
+                    <el-button :disabled="running" @click="editMapping">{{ active.sync_block ? '重新核对来源' : '核对列映射' }}</el-button>
+                    <el-button type="primary" :loading="work === 'settings'" :disabled="!!active.sync_block && (settings.automatic || settings.audience.length > 0)" @click="saveSettings">保存设置</el-button>
                   </div>
                 </div>
               </el-tab-pane>
@@ -273,7 +276,7 @@ const manageable = computed(() => info.value?.can_manage === true && active.valu
 const running = computed(() => ['queued', 'running'].includes(active.value?.current_run?.status))
 const canPublish = computed(() => manageable.value && run.value?.id === active.value?.current_run?.id && run.value?.status === 'ready' &&
   run.value.report.eligible > 0 && run.value.revision === active.value.revision && !running.value)
-const errorText = computed(() => problem.value?.message || active.value?.current_run?.report?.message)
+const errorText = computed(() => problem.value?.message || active.value?.sync_block || active.value?.current_run?.report?.message)
 const authUrl = computed(() => problem.value?.data?.authorization_url || active.value?.current_run?.report?.authorization_url)
 const authLabel = computed(() => problem.value?.data?.authorization_label || active.value?.current_run?.report?.authorization_label)
 const returnPath = computed(() => moduleKey.value === 'competitor_projects' ? '/tender-projects?view=competitors' : info.value?.path || '/')
@@ -298,13 +301,14 @@ let generation = 0, timer, routeRequest = 0
 let recordRequest = 0, runRequest = 0, relatedRequest = 0
 
 function sourceState(source) {
+  if (source.sync_block) return '需核对授权'
   if (['queued', 'running', 'error'].includes(source.current_run?.status)) return runState(source.current_run)
   if (source.current_run?.report?.review) return '有待核对'
   if (source.automatic) return '定时同步'
   return source.published_at ? '已发布' : '待首次发布'
 }
 function stateTone(source) {
-  if (source.current_run?.status === 'error' || source.current_run?.report?.review) return 'warn'
+  if (source.sync_block || source.current_run?.status === 'error' || source.current_run?.report?.review) return 'warn'
   return source.published_at ? 'good' : ''
 }
 function chooseModule(key) { router.push({ name: 'wecom-sync', params: { module: key } }) }
@@ -417,7 +421,7 @@ function editMapping() {
 }
 
 function start(previewId) {
-  if (!manageable.value || running.value || (previewId && !canPublish.value)) return
+  if (!manageable.value || active.value?.sync_block || running.value || (previewId && !canPublish.value)) return
   return operate(previewId ? 'publish' : 'run', async () => {
     const expected = generation
     const entry = await api.post(sourcePath.value + '/runs', { preview_id: previewId ?? null }, { silent: true })

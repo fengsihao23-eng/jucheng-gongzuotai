@@ -18,6 +18,8 @@ def wecom_submission_sync(db, params):
     try:
         r = ss.sync_journals(db, end - timedelta(days=days), end)
     except WeComApiError as exc:
-        return {"rows": 0, "message": f"未同步：{ss.wecom_error_hint(exc)}"}
-    return {"rows": r["rows"],
-            "message": f"近 {days} 天拉取 {r['fetched']} 条，新增 {r['inserted']}，更新 {r['updated']}，跳过 {r['skipped']}"}
+        if exc.errcode not in (48002, 301055):
+            raise
+        return {"status": "skipped", "rows": 0, "message": f"未同步：{ss.wecom_error_hint(exc)}"}
+    return {"rows": r["rows"], "status": "partial" if r.get("failed") else "success",
+            "message": f"近 {days} 天拉取 {r['fetched']} 条，新增 {r['inserted']}，更新 {r['updated']}，跳过 {r['skipped']}，失败 {r.get('failed', 0)}"}

@@ -35,6 +35,7 @@ export function useXiaoju() {
   const businessInput = ref(null)
   const credentialInput = ref(null)
   const importingProvider = ref('')
+  const importedCredentials = ref(null)
   const lastInstruction = ref('')
   const automaticMode = computed(() => catalog.value.runtime?.available)
   const rosterOnly = computed(() => !automaticMode.value && canRoster(auth) &&
@@ -164,9 +165,16 @@ export function useXiaoju() {
   }
   function selectProvider(key) {
     activeKey.value = key
+    importedCredentials.value = null
     result.value = null
     Object.keys(form).forEach((k) => delete form[k])
     active.value?.fields?.forEach((f) => { form[f.key] = f.secret ? '' : f.value })
+    scrollDown()
+  }
+  function openConnector(key) {
+    if (busy.value || !catalog.value.connectors.some(connector => connector.key === key)) return
+    if (activeKey.value !== key) selectProvider(key)
+    manualMode.value = true
     scrollDown()
   }
   async function ask(text = input.value, resume = false, action = 'prompt', workbenchAction = false) {
@@ -570,19 +578,26 @@ export function useXiaoju() {
     event.target.value = ''
     if (!file || busy.value) return
     if (file.size > 65536) { ElMessage.warning('请使用不超过 64KB 的接入文件'); return }
-    saving.value = true
     const provider = importingProvider.value
+    openConnector(provider)
+    const generation = initGeneration
+    const account = auth.profile?.id
+    saving.value = true
     try {
-      await api.upload('/assistant/credentials/import', file, { provider })
-      saving.value = false
-      await ask(`继续完成 ${connectorName(provider)} 接入，读取我刚导入的文件`)
-    } finally { saving.value = false }
+      const imported = await api.upload('/assistant/credentials/import', file, { provider })
+      if (generation !== initGeneration || account !== auth.profile?.id || activeKey.value !== provider) return
+      importedCredentials.value = imported
+      result.value = null
+      for (const key of imported.fields) form[key] = ''
+    } catch { /* 接口已经提示导入失败。 */ }
+    finally { saving.value = false; scrollDown() }
   }
   function clearSensitive() {
     Object.keys(form).forEach((k) => delete form[k])
     workConfig.value = null
     workToken.value = ''
     workTest.value = null
+    importedCredentials.value = null
     result.value = null
     activeKey.value = ''
     webSearch.value = false
@@ -626,15 +641,22 @@ export function useXiaoju() {
   async function configure(persist) {
     if (busy.value || !active.value?.can_configure) return
     const selected = active.value.key
-    const missing = active.value.fields.filter((f) => !form[f.key]?.trim() && !f.configured)
+    const imported = importedCredentials.value?.provider === selected ? importedCredentials.value : null
+    const callbacks = ['wecom_callback_token', 'wecom_callback_aes_key']
+    const missing = active.value.fields.filter(f => !form[f.key]?.trim() && !f.configured &&
+      !imported?.fields.includes(f.key) && !callbacks.includes(f.key))
     if (missing.length) { ElMessage.warning('请补充：' + missing.map((f) => f.label).join('、')); return }
     if (persist) saving.value = true
     else testing.value = true
     result.value = null
     try {
-      const response = await api.post(`/assistant/connectors/${selected}/configure`, { values: { ...form }, save: persist }, { silent: true })
+      const values = Object.fromEntries(Object.entries(form).filter(([, value]) => value?.trim()))
+      const response = await api.post(`/assistant/connectors/${selected}/configure`, {
+        values, save: persist, import_id: imported?.import_id,
+      }, { silent: true })
       result.value = response
       if (response.saved) {
+        importedCredentials.value = null
         active.value.fields.forEach((f) => { if (['wecom_secret', 'lemoncloud_app_secret'].includes(f.key)) form[f.key] = '' })
         await loadCatalog()
       }
@@ -751,6 +773,7 @@ export function useXiaoju() {
     businessInput,
     credentialInput,
     importingProvider,
+    importedCredentials,
     lastInstruction,
     automaticMode,
     rosterOnly,
@@ -786,6 +809,7 @@ export function useXiaoju() {
     connectorName,
     loadCatalog,
     selectProvider,
+    openConnector,
     ask,
     applyTask,
     streamExecution,

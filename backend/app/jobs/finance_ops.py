@@ -29,7 +29,12 @@ def finance_ledger_wecom_sync(db, params):
 @data_sync_job("lemoncloud_sync", "柠檬云凭证/余额同步", 50)
 def lemoncloud_sync(db, params):
     """增量同步当月凭证+科目余额并对账；每月前 3 天同时补同步上月（月结后凭证调整）。"""
+    from app.integration.lemoncloud import connection_status
     from app.services import lemoncloud_service
+
+    connection = connection_status()
+    if not connection["available"]:
+        return {"rows": 0, "status": "skipped", "message": connection["message"]}
     t = today()
     periods = [params["period"]] if params.get("period") else [f"{t:%Y-%m}"]
     if not params.get("period") and t.day <= 3:
@@ -40,7 +45,7 @@ def lemoncloud_sync(db, params):
         db.commit()
         rows += b.voucher_count
         diffs += len(b.diffs or [])
-        msgs.append(f"{per} {b.batch_no} {b.voucher_count} 张凭证，对账{ {'pass': '通过', 'diff': '有差异', 'error': '失败'}.get(b.reconcile_status, b.reconcile_status)}")
+        msgs.append(f"{per} {b.batch_no} {b.voucher_count} 张凭证，对账{ {'pass': '通过', 'diff': '有差异', 'error': '失败', 'empty': '无凭证'}.get(b.reconcile_status, b.reconcile_status)}")
         if b.reconcile_status == "error":
             raise RuntimeError(f"柠檬云同步失败：{(b.errors or [{}])[0].get('message')}")
     if diffs:
@@ -48,6 +53,6 @@ def lemoncloud_sync(db, params):
         notify_service.send(db, notify_service.users_by_roles(db, ["CW-01", "CW-03"]), "alert", "柠檬云对账存在差异",
                             "；".join(msgs), link="/finance-data")
         db.commit()
-    return {"rows": rows, "message": "；".join(msgs)}
+    return {"rows": rows, "status": "partial" if diffs or not rows else "success", "message": "；".join(msgs)}
 
 

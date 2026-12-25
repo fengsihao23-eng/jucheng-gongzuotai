@@ -50,6 +50,10 @@ function onTab(t) {
   if (!allowed(t) || route.query.tab === t) return
   const query = { ...route.query, tab: t }
   if (t !== 'vehicles') delete query.vehicle
+  if (t !== 'docs') {
+    delete query.doc
+    delete query.user
+  }
   router.replace({ query })
 }
 watch([() => route.query.tab, tabs], ([value, list]) => {

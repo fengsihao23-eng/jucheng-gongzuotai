@@ -498,3 +498,24 @@ def test_rbac(client, login):
     assert client.get("/api/v1/contracts", headers=login("wujun")).json()["code"] == 0
     # 未登录
     assert client.get("/api/v1/portal/cards").json()["code"] == 40101
+
+
+def test_remind_does_not_count_failed_delivery_as_sent(client, login, db, monkeypatch):
+    from app.models import SysUser
+    from app.services import notify_service, submission_service
+
+    missing = submission_service.stats(db, "weekly", "2026-W42")["missing"]
+    ids = [row["user_id"] for row in missing if db.get(SysUser, row["user_id"]).workbench_enabled][:3]
+    assert len(ids) == 3
+    states = {ids[0]: (1, 0), ids[1]: (2, 1), ids[2]: (2, notify_service.MAX_RETRY)}
+
+    def deliver(_db, rows, _msg_type):
+        for notice in rows:
+            notice.send_status, notice.retry_count = states[notice.user_id]
+
+    monkeypatch.setattr(notify_service, "_deliver", deliver)
+    r = data(client.post("/api/v1/submissions/remind", headers=login("wangting"),
+                         json={"type": "weekly", "period": "2026-W42", "user_ids": ids}))
+    assert r["count"] == 3
+    assert r["delivery"] == {"mode": "mock", "requested": 3, "inapp": 3, "sent": 1,
+                             "retrying": 1, "undelivered": 1, "skipped": 0}

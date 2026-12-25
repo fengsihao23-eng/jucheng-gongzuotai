@@ -112,3 +112,26 @@ def test_hr_links_and_notifications_are_rechecked_on_downgrade(client, db, perso
     assert data(client.get("/api/v1/notifications", headers=h))["total"] == 0
     for f in (source, export):
         assert client.get(f["url"], headers=h).status_code == 404
+
+
+def test_documents_can_select_their_scoped_employee_without_roster_access(client, db, person):
+    actor, headers = person("docs", scope="self")
+    route = "/api/v1/hr/docs/targets"
+    options = data(client.get(route, headers=headers))
+    assert options == [{"user_id": actor.id, "name": actor.user.name,
+                        "dept_name": actor.user.department.name, "position": actor.user.position}]
+    assert client.get("/api/v1/hr/employees", headers=headers).status_code == 403
+    other, roster_headers = person("employees", scope="all")
+    assert client.get(route, headers=roster_headers).status_code == 403
+    assert client.post("/api/v1/hr/docs/risk-check", headers=headers,
+                       json={"doc_type": "labor_contract", "user_id": other.id}).status_code == 404
+
+
+def test_employee_answers_do_not_use_sample_policies_in_production(client, login, monkeypatch):
+    monkeypatch.setattr(hr_service.settings, "environment", "prod")
+    monkeypatch.setattr(hr_service, "_kb_search", lambda *args, **kwargs: [])
+    result = data(client.post("/api/v1/hr/qa", headers=login("zengli"),
+                              json={"question": "工资什么时候发"}))
+    assert result["engine"] == "no_match"
+    assert "暂未找到" in result["answer"]
+    assert result["sources"] == []

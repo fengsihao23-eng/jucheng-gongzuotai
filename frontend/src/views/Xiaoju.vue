@@ -120,7 +120,7 @@
                   </button>
                 </div>
                 <div v-if="!attachments.length" class="conn">
-                  <button v-for="c in connectorCards" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="ask(c.can_configure ? `帮我接入 ${c.name}` : `查看 ${c.name} 接入说明`)">
+                  <button v-for="c in connectorCards" :key="c.key" type="button" class="cn connector-tile" :class="{ ok: c.state === 'connected' || c.state === 'ready' }" :disabled="busy" @click="openConnector(c.key)">
                     <i />{{ c.name }}<span>{{ c.can_configure ? c.state_label : '查看说明' }}</span>
                   </button>
                 </div>
@@ -191,17 +191,17 @@
                 <template v-else>
                   <div v-if="!active.can_configure" class="scope-note">你可以查看说明。企业级凭证配置与连接检测，请由平台管理员登录后完成。</div>
                   <template v-else>
-                    <div v-if="active.key === 'lemoncloud'" class="scope-note">当前支持验证柠檬云财税开放平台的应用基础授权。账套授权及现有财务同步接口还需联调，验证保存后保留演示模式。</div>
+                    <div v-if="active.key === 'lemoncloud'" class="scope-note">当前支持验证柠檬云财税开放平台的应用基础授权。账套授权及现有财务同步接口还需联调，凭证文件导入可继续使用。</div>
                     <div v-else class="callback-info"><span class="section-label">接收消息回调地址</span><code>{{ catalog.callback_url }}</code><el-button size="small" @click="copy(catalog.callback_url)">复制地址</el-button><p v-if="localAddress" class="jc-small jc-muted">当前使用本机地址。正式回调前，需要将服务器 PUBLIC_BASE_URL 配置为企业微信可访问的 HTTPS 域名。</p></div>
                     <el-form label-position="top" :disabled="busy" @submit.prevent>
                       <el-form-item v-for="field in active.fields" :key="field.key" :label="field.label" :for="`assistant-${field.key}`">
-                        <el-input :id="`assistant-${field.key}`" v-model="form[field.key]" :aria-label="field.label" :type="field.secret ? 'password' : 'text'" :show-password="field.secret" :maxlength="512" :placeholder="field.configured ? '已配置，留空沿用' : field.hint" autocomplete="off" />
+                        <el-input :id="`assistant-${field.key}`" v-model="form[field.key]" :aria-label="field.label" :type="field.secret ? 'password' : 'text'" :show-password="field.secret" :maxlength="512" :placeholder="importedCredentials?.fields.includes(field.key) ? '已从文件读取' : field.configured ? '已配置，留空沿用' : field.hint" autocomplete="off" />
                         <div class="field-hint">{{ field.hint }}<span v-if="field.configured"> · 服务器已配置</span></div>
                       </el-form-item>
                     </el-form>
                     <div v-if="active.key === 'wecom'" class="callback-actions"><el-button size="small" :disabled="busy" @click="generateCallback">生成新的回调密钥</el-button><el-button v-if="form.wecom_callback_token && form.wecom_callback_aes_key" size="small" @click="copyCallback">复制回调配置</el-button><p class="jc-small jc-muted">回调 Token 和 EncodingAESKey 需与企业微信后台保持一致。</p></div>
-                    <p class="credential-note">凭证通过独立表单提交，不进入聊天；留空会沿用服务器已有值。</p>
-                    <div class="setup-actions"><el-button :loading="testing" :disabled="busy && !testing" @click="configure(false)">只检测</el-button><el-button type="primary" :loading="saving" :disabled="busy && !saving" @click="configure(true)">{{ active.key === 'wecom' ? '验证并启用' : '验证并保存' }}</el-button></div>
+                    <p class="credential-note">{{ importedCredentials ? '已读取接入文件。检测和保存时会使用本次导入值，手动填写会覆盖对应字段。' : '留空时沿用服务器已有值，回调密钥可自动生成。' }}</p>
+                    <div class="setup-actions"><el-button :disabled="busy" @click="chooseCredentialFile(active.key)">导入接入文件</el-button><el-button :loading="testing" :disabled="busy && !testing" @click="configure(false)">只检测</el-button><el-button type="primary" :loading="saving" :disabled="busy && !saving" @click="configure(true)">{{ active.key === 'wecom' ? '验证并启用' : '验证并保存' }}</el-button></div>
                     <div v-if="result" class="connection-result" :class="result.ok ? 'success' : 'failure'" role="status"><b>{{ result.message }}</b><ul v-if="result.checks?.length"><li v-for="s in result.checks" :key="s">{{ s }}</li></ul><div v-if="result.pending?.length" class="pending-steps"><strong>接下来</strong><ol><li v-for="s in result.pending" :key="s">{{ s }}</li></ol></div></div>
                   </template>
                 </template>
@@ -277,12 +277,12 @@ const {
   catalog, loadError, chatting, executing, execution, pollError, manualMode, uploading, attachments, businessInput,
   credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, conversations, sessionId,
   selectedModel, selectedThinking, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
-  testing, saving, working,
+  testing, saving, working, importedCredentials,
 } = toRefs(reactive(x))
 const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, newConversation,
   loadConversation, forkConversation, saveConversationOptions, taskFor, cancelExecution, uploadFiles,
   removeAttachment, uploadBusinessFiles, importCredentialFile, navigate, copy, downloadConfig, prepareWorkbuddy, generateCallback,
-  copyCallback, configure, init, dispose, refreshConversations } = x
+  copyCallback, configure, init, dispose, refreshConversations, openConnector, chooseCredentialFile } = x
 
 const composer = ref()
 const businessMenu = ref(false)

@@ -39,7 +39,7 @@ def test_job_records_unavailable_permission_without_failing(db, monkeypatch):
 
     monkeypatch.setattr(ss, "sync_journals", boom)
     entry = run_job("wecom_submission_sync", {"days": 3}, db=db)
-    assert entry.status == "success" and entry.message.startswith("未同步")
+    assert entry.status == "skipped" and entry.message.startswith("未同步")
     assert "48002" in entry.message
 
 

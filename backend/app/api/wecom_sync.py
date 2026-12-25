@@ -39,6 +39,7 @@ class Resource(Input):
 
 class Inspect(Resource):
     use_ai: bool = False
+    source_id: PositiveID | None = None
 
 
 class Mapping(Input):
@@ -151,8 +152,13 @@ def analysis_status(module: str, p=Depends(get_principal)):
 
 
 @router.post("/modules/{module}/inspect")
-def inspect(module: str, body: Inspect, p=Depends(get_principal)):
+def inspect(module: str, body: Inspect, p=Depends(get_principal), db=Depends(get_db)):
     catalog.module_for(p, module)
+    if body.source_id is not None:
+        source = sync.get_source(db, p, module, body.source_id, manage=True)
+        # Use the stored resource. A changed authorization masks the old URL
+        # in the client until the original reader revalidates it.
+        return ok(sync.inspect_source(p, module, source.location, source.sheet_id, body.header_row, body.use_ai))
     return ok(sync.inspect_source(p, module, reader.location(body.url, body.file_id), body.sheet_id,
                                   body.header_row, body.use_ai))
 

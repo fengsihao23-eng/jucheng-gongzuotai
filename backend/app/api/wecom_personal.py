@@ -64,13 +64,13 @@ def sync_status(p: Principal = Depends(get_principal), db: Session = Depends(get
 
 @router.post("/sync/run")
 def sync_run(request: Request, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """立即拉取一次本人数据；绑定后由前端触发，之后由每 10 分钟的任务增量刷新。"""
+    """立即同步当前账号的待办和日程，返回本次完成情况。"""
     from app.services import wecom_sync_service
     result = wecom_sync_service.sync_user(db, p.id)
     log_op(db, p.id, "wecom.sync", "integration", "wecom-cli",
            after={key: value for key, value in result.items() if isinstance(value, dict)}, ip=client_ip(request))
     db.commit()
-    return ok(result)
+    return ok({**result, "outcome": wecom_sync_service.sync_outcome(result)})
 
 
 @router.get("/sync/items")

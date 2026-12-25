@@ -11,10 +11,11 @@ from app.core.audit import log_op, snapshot
 from app.core.db import get_db, get_or_404
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import bad_request, conflict, forbidden, ok, page_data
+from app.core.response import BizError, bad_request, conflict, forbidden, ok, page_data
 from app.core.storage import file_brief
 from app.core.timeutil import today
 from app.models import BizProject, BizProjectCost, FinVoucher, SyncLemonBatch, SyncTaxFiling, SysFile, SysUser
+from app.integration.lemoncloud import connection_status
 from app.services import lemoncloud_service, tax_service
 
 router = APIRouter(prefix="/finance-data", tags=["finance_data"])
@@ -30,8 +31,12 @@ def _need(p: Principal, b: str):
 
 def _period(v: str | None) -> str:
     v = v or f"{today():%Y-%m}"
-    if len(v) != 7 or v[4] != "-":
-        raise bad_request("期间格式应为 YYYY-MM")
+    try:
+        if len(v) != 7:
+            raise ValueError()
+        date.fromisoformat(v + "-01")
+    except ValueError:
+        raise bad_request("期间格式应为 YYYY-MM，月份须在 01 至 12 之间") from None
     return v
 
 
@@ -46,9 +51,9 @@ def batches(period: str = "", channel: str = "", page: int = 1, page_size: int =
         q = q.where(SyncLemonBatch.channel == channel)
     total = db.scalar(select(func.count()).select_from(q.subquery()))
     rows = db.scalars(q.order_by(SyncLemonBatch.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
-    from app.core.config import settings
+    connection = connection_status()
     return ok(page_data([lemoncloud_service.batch_row(db, b) for b in rows], total, page, page_size,
-                        mode=settings.source_mode("lemoncloud"), can_sync=p.can("finance:sync")))
+                        mode=connection["mode"], api_connection=connection, can_sync=p.can("finance:sync")))
 
 
 @router.get("/lemon/batches/{batch_id}")
@@ -64,12 +69,18 @@ class SyncBody(BaseModel):
 @router.post("/lemon/sync")
 def sync(body: SyncBody, request: Request, p: Principal = Menu, db: Session = Depends(get_db)):
     _need(p, "finance:sync")
+    connection = connection_status()
+    if not connection["available"]:
+        raise BizError(50301, connection["message"])
     b = lemoncloud_service.sync_api(db, _period(body.period))
     log_op(db, p.id, "lemon.sync", "lemon_batch", b.id, after={"batch_no": b.batch_no, "status": b.reconcile_status},
            ip=client_ip(request))
     db.commit()
+    if b.reconcile_status == "error":
+        raise BizError(50201, "同步失败，已保留原台账。" + b.errors[0]["message"], {"batch_id": b.id})
     return ok({**lemoncloud_service.batch_row(db, b), "diffs": b.diffs, "errors": b.errors},
-              message=f"同步完成：{b.voucher_count} 张凭证，对账{'通过' if b.reconcile_status == 'pass' else '存在差异'}")
+              message=(f"同步完成：{b.voucher_count} 张凭证，对账{'通过' if b.reconcile_status == 'pass' else '存在差异'}"
+                       if b.voucher_count else "本期未返回凭证，请核对账套和期间"))
 
 
 @router.post("/lemon/upload")
@@ -138,7 +149,7 @@ def balances(period: str = "", p: Principal = Menu, db: Session = Depends(get_db
                                                                "credit_amount", "debit_balance", "credit_balance")}
     periods = list(db.scalars(select(SyncLemonBatch.period).distinct().order_by(SyncLemonBatch.period.desc())))
     return ok({"period": per, "items": rows, "total": tot, "periods": periods,
-               "balanced": tot["debit_balance"] == tot["credit_balance"]})
+               "balanced": tot["debit_balance"] == tot["credit_balance"] if rows else None})
 
 
 # ---------------- 税务申报 ----------------

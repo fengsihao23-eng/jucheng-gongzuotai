@@ -28,7 +28,7 @@ def morning_board_push(db, params):
     from app.core.config import settings
     board_url = settings.public_base_url.rstrip("/") + "/board"
     content = r["text_markdown"] + f"\n\n[查看晨报卡片]({img})　[打开实时看板]({board_url})"
-    notify_service.send(db, users, "morning_report", f"经营晨报 {d:%m-%d}", content, link="/board",
+    notifications = notify_service.send(db, users, "morning_report", f"经营晨报 {d:%m-%d}", content, link="/board",
                         ref_type="morning_summary", ref_id=str(d))
     try:  # 晨报快照入报表库（可追溯）
         from app.models import RptReport
@@ -38,7 +38,13 @@ def morning_board_push(db, params):
     except Exception:  # noqa: BLE001
         pass
     db.commit()
-    return {"rows": len(users), "message": f"晨报已推送 {len(users)} 人：{'、'.join(u.name for u in users)}"}
+    count = sum(r.channel == "inapp" and r.send_status == 1 for r in notifications)
+    external = [r for r in notifications if r.channel == "wecom_app"]
+    sent = sum(r.send_status == 1 for r in external)
+    from app.core.config import settings
+    channel = "企微接口已接受" if settings.source_mode("wecom") == "live" else "企微联调"
+    return {"rows": count, "status": "partial" if sent < len(external) or count < len(users) else "success",
+            "message": f"晨报站内通知 {count} 人，{channel} {sent} 人，待核对 {len(external) - sent} 人"}
 
 
 def _reminder_kinds(d: date) -> list[str]:
@@ -57,14 +63,18 @@ def journal_reminder(db, params):
     d = _date(params)
     kinds = [params["kind"]] if params.get("kind") else _reminder_kinds(d)
     if not kinds:
-        return {"rows": 0, "message": f"{d} 非周报/月报催交日，跳过"}
-    out, total = [], 0
+        return {"status": "skipped", "rows": 0, "message": f"{d} 非周报/月报催交日，跳过"}
+    out, total, incomplete = [], 0, False
     for k in kinds:
         period = params.get("period") or (week_no(d) if k == "weekly" else ss.current_period("monthly", d))
         r = ss.remind(db, k, period, summary_to_exec=True)
         total += r["count"]
-        out.append(f"{ss.TYPES[k]} {period} 提醒 {r['count']} 人")
-    return {"rows": total, "message": "；".join(out)}
+        delivery = r["delivery"]
+        incomplete |= bool(delivery["retrying"] or delivery["undelivered"] or delivery["skipped"])
+        outbound = "企微联调" if delivery["mode"] == "mock" else "企微接口已接受"
+        out.append(f"{ss.TYPES[k]} {period} 站内通知 {r['count']} 人，{outbound} {delivery['sent']} 人，"
+                   f"待重试 {delivery['retrying']} 人，未送达 {delivery['undelivered']} 人，跳过 {delivery['skipped']} 人")
+    return {"rows": total, "status": "partial" if incomplete else "success", "message": "；".join(out)}
 
 
 @job("oa_journal_sync", "企微汇报记录补同步", None, "手动")

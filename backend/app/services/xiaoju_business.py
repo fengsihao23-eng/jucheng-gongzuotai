@@ -316,11 +316,25 @@ def invoke(op, request, user_id, *, confirmed=False):
 
 
 def preview_file(file_id, user_id, page=1, sheet=0):
-    from app.services.xiaoju_preview import preview
+    from app.services.xiaoju_preview import preview, recognize_visual_page
     meta, target = state.attachment(file_id, user_id)
     if meta.get("personnel"):
         raise forbidden("请使用员工档案核对单，仅在本地核对人事资料")
-    result = preview(meta["filename"], target.read_bytes(), page=page, sheet=sheet, agent=True, user_id=user_id)
+    raw = target.read_bytes()
+    result = preview(meta["filename"], raw, page=page, sheet=sheet, agent=True, user_id=user_id)
+    if result["kind"] in {"image", "pdf"} and not result.get("text"):
+        try:
+            result["text"], _ = recognize_visual_page(meta["filename"], raw, page=page, user_id=user_id)
+        except BizError as exc:
+            if exc.code != 40001:
+                raise
+            # File metadata remains valid even when the optional transcription is unavailable.
+            result["recognition"] = "unavailable"
+            result["note"] = "已核对文件属性。此页暂未识别到文字。"
+        else:
+            result["note"] = "此页由图像识别获得，请对照原件核对关键字段。"
+            result["method"] = "vision"
+            result["recognition"] = "completed"
     if result["kind"] == "table":
         names = result.pop("sheets")
         result["sheet_count"] = len(names)

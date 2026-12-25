@@ -3,6 +3,8 @@ from fastapi import APIRouter, Body, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.data_sync import SYNC_LABEL
 from app.core.db import get_db
 from app.core.deps import Principal, require_menu
 from app.core.response import bad_request, forbidden, ok
@@ -35,7 +37,7 @@ def sync_state(p: Principal = Menu, db: Session = Depends(get_db)):
     job = db.scalar(select(SyncJobLog).where(SyncJobLog.job_name == "wecom_submission_sync")
                     .order_by(SyncJobLog.id.desc()))
     last = db.scalar(select(func.max(OaSubmission.submit_time)))
-    return ok({"schedule": "每 10 分钟自动同步",
+    return ok({"schedule": f"{SYNC_LABEL}自动同步" if settings.scheduler_enabled else "自动同步未启用",
                "last_submit_time": last,
                "job": None if job is None else {"status": job.status, "run_at": job.run_at,
                                                 "finished_at": job.finished_at, "rows": job.rows_affected,

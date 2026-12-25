@@ -15,9 +15,12 @@
             <div class="txt">{{ m.text }}</div>
             <div v-if="m.sources?.length" class="src">
               <span class="jc-muted jc-small">出处：</span>
-              <a v-for="(s, j) in m.sources" :key="j" :href="s.url" target="_blank" rel="noopener" class="jc-small">
-                <span class="jc-cite">{{ j + 1 }}</span>{{ s.title }}{{ s.heading ? ' · ' + s.heading : '' }}
-              </a>
+              <template v-for="(s, j) in m.sources" :key="j">
+                <a v-if="s.url" :href="s.url" target="_blank" rel="noopener" class="jc-small">
+                  <span class="jc-cite">{{ j + 1 }}</span>{{ s.title }}{{ s.heading ? ' · ' + s.heading : '' }}
+                </a>
+                <span v-else class="jc-small">{{ s.title }}</span>
+              </template>
             </div>
             <StatusPill v-if="m.personal" text="已结合你的个人数据" tone="brand" class="mt-8" />
           </div>
@@ -28,7 +31,7 @@
         <el-input v-model="q" placeholder="输入问题，如：我还有几天年假？" :disabled="busy" @keyup.enter="ask()" />
         <el-button type="primary" :loading="busy" :disabled="!q.trim()" @click="ask()">发送</el-button>
       </div>
-      <div class="jc-small jc-muted mt-8">答案依据公司制度与考勤数据自动生成，仅供参考；如有疑问请联系人事部。</div>
+      <div class="jc-small jc-muted mt-8">可查询已发布制度和本人的考勤、年假记录。</div>
     </div>
   </component>
 </template>

@@ -201,3 +201,26 @@ def test_legacy_binding_and_replaced_account_cannot_inherit_snapshots(synced, db
     assert not cli.binding(uid)
     assert not sync.items(db, uid)
     assert sync.sync_user(db, uid)["skipped"] and not calls
+
+
+@pytest.mark.parametrize("shape", ["missing_rows", "missing_cursor", "partial"])
+def test_incomplete_upstream_snapshot_preserves_previous_todos(db, synced, monkeypatch, shape):
+    uid, _, _ = synced
+    assert sync.sync_outcome(sync.sync_user(db, uid)) == "success"
+
+    def incomplete(user_id, args, **kwargs):
+        if args[0] == "calendar":
+            return SCHEDULE
+        if shape == "missing_rows":
+            return {"unexpected": []}
+        if shape == "missing_cursor":
+            return {"items": [], "has_more": True}
+        import json
+        cursor = int(json.loads(args[-1]).get("cursor") or 0)
+        return {"items": [{"todo_id": f"probe-{cursor}"}], "has_more": True, "next_cursor": str(cursor + 1)}
+
+    monkeypatch.setattr(cli, "_run", incomplete)
+    result = sync.sync_user(db, uid)
+    assert sync.sync_outcome(result) == "partial"
+    assert [item["title"] for item in sync.items(db, uid, service="todo")] == ["提交项目周报"]
+    assert any(c["service"] == "todo" and c["last_result"] == "failed" for c in sync.status(db, uid)["counts"])

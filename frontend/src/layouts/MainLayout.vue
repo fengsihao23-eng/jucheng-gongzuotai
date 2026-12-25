@@ -170,7 +170,7 @@ function openOrganizer() {
   notificationPopover.value?.hide()
   organizer.value?.open()
 }
-const mode = ref('mock')
+const mode = ref('')
 const unread = ref(0)
 const notices = ref([])
 const W = ['日', '一', '二', '三', '四', '五', '六']
@@ -225,7 +225,10 @@ onMounted(async () => {
   pollUnread()
   loadAlarmEntry()
   timer = setInterval(pollUnread, 60000)
-  try { mode.value = (await fetch('/health').then((r) => r.json())).mode } catch { /* ignore */ }
+  try {
+    const health = await fetch('/health').then(response => response.json())
+    mode.value = health.env === 'prod' ? 'business' : health.mode
+  } catch { /* 数据来源见各模块 */ }
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)

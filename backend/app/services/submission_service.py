@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.timeutil import TZ, month_of, month_range, now, prev_month, today, week_no, week_range
 from app.models import OaSubmission, SysDepartment, SysNotify, SysUser
 from app.services import dict_service, notify_service
@@ -211,32 +212,46 @@ def summary_text(s: dict) -> str:
 
 def remind(db: Session, report_type: str, period: str | None = None, user_ids: list[int] | None = None,
            operator_id: int | None = None, summary_to_exec: bool = False) -> dict:
-    """逐人发企微催交提醒；可选给总经办发提交情况汇总。返回 {reminded:[names], summary}。"""
+    """按实际站内记录和企微送达结果统计催交，失败记录沿用通知中心重试。"""
     s = stats(db, report_type, period)
     targets = s["missing"] if user_ids is None else [m for m in s["missing"] if m["user_id"] in set(user_ids)]
     users = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_([m["user_id"] for m in targets])))}
     name = s["type_name"]
     deadline = f"{s['deadline']:%m-%d %H:%M}"
+    deliveries = []
     for m in targets:
         u = users.get(m["user_id"])
         if not u:
             continue
-        notify_service.send(db, [u], "reminder", f"{name}提交提醒（{s['period']}）",
-                            f"{u.name}，您 {s['period']} 的{name}尚未提交，请于 {deadline} 前在企业微信「汇报」中提交。",
-                            link="/submissions", ref_type="submission", ref_id=f"{report_type}:{s['period']}")
+        deliveries.extend(notify_service.send(
+            db, [u], "reminder", f"{name}提交提醒（{s['period']}）",
+            f"{u.name}，您 {s['period']} 的{name}尚未提交，请于 {deadline} 前在企业微信「汇报」中提交。",
+            link=f"/submissions?type={report_type}&period={s['period']}", ref_type="submission",
+            ref_id=f"{report_type}:{s['period']}"))
+    names = [users[r.user_id].name for r in deliveries if r.channel == "inapp" and r.send_status == 1]
+    wecom = [r for r in deliveries if r.channel == "wecom_app"]
+    delivery = {
+        "mode": settings.source_mode("wecom"),
+        "requested": len(targets),
+        "inapp": len(names),
+        "sent": sum(r.send_status == 1 for r in wecom),
+        "retrying": sum(r.send_status != 1 and r.retry_count < notify_service.MAX_RETRY for r in wecom),
+        "undelivered": sum(r.send_status != 1 and r.retry_count >= notify_service.MAX_RETRY for r in wecom),
+        "skipped": len(targets) - len(names),
+    }
     if summary_to_exec:
         roles = (dict_service.get(db, "notify_rule", "morning_report") or {}).get("roles") or ["ZB-01", "ZB-02"]
         notify_service.send(db, notify_service.users_by_roles(db, roles), "reminder",
                             f"{name}提交情况（{s['period']}）",
-                            s["summary"] + (f"\n已提醒：{'、'.join(m['name'] for m in targets)}" if targets else ""),
+                            s["summary"] + (f"\n已生成站内催交：{'、'.join(names)}" if names else ""),
                             link=f"/submissions?type={report_type}&period={s['period']}", ref_type="submission",
                             ref_id=f"{report_type}:{s['period']}")
     from app.core.audit import log_op
     log_op(db, operator_id, "submission.remind", "submission", f"{report_type}:{s['period']}",
-           after={"users": [m["name"] for m in targets]})
+           after={"users": names, "delivery": delivery})
     db.commit()
-    return {"period": s["period"], "report_type": report_type, "reminded": [m["name"] for m in targets],
-            "count": len(targets), "summary": s["summary"]}
+    return {"period": s["period"], "report_type": report_type, "reminded": names,
+            "count": len(names), "summary": s["summary"], "delivery": delivery}
 
 
 def remind_history(db: Session, report_type: str, period: str) -> list[dict]:

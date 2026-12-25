@@ -44,7 +44,8 @@
       </el-table>
     </Panel>
     <Panel class="mt-16" title="我的审批" sub="我在企业微信提交的合同/报销/商机审批及自动登记结果" :padding="false">
-      <el-table :data="approvals">
+      <el-alert v-if="approvalsError" :title="approvalsError" type="warning" :closable="false" />
+      <el-table v-else :data="approvals">
         <el-table-column label="审批单号" width="170"><template #default="{ row }"><span class="jc-mono">{{ row.sp_no }}</span></template></el-table-column>
         <el-table-column label="类型" width="110" prop="type" />
         <el-table-column label="事项" min-width="220" prop="subject" />
@@ -72,7 +73,7 @@ const auth = useAuth()
 const assistant = useAssistant()
 const p = computed(() => auth.profile || {})
 const pw = reactive({ old_password: '', new_password: '' })
-const approvals = ref([])
+const approvals = ref([]), approvalsError = ref('')
 const qa = ref(false)
 const HrQa = shallowRef(null)
 const sync = ref({})
@@ -104,17 +105,21 @@ async function loadSync(run = false) {
     const info = await api.get('/imports/wecom/status', null, { silent: true })
     if (request !== version) return
     if (!verifiedConnection(info)) return clearSync(info)
+    let outcome
     if (run === true) {
       const result = await api.post('/wecom-personal/sync/run', null, { silent: true })
       if (request !== version) return
       if (result.skipped) return clearSync(result)
+      outcome = result.outcome
     }
     const data = await api.get('/wecom-personal/sync/items', null, { silent: true })
     if (request !== version) return
     if (!verifiedConnection(data.status) || !data.status.bound) return clearSync(data.status)
     sync.value = data.status
     syncItems.value = data.items || []
-    if (run === true) ElMessage.success('已同步本人的企业微信数据')
+    if (outcome === 'success') ElMessage.success('本人待办和日程已同步')
+    else if (outcome === 'partial') ElMessage.warning('部分资料未同步，请查看待办和日程状态')
+    else if (run === true) ElMessage.warning('同步未完成，已保留此前的资料')
   } catch (e) { if (request === version) clearSync(e.data) }
   finally { if (request === version) checking.value = false }
 }
@@ -130,11 +135,13 @@ async function changePw() {
   ElMessage.success('密码已更新')
   pw.old_password = pw.new_password = ''
 }
-onMounted(async () => {
-  approvals.value = (await api.get('/account/approvals')).items
-  await loadSync()
-  const mods = import.meta.glob('@/components/HrQaDialog.vue')
-  const loader = Object.values(mods)[0]
-  if (loader) HrQa.value = (await loader()).default
+onMounted(() => {
+  api.get('/account/approvals', null, { silent: true })
+    .then(result => { approvals.value = result.items })
+    .catch(error => { approvalsError.value = error.message || '暂时无法加载我的审批' })
+  loadSync()
+  import('@/components/HrQaDialog.vue')
+    .then(module => { HrQa.value = module.default })
+    .catch(() => { ElMessage.warning('员工答疑暂时无法打开') })
 })
 </script>

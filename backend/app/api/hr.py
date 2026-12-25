@@ -8,12 +8,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
+from app.core.config import settings
 from app.core.db import get_db, get_or_404
 from app.core.deps import Principal, client_ip, get_principal, require_button, require_menu
 from app.core.response import BizError, ok
 from app.core.storage import file_brief
 from app.core.timeutil import prev_month, today
-from app.models import HrAttendanceImport, HrAttendanceSummary, HrCandidate, HrContractAlert, HrDocument, HrEmployee, SysFile
+from app.models import HrAttendanceImport, HrAttendanceSummary, HrCandidate, HrContractAlert, HrDocument, HrEmployee, SysFile, SysUser
 from app.services import attendance_service as att
 from app.services import dict_service, hr_doc_service, hr_service, recruit_service
 
@@ -263,6 +264,19 @@ def doc_types(p: Principal = _access("docs")):
                "disclaimer": hr_doc_service.DISCLAIMER})
 
 
+@router.get("/docs/targets")
+def doc_targets(p: Principal = _access("docs"), db: Session = Depends(get_db)):
+    """文书所需的员工选项，沿用文书生成权限的人员范围。"""
+    users = db.scalars(
+        select(SysUser).outerjoin(HrEmployee, HrEmployee.user_id == SysUser.id)
+        .where(SysUser.id.in_(hr_service.visible_user_ids(p)),
+               (SysUser.status == 1) | HrEmployee.leave_date.is_not(None))
+        .order_by(SysUser.name, SysUser.id)
+    )
+    return ok([{"user_id": u.id, "name": u.name, "dept_name": u.department.name if u.department else "",
+                "position": u.position} for u in users])
+
+
 @router.post("/docs/risk-check")
 def risk_check(body: DocIn, p: Principal = _access("docs"), db: Session = Depends(get_db)):
     hr_doc_service.require_target(db, p, body.doc_type, body.user_id)
@@ -394,7 +408,8 @@ def qa(question: str = Body(embed=True), p: Principal = Depends(_personal), db: 
 def qa_suggestions(p: Principal = Depends(_personal), db: Session = Depends(get_db)):
     return ok({"questions": ["我还有几天年假？", "我这个月迟到几次？", "病假怎么请？需要什么证明？", "社保公积金什么时候缴？",
                              "加班可以调休吗？", "离职需要提前多久申请？"],
-               "faq": [{"title": f["title"], "url": f["url"]} for f in hr_service.FAQ]})
+               "faq": ([{"title": f["title"], "url": f["url"]} for f in hr_service.FAQ]
+                       if settings.environment != "prod" else [])})
 
 
 @router.get("/me")

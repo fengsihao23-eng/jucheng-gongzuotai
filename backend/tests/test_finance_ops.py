@@ -580,8 +580,17 @@ def test_view_endpoints_smoke(client, fin, cashier):
     b = data(client.get(f"{API}/finance-data/lemon/batches", headers=fin, params={"page_size": 50}))
     bd = data(client.get(f"{API}/finance-data/lemon/batches/{b['items'][-1]['id']}", headers=fin))
     assert "diffs" in bd
-    rr = data(client.post(f"{API}/finance-data/lemon/batches/{bd['id']}/reconcile", headers=fin))
-    assert rr["reconcile_status"] in ("pass", "diff")
+    # 文件入库可能已替代最早 API 批次。失去凭证明细时不能冒用后来同步的数据重算。
+    original = client.post(f"{API}/finance-data/lemon/batches/{bd['id']}/reconcile", headers=fin)
+    if original.status_code == 409:
+        assert "后续同步替代" in original.json()["message"]
+        assert data(client.get(f"{API}/finance-data/lemon/batches/{bd['id']}", headers=fin)) == bd
+    else:
+        assert data(original)["reconcile_status"] in ("pass", "diff")
+    active = next(item for item in b["items"] if item["reconcile_status"] in ("pass", "diff")
+                  and item["channel"] == "file" and item["file"])
+    rr = data(client.post(f"{API}/finance-data/lemon/batches/{active['id']}/reconcile", headers=fin))
+    assert rr["reconcile_status"] in ("pass", "diff") and rr["voucher_count"] == active["voucher_count"]
     v = data(client.get(f"{API}/finance-data/lemon/vouchers", headers=fin, params={"period": per, "subject": "1002"}))
     assert v["total"] > 0 and all(x["subject_code"].startswith("1002") for x in v["items"])
     m = data(client.get(f"{API}/journal", headers=cashier, params={"mode": "month", "period": per}))

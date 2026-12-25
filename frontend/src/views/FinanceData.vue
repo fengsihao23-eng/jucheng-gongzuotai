@@ -1,6 +1,6 @@
 <template>
   <div class="jc-page">
-    <PageHeader eyebrow="财务运营" title="财务数据" desc="柠檬云凭证/科目余额双通道接入（开放 API + 导出文件），同步后自动对账；税务申报表归集归档；项目采购成本人工登记。">
+    <PageHeader eyebrow="财务运营" title="财务数据" desc="同步凭证与科目余额，导入凭证文件并对账，归集税务申报表和项目采购成本。">
       <el-date-picker v-model="period" type="month" value-format="YYYY-MM" :clearable="false" style="width: 130px" @change="reloadTab" />
     </PageHeader>
 
@@ -10,9 +10,9 @@
       <el-tab-pane label="柠檬云同步" name="lemon">
         <div class="jc-grid c3">
           <div class="jc-card op">
-            <div class="jc-row between"><b>API 通道</b><StatusPill :text="mode === 'live' ? '开放平台' : 'Mock 模式'" :tone="mode === 'live' ? 'up' : 'info'" /></div>
-            <div class="jc-muted jc-small mt-8">每晚 23:00 自动增量同步当月凭证与科目余额并对账。也可手动同步所选期间。</div>
-            <el-button v-if="canSync" class="mt-16" type="primary" :loading="syncing" @click="syncApi">同步 {{ period }}</el-button>
+            <div class="jc-row between"><b>API 通道</b><StatusPill :text="apiConnection?.label || '读取连接状态'" :tone="apiConnection?.available ? 'info' : 'warn'" /></div>
+            <div class="jc-muted jc-small mt-8">{{ apiConnection?.message }}</div>
+            <el-button v-if="canSync && apiConnection?.available" class="mt-16" type="primary" :loading="syncing" @click="syncApi">同步 {{ period }}</el-button>
           </div>
           <div class="jc-card op">
             <div class="jc-row between"><b>文件通道</b><span class="jc-muted jc-small">柠檬云 → 凭证 → 导出</span></div>
@@ -27,7 +27,7 @@
               <div class="jc-muted">比对批次 {{ cons.file_batch }}，差异 {{ cons.diff_count }} 处</div>
             </div>
             <div v-else class="jc-muted jc-small mt-8">{{ cons?.message || '同周期 API 拉取结果与最新文件批次逐张比对' }}</div>
-            <el-button class="mt-8" size="small" @click="loadCons">重新校验</el-button>
+            <el-button v-if="apiConnection?.available" class="mt-8" size="small" @click="loadCons">重新校验</el-button>
           </div>
         </div>
 
@@ -69,7 +69,7 @@
               <el-table-column label="贷方" width="140" align="right"><template #default="{ row }">{{ nz(row.credit_balance) }}</template></el-table-column>
             </el-table-column>
           </el-table>
-          <div v-if="!bal.items?.length" class="empty jc-muted">该期间尚未同步科目余额，可在「柠檬云同步」中手动同步</div>
+          <div v-if="!bal.items?.length" class="empty jc-muted">该期间暂无科目余额，需通过已接入的账套读取科目余额表</div>
         </Panel>
         <Panel class="mt-16" title="项目辅助核算（供数）" :sub="`${period} · 凭证辅助核算汇总，供项目利润表/公司月报取数`" :padding="false">
           <el-table :data="supply.projects || []" size="small">
@@ -179,7 +179,8 @@
             <el-table-column label="说明" prop="message" />
           </el-table>
         </div>
-        <div v-if="!bd.data.errors?.length && !bd.data.diffs?.length" class="jc-up">对账通过，无差异。</div>
+        <div v-if="bd.data.reconcile_status === 'pass' && bd.data.voucher_count" class="jc-up">对账通过，无差异。</div>
+        <div v-else-if="bd.data.reconcile_status === 'empty'" class="jc-muted">该批次没有返回凭证，无法完成凭证对账。</div>
         <div v-if="cons?.diffs?.length && cons.file_batch === bd.data.batch_no">
           <div class="sec">与 API 通道的差异</div>
           <el-table :data="cons.diffs" size="small" max-height="240">
@@ -188,8 +189,8 @@
           </el-table>
         </div>
       </div>
-      <template v-if="canSync && bd.data" #footer>
-        <el-button @click="rerun">重新对账</el-button>
+      <template v-if="canSync && bd.data && !['error', 'empty'].includes(bd.data.reconcile_status)" #footer>
+        <el-button v-if="canSync && !['empty', 'error'].includes(bd.data?.reconcile_status)" :loading="rechecking" @click="rerun">重新对账</el-button>
       </template>
     </RecordDetailDialog>
 
@@ -231,9 +232,9 @@ const auth = useAuth()
 const canSync = computed(() => auth.can('finance:sync'))
 const lemonMenu = rowDeletion(row => auth.canDelete('finance:sync') && recordRemoval('finance-batch', row.id, row.batch_no, loadBatches, { title: '删除财务同步记录' }))
 const taxMenu = rowDeletion(row => auth.canDelete('tax:upload') && recordRemoval('tax', row.id, row.tax_type, loadTax, { title: '删除税务资料' }))
-const REC = { pass: '通过', diff: '有差异', pending: '待对账', error: '解析失败' }
+const REC = { pass: '通过', diff: '有差异', pending: '待对账', error: '处理失败', empty: '无凭证' }
 const REC_TONE = { pass: 'up', diff: 'warn', error: 'down' }
-const CONS = { pass: '一致', diff: '不一致', no_file: '无文件批次' }
+const CONS = { pass: '一致', diff: '不一致', no_file: '无文件批次', unavailable: '未接通', invalid_file: '文件待修正', error: '校验失败' }
 const DIFF = { unbalanced: '借贷不平', declared_total: '合计行不符', source_mismatch: '与日记账不符' }
 const tab = ref('lemon')
 const period = ref(dayjs().subtract(1, 'month').format('YYYY-MM'))
@@ -242,21 +243,39 @@ const projName = (c) => projects.value.find((p) => p.code === c)?.name || ''
 const nz = (v) => (Number(v) ? money(v) : '')
 
 // 柠檬云
-const batches = ref([]); const bLoading = ref(false); const mode = ref('mock')
+const batches = ref([]); const bLoading = ref(false); const apiConnection = ref(null)
+const rechecking = ref(false)
 const syncing = ref(false); const uploading = ref(false); const lemonFile = ref(null); const lub = ref()
 const cons = ref(null)
 const bd = reactive({ open: false, data: null })
 async function loadBatches() {
   bLoading.value = true
-  try { const r = await api.get('/finance-data/lemon/batches', { page_size: 50 }); batches.value = r.items; mode.value = r.mode } finally { bLoading.value = false }
+  try { const r = await api.get('/finance-data/lemon/batches', { page_size: 50 }); batches.value = r.items; apiConnection.value = r.api_connection } finally { bLoading.value = false }
 }
-async function loadCons() { cons.value = await api.get('/finance-data/lemon/consistency', { period: period.value }) }
+async function loadCons() {
+  const month = period.value
+  cons.value = null
+  try {
+    const result = await api.get('/finance-data/lemon/consistency', { period: month }, { silent: true })
+    if (month === period.value) cons.value = result
+  } catch (error) {
+    if (month === period.value) cons.value = { status: 'error', message: error.message }
+  }
+}
 async function syncApi() {
+  if (syncing.value || !apiConnection.value?.available) return
   syncing.value = true
   try {
-    const r = await api.post('/finance-data/lemon/sync', { period: period.value })
-    ElMessage.success(`同步完成：${r.voucher_count} 张凭证，对账${REC[r.reconcile_status]}`)
-    loadBatches(); loadCons()
+    const r = await api.post('/finance-data/lemon/sync', { period: period.value }, { silent: true })
+    if (r.reconcile_status === 'error') ElMessage.error('同步失败，请查看批次详情')
+    else if (!r.voucher_count) ElMessage.info('同步检查完成，该期间未返回凭证')
+    else if (r.reconcile_status !== 'pass') ElMessage.warning(`已读取 ${r.voucher_count} 张凭证，存在对账差异，请查看明细`)
+    else ElMessage.success(`同步完成，${r.voucher_count} 张凭证，对账通过`)
+    await Promise.all([loadBatches(), loadCons()])
+  } catch (error) {
+    ElMessage.error(error.message || '同步失败，请查看批次详情')
+    await loadBatches()
+    if (error.data?.batch_id) await openBatch({ id: error.data.batch_id })
   } finally { syncing.value = false }
 }
 async function uploadLemon() {
@@ -265,6 +284,7 @@ async function uploadLemon() {
   try {
     const r = await api.upload('/finance-data/lemon/upload', lemonFile.value, {})
     if (r.reconcile_status === 'error') ElMessage.warning(`解析失败 ${r.errors.length} 处，请查看行级错误`)
+    else if (r.reconcile_status === 'diff') ElMessage.warning(`已登记 ${r.voucher_count} 张凭证，存在对账差异，请查看明细`)
     else ElMessage.success(`解析 ${r.parsed_rows}/${r.total_rows} 行（${(r.parse_rate * 100).toFixed(0)}%），对账${REC[r.reconcile_status]}`)
     if (r.reconcile_status !== 'error' || r.parsed_rows > 0) lub.value?.advance()
     if (r.period) period.value = r.period
@@ -273,7 +293,18 @@ async function uploadLemon() {
   } finally { uploading.value = false }
 }
 async function openBatch(row) { bd.data = await api.get(`/finance-data/lemon/batches/${row.id}`); bd.open = true }
-async function rerun() { bd.data = await api.post(`/finance-data/lemon/batches/${bd.data.id}/reconcile`); loadBatches(); ElMessage.success('已重新对账') }
+async function rerun() {
+  if (!canSync.value || !bd.data || rechecking.value) return
+  const id = bd.data.id
+  rechecking.value = true
+  try {
+    const result = await api.post(`/finance-data/lemon/batches/${id}/reconcile`)
+    if (bd.data?.id === id) bd.data = result
+    if (result.reconcile_status === 'pass') ElMessage.success('重新对账通过')
+    else ElMessage.warning('复核结果：' + (REC[result.reconcile_status] || '请查看差异明细'))
+    await loadBatches()
+  } finally { rechecking.value = false }
+}
 
 // 余额表
 const bal = ref({}); const balLoading = ref(false); const supply = ref({})

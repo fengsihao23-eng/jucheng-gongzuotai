@@ -378,22 +378,50 @@ def upsert_dict(body: DictIn, request: Request, p: Principal = Admin, db: Sessio
 
 @router.get("/datasources")
 def datasources(p: Principal = Admin):
-    srcs = {"wecom": ("企业微信", bool(settings.wecom_corp_id and settings.wecom_secret)),
-            "lemoncloud": ("柠檬云财务", bool(settings.lemoncloud_app_id)),
-            "bankflow": ("银行流水", True), "tax": ("税务申报", True),
-            "llm": ("大模型（方案生成/归因）", bool(settings.llm_api_key))}
+    from app.core.integration_config import refresh
+    from app.integration import llm
+
+    refresh()
+    from app.integration.lemoncloud import connection_status
+    wecom_ready = bool(settings.wecom_corp_id and settings.wecom_secret and settings.wecom_agent_id)
+    connection = connection_status()
+    ai_ready = llm.enabled()
+
+    def corporate_app():
+        mode = settings.source_mode("wecom")
+        if mode == "live" and wecom_ready:
+            label, detail = "已配置接口", "以最近一次实际调用结果为准"
+        elif mode == "mock" and settings.environment != "prod":
+            label, detail = "测试数据", "当前使用测试适配器"
+        else:
+            label, detail = "真实接口待接入", "尚未启用真实同步"
+        return {"key": "wecom", "name": "企业微信应用", "mode": mode, "credential_ready": wecom_ready,
+                "label": label, "detail": detail}
+
     return ok({"global_mode": settings.data_source_mode, "overrides": settings.data_source_overrides,
-               "sources": [{"key": k, "name": n, "mode": settings.source_mode(k), "credential_ready": c}
-                           for k, (n, c) in srcs.items()],
-               "note": "可通过接入助手验证并保存企业微信配置，即时生效；凭证仅保存在服务器受限文件中。其他数据源通过环境变量配置。"})
+               "sources": [corporate_app(),
+                           {"key": "lemoncloud", "name": "柠檬云财务", "mode": connection["mode"],
+                            "credential_ready": bool(settings.lemoncloud_app_id and settings.lemoncloud_app_secret),
+                            "label": connection["label"], "detail": connection["message"]},
+                           {"key": "bankflow", "name": "银行流水", "mode": "manual",
+                            "label": "文件导入", "detail": "使用已导入的流水记录"},
+                           {"key": "tax", "name": "税务申报", "mode": "manual",
+                            "label": "文件导入", "detail": "使用已登记的申报表"},
+                           {"key": "llm", "name": "大模型（方案生成/归因）", "mode": "live" if ai_ready else "unavailable",
+                            "credential_ready": ai_ready, "label": "已配置模型" if ai_ready else "模型待配置",
+                            "detail": "按实际调用结果使用模型或规则"}],
+               "note": "工作台各模块按实际来源取数。连接状态以该模块的同步或导入记录为准。"})
 
 
 @router.get("/jobs")
 def jobs(p: Principal = Admin, db: Session = Depends(get_db)):
     nxt = registry.next_runs()
     out = []
+    # Keep genuine skips (unconfigured sources, missing approval scope) visible.
+    duplicate = (SyncJobLog.status == "skipped") & or_(SyncJobLog.message == "另一进程正在执行",
+                                                     SyncJobLog.message.like("%幂等跳过%"))
     for jd in registry.JOBS.values():
-        last = db.scalar(select(SyncJobLog).where(SyncJobLog.job_name == jd.name, SyncJobLog.status != "skipped")
+        last = db.scalar(select(SyncJobLog).where(SyncJobLog.job_name == jd.name, ~duplicate)
                          .order_by(SyncJobLog.id.desc()))
         out.append({"name": jd.name, "title": jd.title, "schedule": jd.schedule_text, "next_run": nxt.get(jd.name),
                     "last": {"status": last.status, "run_at": last.run_at, "rows": last.rows_affected,
@@ -519,8 +547,12 @@ def preview_addressbook(p: Principal = Admin, db: Session = Depends(get_db)):
 
 @router.get("/wecom/menu")
 def wecom_menu_preview(p: Principal = Admin):
+    from app.core.integration_config import refresh
     from app.services import wecom_inbox_service
-    return ok({"menu": wecom_inbox_service.default_menu(), "mode": settings.source_mode("wecom"),
+    refresh()
+    mode = settings.source_mode("wecom")
+    return ok({"menu": wecom_inbox_service.default_menu(), "mode": mode,
+               "can_publish": mode == "live" and bool(settings.wecom_corp_id and settings.wecom_secret and settings.wecom_agent_id),
                "agent_id": settings.wecom_agent_id,
                "callback_url": settings.public_base_url.rstrip("/") + "/api/v1/wecom/callback"})
 
@@ -528,7 +560,12 @@ def wecom_menu_preview(p: Principal = Admin):
 @router.post("/wecom/menu")
 def wecom_menu_push(request: Request, p: Principal = Admin, db: Session = Depends(get_db)):
     """把「上传资料 / 知识库 / 更多」菜单下发到企业微信自建应用。"""
+    from app.core.integration_config import refresh
     from app.services import wecom_inbox_service
+    refresh()
+    mode = settings.source_mode("wecom")
+    if settings.environment == "prod" and (mode != "live" or not settings.wecom_corp_id or not settings.wecom_secret or not settings.wecom_agent_id):
+        raise bad_request("企业微信应用尚未接入，当前可以预览菜单")
     try:
         menu = wecom_inbox_service.push_menu()
     except Exception as exc:  # noqa: BLE001  企微错误码只回显数字，不回显原文
@@ -536,4 +573,4 @@ def wecom_menu_push(request: Request, p: Principal = Admin, db: Session = Depend
         raise BizError(50201, f"企业微信拒绝了菜单配置{f'（错误码 {code}）' if code else ''}，请检查应用 AgentID 与可信 IP") from None
     log_op(db, p.id, "wecom.menu.push", "wecom_app", str(settings.wecom_agent_id), after=menu, ip=client_ip(request))
     db.commit()
-    return ok({"menu": menu})
+    return ok({"menu": menu, "mode": mode})

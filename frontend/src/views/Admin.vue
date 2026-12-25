@@ -102,17 +102,17 @@
 
       <!-- 数据源 -->
       <el-tab-pane label="数据源" name="sources">
-        <Panel :title="`全局模式：${ds.global_mode === 'mock' ? '演示数据（Mock）' : '生产（Live）'}`" :sub="ds.note">
+        <Panel title="数据接入状态" :sub="ds.note">
           <div class="jc-grid c3">
             <div v-for="s in ds.sources" :key="s.key" class="src">
-              <div class="jc-row between"><b>{{ s.name }}</b><StatusPill :text="s.mode === 'live' ? 'Live' : 'Mock'" :tone="s.mode === 'live' ? 'up' : 'info'" /></div>
-              <div class="jc-small mt-8" :class="s.credential_ready ? 'jc-up' : 'jc-muted'">{{ s.credential_ready ? '凭证已配置' : '凭证未配置' }}</div>
+              <div class="jc-row between"><b>{{ s.name }}</b><StatusPill :text="s.label" :tone="s.label?.includes('待') ? 'warn' : 'info'" /></div>
+              <div class="jc-small mt-8 jc-muted">{{ s.detail }}</div>
             </div>
           </div>
         </Panel>
         <Panel class="mt-16" title="企业微信应用菜单与对话" sub="下发后，同事在企业微信「聚成工作台」应用底部就能上传资料、查知识库；直接发文字会由小聚以本人权限办理并回复">
           <template #extra>
-            <el-button size="small" type="primary" :loading="menuPushing" @click="pushWecomMenu">下发菜单到企业微信</el-button>
+            <el-button size="small" type="primary" :disabled="!wxMenu?.can_publish" :loading="menuPushing" @click="pushWecomMenu">下发菜单到企业微信</el-button>
           </template>
           <div v-if="wxMenu" class="jc-small">
             <div class="menu-row">
@@ -378,8 +378,9 @@ async function pushWecomMenu() {
   await ElMessageBox.confirm('将用当前菜单覆盖企业微信「聚成工作台」应用的底部菜单，确定下发？', '下发菜单', { type: 'warning' })
   menuPushing.value = true
   try {
-    await api.post('/admin/wecom/menu')
-    ElMessage.success('已下发，企业微信里重新进入应用即可看到')
+    const result = await api.post('/admin/wecom/menu')
+    if (result.mode === 'live') ElMessage.success('已下发，企业微信里重新进入应用即可看到')
+    else ElMessage.info('菜单已保存到测试环境')
   } finally { menuPushing.value = false }
 }
 const jobs = ref([])
@@ -497,6 +498,7 @@ async function runJob(row) {
     const r = await api.post(`/admin/jobs/${row.name}/run`, { force: true })
     if (r.status === 'success') ElMessage.success(`${row.title}：${r.message || '完成'}`)
     else if (r.status === 'partial') ElMessage.warning(r.message || '部分来源待核对')
+    else if (r.status === 'skipped') ElMessage.info(r.message || '任务已跳过')
     else ElMessage.error(`${row.title}：${r.error || r.message || JOB_ST[r.status] || r.status}`)
     loadJobs()
   } finally { running.value = '' }

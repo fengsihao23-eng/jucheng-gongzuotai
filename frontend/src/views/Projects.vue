@@ -213,7 +213,7 @@ async function openCreate(source = null) {
   linkedOpportunity.value = source
   Object.assign(form, {
     name: source?.name || '', customer_name: source?.customer_name || '', business_line: source?.business_line || 'XY',
-    owner_id: null, market_owner_id: source?.owner_id || null, status: projectMode.value === 'pipeline' ? 1 : 2,
+    owner_id: null, market_owner_id: source?.owner_id || null, status: source || projectMode.value === 'pipeline' ? 1 : 2,
     is_key: false, budget_amount: source?.amount ? Number(source.amount) : null, bid_deadline: null,
     opportunity_id: source?.id || null, start_date: null, milestone_template: source?.business_line === 'KP' ? 'software' : 'standard', remark: '',
   })
@@ -232,15 +232,26 @@ async function create() {
   }
 }
 
+let opportunityRequest = 0
+async function openOpportunity(id) {
+  const request = ++opportunityRequest
+  if (route.name !== 'projects' || typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id)) return
+  if (!canCreate.value || !auth.hasMenu('opportunities')) {
+    ElMessage.warning('登记招标项目需同时拥有商机查看和项目创建权限')
+    return
+  }
+  try {
+    const source = await api.get('/opportunities/' + id)
+    if (request !== opportunityRequest || route.query.opportunity !== id || route.name !== 'projects') return
+    if (source.project_code) await router.replace({ name: 'project-detail', params: { code: source.project_code } })
+    else await openCreate(source)
+  } catch { /* 请求错误由 API 客户端提示 */ }
+}
+
+watch(() => route.query.opportunity, openOpportunity)
 onMounted(async () => {
   await load()
-  if (canCreate.value && projectMode.value === 'pipeline' && /^[1-9][0-9]*$/.test(String(route.query.opportunity))) {
-    try {
-      const source = await api.get('/opportunities/' + route.query.opportunity)
-      if (source.project_code) await router.push('/projects/' + source.project_code)
-      else await openCreate(source)
-    } catch {}
-  }
+  await openOpportunity(route.query.opportunity)
 })
 </script>
 

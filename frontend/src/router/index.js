@@ -95,6 +95,11 @@ router.beforeEach(async (to) => {
   catch {
     if (!getToken() || !auth.profile) return { name: 'login', query: { redirect: to.fullPath } }
   }
+  if (to.name === 'tender-projects' && typeof to.query.opportunity === 'string' &&
+      /^[1-9][0-9]*$/.test(to.query.opportunity) && auth.hasMenu('projects') && auth.hasMenu('opportunities') &&
+      (auth.can('milestone:write') || auth.can('project:key'))) {
+    return { name: 'projects', query: { opportunity: to.query.opportunity } }
+  }
   if (to.name === 'portal' && auth.profile?.starter_access && !auth.hasMenu('portal')) {
     const first = pages.find(page => page.meta.menu && auth.canOpenRoute(page))
     if (first) return { name: first.name }

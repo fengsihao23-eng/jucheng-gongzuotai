@@ -80,7 +80,9 @@
         </div>
       </section>
 
-      <el-alert v-if="review && source" type="warning" :closable="false"
+      <el-alert v-if="source?.sync_block" type="warning" :closable="false" title="重新确认企业微信来源"
+        description="请核对原表和授权。保存后先查看预览，确认发布后再从「同步设置」开启定时同步并选择可见部门。" />
+      <el-alert v-else-if="review && source" type="warning" :closable="false"
         title="核对本次异常" description="检查表头、唯一键和关联字段。资料内容有误时，请先在企微原件中修正。保存映射后需重新核对预览。" />
       <section v-if="info || source" class="step">
         <div class="step-title">{{ info?.mode === 'document' ? '确认正文来源' : '选择子表与表头' }}</div>
@@ -280,7 +282,7 @@ function choose(item) {
 
 function inspect() {
   return work('inspect', async () => {
-    const next = await api.post(endpoint + '/inspect', resource(), { silent: true })
+    const next = await api.post(endpoint + '/inspect', { ...resource(), source_id: props.source?.id }, { silent: true })
     const prev = info.value
     info.value = next
     if (!form.title && next.title !== '企业微信资料') form.title = next.title

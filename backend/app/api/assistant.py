@@ -1,5 +1,7 @@
 """小聚：业务执行、文件与回执、重要操作确认，以及公司系统接入。"""
+import json
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field, SecretStr, StrictBool
@@ -9,7 +11,7 @@ from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deletion import DeletionIn, verify_deletion
 from app.core.deps import Principal, client_ip, get_principal
-from app.core.response import BizError, bad_request, forbidden, not_found, ok
+from app.core.response import BizError, bad_request, conflict, forbidden, not_found, ok
 from app.services import assistant_service as service
 
 def assistant_access(p: Principal = Depends(get_principal)):
@@ -449,13 +451,16 @@ def cancel_task(task_id: str, p: Principal = Depends(get_principal)):
     return ok(cancel(task_id, p.id))
 
 
+def _credential_file(user_id, provider):
+    from app.core.config import settings
+    return settings.storage_dir.parent / "xiaoju" / "credentials" / str(user_id) / f"{provider}.json"
+
+
 @router.post("/credentials/import")
 async def import_credentials(provider: Literal["wecom", "lemoncloud"] = Form(...), file: UploadFile = File(...),
                              p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     if not p.is_admin:
         raise forbidden("仅平台管理员可导入企业接入文件")
-    from app.core.config import settings
-    from app.core.response import bad_request
     from app.services.xiaoju_tools import import_values, private_write
     content = await file.read(65537)
     try:
@@ -464,14 +469,16 @@ async def import_credentials(provider: Literal["wecom", "lemoncloud"] = Form(...
         raise bad_request("请提供不超过 64KB 的有效 .env 或 JSON 接入文件") from None
     if not values:
         raise bad_request("文件中没有找到该系统的接入字段")
-    path = settings.storage_dir.parent / "xiaoju" / "credentials" / str(p.id) / f"{provider}.json"
-    private_write(path, values)
+    import_id = uuid4().hex
+    private_write(_credential_file(p.id, provider), {**values, "import_id": import_id})
     log_op(db, p.id, "xiaoju.credentials_import", "integration", provider, after={"fields": sorted(values)})
     db.commit()
-    return ok({"provider": provider, "fields": sorted(values)}, message="小聚已读取接入文件，继续后会自动验证并配置")
+    return ok({"provider": provider, "fields": sorted(values), "import_id": import_id},
+              message="已读取接入文件，请验证连接后保存。", headers={"Cache-Control": "private, no-store"})
 
 
 class ConfigureBody(BaseModel):
+    import_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     values: dict[str, SecretStr] = Field(default_factory=dict, max_length=5)
     save: bool = False
 
@@ -481,7 +488,19 @@ def configure(provider: Literal["wecom", "lemoncloud"], body: ConfigureBody, req
               p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     if not p.is_admin:
         raise forbidden("仅平台管理员可以配置或检测企业级接入")
-    values = service.candidate(provider, {key: value.get_secret_value() for key, value in body.values.items()})
+    supplied = {}
+    if body.import_id:
+        path = _credential_file(p.id, provider)
+        try:
+            with path.open("rb") as file:
+                imported = json.loads(file.read(65537))
+        except (OSError, ValueError, UnicodeError):
+            raise conflict("接入文件不可用，请重新导入。") from None
+        if not isinstance(imported, dict) or imported.pop("import_id", None) != body.import_id:
+            raise conflict("接入文件已更换，请重新导入后核对。")
+        supplied.update(imported)
+    supplied.update({key: value.get_secret_value() for key, value in body.values.items()})
+    values = service.candidate(provider, supplied)
     result = service.probe(provider, values)
     saved = False
     if body.save and result["ok"]:
@@ -495,10 +514,10 @@ def configure(provider: Literal["wecom", "lemoncloud"], body: ConfigureBody, req
         if provider == "wecom":
             result["message"] = "公司应用已验证并保存，可继续预览员工通讯录；网页登录及消息回调按需配置。"
         else:
-            result["message"] = "已验证并保存柠檬云应用凭证。账套与同步接口尚待联调，当前保留演示模式。"
+            result["message"] = "已验证并保存柠檬云应用凭证。账套同步接口尚待联调，生产环境可使用凭证文件导入。"
     # 只记录工具名称、结果和字段名；不记录凭证、聊天或第三方原始响应。
     log_op(db, p.id, "assistant.configure" if saved else "assistant.test", "integration", provider,
-           after={"ok": result["ok"], "saved": saved, "activated": result["activated"], "fields": sorted(body.values)},
+           after={"ok": result["ok"], "saved": saved, "activated": result["activated"], "fields": sorted(supplied)},
            ip=client_ip(request))
     db.commit()
     return ok({**result, "saved": saved})

@@ -11,6 +11,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.deps import build_principal, owner_scope
 from app.core.response import bad_request, forbidden, not_found
 from app.core.storage import save_bytes
@@ -622,16 +623,25 @@ def answer(db: Session, user: SysUser, question: str) -> dict:
             parts.append("暂未查到你的考勤核对记录。")
     if mine and re.search(r"合同|试用期|转正", q):
         e = db.scalar(select(HrEmployee).where(HrEmployee.user_id == user.id))
-        if e:
+        if e and (e.contract_start_date or e.contract_end_date or e.probation_end_date):
             personal = True
-            parts.append(f"你的劳动合同期限 {e.contract_start_date} 至 {e.contract_end_date}" +
-                         (f"，试用期至 {e.probation_end_date}" if e.employ_type == "试用" else "，已转正") + "。")
+            if e.contract_start_date or e.contract_end_date:
+                start = e.contract_start_date or "档案未登记"
+                end = e.contract_end_date or "档案未登记"
+                parts.append(f"档案中的劳动合同期限为 {start} 至 {end}。")
+            if e.probation_end_date:
+                parts.append(f"档案中的试用期截止日期为 {e.probation_end_date}。")
     # 制度出处：知识库优先，内置 FAQ 兜底
     kb = _kb_search(db, q, viewer=build_principal(user))
     for k in kb[:3]:
         sources.append({"doc_id": k.get("doc_id"), "title": k.get("title"), "url": k.get("url"), "heading": k.get("heading"),
                         "snippet": k.get("snippet"), "from": "kb"})
+    # Built-in policy examples belong to test data. Production answers cite a
+    # published department document or the attendance rule saved on this site.
     faq_hits = [f for f in FAQ if any(k in q for k in f["kw"])]
+    if settings.environment == "prod":
+        faq_hits = [f for f in faq_hits if f["key"] == "attendance"
+                    and dict_service.get(db, "attendance_rule", "default")]
     if not kb:
         for f in faq_hits[:2]:
             if f["key"] == "attendance":
@@ -641,13 +651,16 @@ def answer(db: Session, user: SysUser, question: str) -> dict:
                 text = f["answer"]
             if not personal or f["key"] not in ("annual", "attendance"):
                 parts.append(text)
-            sources.append({"title": f["title"], "url": f["url"], "snippet": text[:120], "from": "faq"})
+            if settings.environment == "prod":
+                sources.append({"title": "工作台考勤核对规则", "snippet": text[:120], "from": "setting"})
+            else:
+                sources.append({"title": f["title"], "url": f["url"], "snippet": text[:120], "from": "faq"})
     elif not personal:
         parts.append("根据公司制度：" + (kb[0].get("snippet") or ""))
     if not parts:
-        parts.append("暂未找到相关制度条款，已为你记录问题，人事部会尽快回复；也可直接联系人事部曹芳/邓欣。")
+        parts.append("暂未找到相关制度或个人记录。请补充关键字，或联系公司人事同事核实。")
     return {"answer": "\n".join(parts), "sources": sources, "personal": personal,
-            "engine": "kb" if kb else "faq"}
+            "engine": "kb" if kb else "records" if personal else "faq" if faq_hits else "no_match"}
 
 
 # =============== 概览 ===============

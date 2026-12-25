@@ -73,6 +73,22 @@ def preview(filename, content, *, page=1, sheet=0, agent=False, user_id=0, thumb
         SLOTS.release()
 
 
+def recognize_visual_page(filename, content, *, page, user_id):
+    """Transcribe one authorized attachment page with the configured vision service."""
+    from app.core.response import bad_request
+    from app.integration import llm
+    from app.services.kb_extract import _vision_pages
+
+    if not llm.vision_enabled():
+        raise bad_request("此页为图片或扫描件，服务器尚未配置图像识别。")
+    rendered = preview(filename, content, page=page, user_id=user_id)
+    if not rendered.get("image"):
+        raise bad_request("当前文件没有可识别的图像。")
+    pages = rendered.get("pages", 1)
+    text = _vision_pages([(page, base64.b64decode(rendered["image"]))], pages)[page]
+    return text, pages
+
+
 def _quote_json(value, budget=6000):
     """在单元格、段落或字符边界截取，不把未闭合的 JSON 当作引用传给模型。"""
     text = json.dumps(value, ensure_ascii=False)

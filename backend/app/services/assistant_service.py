@@ -57,8 +57,13 @@ def catalog(db, p: Principal) -> dict:
         mode = settings.source_mode(key) if key != "workbuddy" else "mcp"
         if key == "workbuddy":
             state, label = ("client_pending", "待客户端导入") if p.user.access_token else ("not_configured", "待生成配置")
+        elif key == "lemoncloud" and settings.environment == "prod":
+            from app.integration.lemoncloud import connection_status
+            status = connection_status()
+            state = "ready" if status["available"] else "incomplete"
+            label = status["label"]
         elif mode == "mock":
-            state, label = "mock", "演示模式"
+            state, label = "mock", "测试适配器" if settings.environment != "prod" else "未启用正式接口"
         else:
             state, label = ("incomplete", "配置不完整") if missing else ("ready", "真实模式 · 待检测")
         connectors.append({"key": key, **info, "state": state, "state_label": label, "mode": mode,
@@ -211,7 +216,7 @@ def probe(provider: str, config: dict) -> dict:
                 return {"ok": False, "activated": False, "message": "未获得有效的财税开放平台基础授权令牌。请核对应用凭证及所开通的平台；财税能力平台（nmy.cn）的授权协议不同。", "checks": [], "pending": []}
             return {"ok": True, "activated": False, "message": "柠檬云应用基础授权验证通过，尚未验证账套授权与财务同步。",
                     "checks": ["财税开放平台应用基础授权通过"],
-                    "pending": ["由柠檬云管理员完成用户与账套授权", "按实际账套接口联调凭证、科目余额和日记账", "联调通过后再启用真实同步；当前保留演示模式"]}
+                    "pending": ["由柠檬云管理员完成用户与账套授权", "按实际账套接口联调凭证、科目余额和日记账", "联调通过后再开启同步，当前可导入导出的凭证文件"]}
     except httpx.TimeoutException:
         return {"ok": False, "activated": False, "message": "连接超时，请检查服务器网络与平台服务后重试。", "checks": [], "pending": []}
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):

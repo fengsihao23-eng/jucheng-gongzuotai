@@ -202,3 +202,31 @@ def test_numeric_columns_keep_small_values_and_valid_excel_types(tools):
     sheet = load_workbook(io.BytesIO(read(tools, out["filename"])))["清洗明细"]
     assert sheet["D2"].value == "00001" and sheet["E2"].value == 1.23e-7
     assert sheet["E3"].value == 0
+
+
+def test_scanned_page_requires_real_recognition_and_preserves_pagination(tools, monkeypatch):
+    import pymupdf
+    from app.integration import llm
+    from app.services import xiaoju_business as business
+
+    with pymupdf.open() as book:
+        book.new_page().draw_rect(pymupdf.Rect(40, 40, 160, 90), fill=(0, 0, 0))
+        book.new_page().insert_text((40, 40), "Text page")
+        data = book.tobytes()
+    ident = attach(tools, "扫描回执.pdf", data)
+    args = {"file_id": ident}
+    monkeypatch.setattr(llm, "vision_enabled", lambda: False)
+    with pytest.raises(BizError, match="尚未配置图像识别"):
+        work.execute(tools, "read_document_text", args)
+    meta = business.preview_file(ident, tools.user_id)
+    assert meta["recognition"] == "unavailable" and not meta["text"] and meta["pages"] == 2
+    monkeypatch.setattr(llm, "vision_enabled", lambda: True)
+    def transcribe(system, prompt, image, **kwargs):
+        assert "第 1 页（共 2 页）" in prompt and image.startswith(b"\xff\xd8")
+        return "扫描页核对编号 A001"
+    monkeypatch.setattr(llm, "vision", transcribe)
+    page = work.execute(tools, "read_document_text", args)
+    assert page["ok"] and page["method"] == "vision" and "A001" in page["text"]
+    assert page["next_page"] == 2
+    assert "Text page" in work.execute(tools, "read_document_text", {**args, "page": 2})["text"]
+    assert "A001" in business.preview_file(ident, tools.user_id)["text"]

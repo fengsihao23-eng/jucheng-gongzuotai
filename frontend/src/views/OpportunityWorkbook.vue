@@ -1,5 +1,6 @@
 <template>
-  <div v-if="detail" class="jc-page opportunity-detail">
+  <LegacyOpportunities v-if="data?.active === false" />
+  <div v-else-if="detail" class="jc-page opportunity-detail">
     <PageHeader eyebrow="商机信息" :title="detail.name" :desc="detail.sequence">
       <template v-if="detail.progress || detail.archive_category" #meta>
         <div class="jc-row wrap detail-status">
@@ -144,6 +145,7 @@ import LatestFollowupColumns from '@/components/records/LatestFollowupColumns.vu
 import WorkbookArchiveFilter from '@/components/WorkbookArchiveFilter.vue'
 import WorkbookArchiveSummary from '@/components/WorkbookArchiveSummary.vue'
 import WorkbookFeedbackDialog from '@/components/WorkbookFeedbackDialog.vue'
+import LegacyOpportunities from './Opportunities.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'

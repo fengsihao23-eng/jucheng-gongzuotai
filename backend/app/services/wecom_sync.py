@@ -411,6 +411,8 @@ def scheduled(db):
             failed += 1
     message = (f"检查 {len(queued) + interrupted} 项企微资料同步，完成 {successful} 项，"
                f"失败 {failed} 项，执行中 {pending} 项，含待核对 {review} 项")
+    if not queued and not interrupted:
+        return {"status": "skipped", "rows": 0, "message": "本轮没有到期的企微资料同步"}
     return {"status": "failed" if failed else "partial" if pending or review else "success",
             "rows": successful, "message": message}
 
@@ -426,14 +428,14 @@ def source_view(db, p, source):
     manage = p.id == source.reader_id and catalog.can_manage(p)
     current = None
     connected = False
+    sync_block = None
     if manage:
         try:
             _check_binding(p, source)
             current = _current(db, source.id, config_revision=source.revision)
             connected = True
-        except BizError:
-            # 保留来源配置供本人修复，未发布预览与原件仅在原授权有效时可见。
-            pass
+        except BizError as error:
+            sync_block = error.message
     fields = source.mapping["fields"]
     output = {
         "id": source.id, "module": source.module, "title": source.title, "kind": source.location["kind"],
@@ -446,7 +448,7 @@ def source_view(db, p, source):
         output.update(revision=source.revision, audience=source.audience, automatic=source.automatic,
                       interval_minutes=SYNC_MINUTES,
                       due_at=source.due_at if source.interval_minutes == SYNC_MINUTES else _next_run(utcnow()) if source.automatic else None,
-                      current_run=run_view(current),
+                      current_run=run_view(current), sync_block=sync_block,
                       url=source.location.get("url", "") if connected else "",
                       file_id=source.location.get("file_id", "") if connected else "",
                       sheet_id=source.sheet_id, mapping={key: source.mapping[key] for key in

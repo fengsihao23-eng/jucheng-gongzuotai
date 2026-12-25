@@ -118,8 +118,9 @@
           </template>
         </dl>
         <div v-if="auth.hasMenu('projects')" class="jc-row wrap mt-16">
-          <el-button v-if="detail.project_code" @click="$router.push('/projects/' + detail.project_code)">查看已关联项目</el-button>
-          <el-button v-else-if="auth.can('milestone:write') || auth.can('project:key')" @click="$router.push({ name: 'tender-projects', query: { opportunity: detail.id } })">登记为招标项目</el-button>
+          <el-button v-if="detail.project_code && auth.canAccessProjectLedger" @click="$router.push({ name: 'project-detail', params: { code: detail.project_code } })">查看已关联项目</el-button>
+          <el-button v-else-if="!detail.project_code && auth.hasMenu('projects') && (auth.can('milestone:write') || auth.can('project:key'))"
+            @click="$router.push({ name: 'projects', query: { opportunity: detail.id } })">登记为招标项目</el-button>
         </div>
         <div v-if="auth.can('opp:write')" class="jc-row wrap mt-16">
           <template v-if="!['won', 'lost'].includes(detail.stage)">

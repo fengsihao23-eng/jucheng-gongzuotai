@@ -219,7 +219,7 @@ LABELS = {
     "list_reviews": "查询项目复盘", "list_": "查询业务记录列表", "get_one": "读取商机详情", "board_export": "导出经营业绩明细", "reports": "查询历史报告",
     "detect_target": "识别表格适用的业务台账", "job": "查看清洗任务明细", "get_rule": "查询考勤规则", "put_rule": "更新考勤核对规则",
     "put_template": "维护考勤导入模板", "pull_wecom_attendance": "拉取企微打卡记录", "periods": "查询可用考勤月份", "analysis": "查询人力分析",
-    "alerts_rule": "设置人事提醒规则", "doc_types": "查询文书类型", "recruit_funnel": "查询招聘进度漏斗", "qa_suggestions": "查看常见制度问题",
+    "alerts_rule": "设置人事提醒规则", "doc_types": "查询文书类型", "doc_targets": "查询可生成文书的员工", "recruit_funnel": "查询招聘进度漏斗", "qa_suggestions": "查看常见制度问题",
     "meta": "查询业务选项", "kpi": "查询客服工单指标", "delete_doc": "删除文档", "check": "查看标书合规检查详情",
     "generations": "查询已有方案", "generation": "读取方案详情", "tree": "查询知识库分类树", "create_category": "新建知识分类",
     "update_category": "修改知识分类", "delete_category": "删除知识分类", "suggest": "识别文档分类和标签", "new_version": "上传知识文档新版本",

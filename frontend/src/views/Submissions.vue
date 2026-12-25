@@ -60,7 +60,7 @@
               </el-table-column>
             </el-table>
           </Panel>
-          <Panel title="催交记录" :padding="false" :sub="d.period">
+          <Panel title="站内催交记录" :padding="false" :sub="d.period">
             <el-table :data="d.remind_history" max-height="420" empty-text="本期尚未催交">
               <el-table-column label="人员" width="100" prop="user" />
               <el-table-column label="内容" min-width="180" prop="title" />
@@ -149,7 +149,12 @@ async function load() {
 function onType() { period.value = ''; deptFilter.value = ''; load() }
 async function sync() {
   syncing.value = true
-  try { const r = await api.post('/submissions/sync', { hours: 24 * 14 }); ElMessage.success(r.message); load() } finally { syncing.value = false }
+  try {
+    const r = await api.post('/submissions/sync', { hours: 24 * 14 })
+    const tip = r.failed ? ElMessage.warning : ElMessage.success
+    tip(r.message)
+    await load()
+  } finally { syncing.value = false }
 }
 async function remind(ids) {
   const n = ids ? ids.length : d.value.missing.length
@@ -157,8 +162,19 @@ async function remind(ids) {
   reminding.value = true
   try {
     const r = await api.post('/submissions/remind', { type: type.value, period: period.value, user_ids: ids })
-    ElMessage.success(`已提醒 ${r.count} 人`)
-    load()
+    const report = r.delivery
+    if (report) {
+      const parts = [`站内通知 ${report.inapp} 人`]
+      parts.push(`${report.mode === 'mock' ? '企微联调' : '企微接口已接受'} ${report.sent} 人`)
+      if (report.retrying) parts.push(`待重试 ${report.retrying} 人`)
+      if (report.undelivered) parts.push(`未送达 ${report.undelivered} 人`)
+      if (report.skipped) parts.push(`未生成通知 ${report.skipped} 人`)
+      const tip = report.retrying || report.undelivered || report.skipped ? ElMessage.warning : ElMessage.success
+      tip(parts.join(' · '))
+    } else {
+      ElMessage.info(`已生成 ${r.count} 条站内催交通知`)
+    }
+    await load()
   } finally { reminding.value = false }
 }
 
