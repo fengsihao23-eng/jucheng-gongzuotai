@@ -1,9 +1,12 @@
 """营销管控部：商机信息表（FR-05-02）、业绩统计（FR-05-07 / PRD 3.4）、项目运营看板、Excel 数据清洗助手（PRD 7.4）。"""
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier
+from time import sleep
 
 from openpyxl import load_workbook
 from sqlalchemy import func, select
@@ -16,6 +19,30 @@ D = Decimal
 
 
 # ---------------- 商机信息表 ----------------
+def test_concurrent_opportunity_creates_get_distinct_numbers(client, login, monkeypatch):
+    from app.services import codes
+
+    headers = login("admin")
+    start = Barrier(2)
+    calculate = codes._next
+
+    def pause_before_insert(*args):
+        number = calculate(*args)
+        sleep(0.12)
+        return number
+
+    monkeypatch.setattr(codes, "_next", pause_before_insert)
+
+    def create(index):
+        start.wait(timeout=5)
+        return data(client.post("/api/v1/opportunities", headers=headers, json={
+            "name": f"并发登记商机 {index}", "customer_name": "编号回归测试", "amount": 1,
+        }))["opp_no"]
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert len(set(workers.map(create, range(2)))) == 2
+
+
 def test_funnel_matches_list(client, login):
     h = login("admin")
     f = data(client.get("/api/v1/opportunities/funnel", headers=h))

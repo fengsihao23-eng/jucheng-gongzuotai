@@ -27,7 +27,10 @@ def contract_no(db: Session, year: int | None = None) -> str:
 
 def opp_no(db: Session, year: int | None = None) -> str:
     from app.models import BizOpportunity
-    return _next(db, BizOpportunity.opp_no, f"SJ-{year or today().year}-", 4)
+    prefix = f"SJ-{year or today().year}-"
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:prefix))"), {"prefix": prefix})
+    return _next(db, BizOpportunity.opp_no, prefix, 4)
 
 
 def ticket_no(db: Session) -> str:
