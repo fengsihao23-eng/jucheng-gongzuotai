@@ -53,9 +53,10 @@ function scalar(value) {
 
 function asset(row) {
   return {
-    code: scalar(row.indexCode), name: scalar(row.resourceName), region: scalar(row.fullOrgPath) || scalar(row.orgName),
-    ip: scalar(row.resourceIp) || scalar(row.complexIp), online: scalar(row.status),
-    recording: scalar(row.recordStatus), collectedAt: scalar(row.collectTime),
+    code: scalar(row.indexCode), name: scalar(row.resourceName).slice(0, 300),
+    region: (scalar(row.fullOrgPath) || scalar(row.orgName)).slice(0, 400),
+    ip: (scalar(row.resourceIp) || scalar(row.complexIp)).slice(0, 100), online: scalar(row.status).slice(0, 16),
+    recording: scalar(row.recordStatus).slice(0, 16), collectedAt: scalar(row.collectTime).slice(0, 80),
   };
 }
 
@@ -93,7 +94,7 @@ async function readPage(client, spec, origin, number, size) {
       throw new WebError("网页查询返回的分页格式发生变化。");
     }
     const records = data.list.map(asset);
-    if (records.some(row => !row.code)) throw new WebError("网页查询结果中有资源缺少唯一编码。");
+    if (records.some(row => !row.code || row.code.length > 160)) throw new WebError("网页查询结果中有资源缺少有效唯一编码。");
     if (spec.form.recordStatus === "0" && records.some(row => row.online !== "1" || row.recording !== "0")) {
       throw new WebError("录制状态筛选结果与页面条件不一致。");
     }
@@ -196,7 +197,7 @@ function errorsForAll(message) {
   return Object.fromEntries(Object.keys(feeds).map(name => [name, { error: message }]));
 }
 
-async function collect(settings, root) {
+async function collect(settings, storage) {
   const portal = new URL(settings.portal_url);
   const service = portal.searchParams.get("service");
   const privateIPv4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[0-9.]+$/;
@@ -205,22 +206,20 @@ async function collect(settings, root) {
     || portal.pathname !== "/portal/ui/login" || (service && new URL(service).origin !== portal.origin)) {
     return errorsForAll("网页登录地址或回跳地址与配置不符。");
   }
-  const stateFile = path.join(root, "session.json");
-  const attentionFile = path.join(root, "login-attention.json");
-  const saved = await readJson(stateFile);
+  const saved = await storage.read("session");
   if (saved?.origin === portal.origin && saved.state) {
-    const result = await withSession(portal, settings, stateFile, saved.state);
+    const result = await withSession(portal, settings, storage, saved.state);
     if (!Object.values(result).every(feed => feed.expired)) return result;
   }
 
-  const attention = await readJson(attentionFile);
+  const attention = await storage.read("login-attention");
   if (attention?.origin === portal.origin) return errorsForAll(attention.message);
   try {
     const state = await signIn(portal, settings);
-    return await withSession(portal, settings, stateFile, state);
+    return await withSession(portal, settings, storage, state);
   } catch (error) {
     if (error instanceof LoginAttention) {
-      await privateJson(attentionFile, { origin: portal.origin, message: error.message });
+      await storage.write("login-attention", { origin: portal.origin, message: error.message });
       return errorsForAll(error.message);
     }
     if (error instanceof WebError) return errorsForAll(error.message);
@@ -228,7 +227,7 @@ async function collect(settings, root) {
   }
 }
 
-async function withSession(portal, settings, stateFile, state) {
+async function withSession(portal, settings, storage, state) {
   const routingHeaders = Object.fromEntries(["platformid", "tenantid"].flatMap(key =>
     typeof settings.web_headers?.[key] === "string" ? [[key, settings.web_headers[key]]] : []));
   const client = await request.newContext({
@@ -242,7 +241,7 @@ async function withSession(portal, settings, stateFile, state) {
       const scoped = {
         cookies: current.cookies.filter(cookie => cookie.domain === portal.hostname), origins: [],
       };
-      await privateJson(stateFile, { origin: portal.origin, state: scoped });
+      await storage.write("session", { origin: portal.origin, state: scoped });
     }
     return result;
   } finally {
@@ -254,9 +253,32 @@ process.umask(0o077);
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
-try {
-  const data = await collect(JSON.parse(input), process.argv[2]);
-  process.stdout.write(JSON.stringify(data));
-} catch {
-  process.stdout.write(JSON.stringify(errorsForAll("网页巡检程序遇到错误，请检查本机日志和浏览器。")));
+if (process.argv[2] === "--stdio-state") {
+  // The Windows host protects this state with the current user's DPAPI key.
+  let state = {};
+  let result;
+  try {
+    const payload = JSON.parse(input);
+    state = payload.state || {};
+    const storage = {
+      read: async name => state[name],
+      write: async (name, value) => { state[name] = value; },
+    };
+    result = await collect(payload.settings, storage);
+  } catch {
+    result = errorsForAll("网页巡检程序遇到错误，请检查巡检电脑。");
+  }
+  process.stdout.write(JSON.stringify({ results: result, state }));
+} else {
+  const root = process.argv[2];
+  const storage = {
+    read: name => readJson(path.join(root, name + ".json")),
+    write: (name, value) => privateJson(path.join(root, name + ".json"), value),
+  };
+  try {
+    const data = await collect(JSON.parse(input), storage);
+    process.stdout.write(JSON.stringify(data));
+  } catch {
+    process.stdout.write(JSON.stringify(errorsForAll("网页巡检程序遇到错误，请检查本机日志和浏览器。")));
+  }
 }

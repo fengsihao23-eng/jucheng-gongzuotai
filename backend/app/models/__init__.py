@@ -40,4 +40,4 @@ from app.models.ext_operating_amount import FinOperatingAmount  # noqa: F401
 from app.models.vehicles import HrVehicle, HrVehicleApprovalLink, HrVehicleEvent  # noqa: F401
 from app.models.organizer import OrganizedLink  # noqa: F401
 from app.models.kb_sharing import KbShareRequest, KbImportPolicy  # noqa: F401
-from app.models.hikvision import HikvisionFeed, HikvisionIncident, HikvisionParticipant  # noqa: F401
+from app.models.hikvision import HikvisionCollector, HikvisionFeed, HikvisionIncident, HikvisionParticipant  # noqa: F401

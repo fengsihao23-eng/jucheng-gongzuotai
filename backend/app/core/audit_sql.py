@@ -42,6 +42,18 @@ BEGIN
     AND ((prior #- '{detail,technical_order,checked_at}') - 'updated_at')
         IS NOT DISTINCT FROM ((following #- '{detail,technical_order,checked_at}') - 'updated_at')
   THEN RETURN NEW; END IF;
+  -- 巡检表保留每次异常事件。重复采集时间和接入端心跳不需要逐行复制到人工操作记录。
+  IF TG_TABLE_NAME='tech_hikvision_feed' THEN
+    prior := prior - 'records'; following := following - 'records';
+    IF TG_OP='UPDATE' AND (prior - ARRAY['attempted_at','succeeded_at'])
+        IS NOT DISTINCT FROM (following - ARRAY['attempted_at','succeeded_at']) THEN RETURN NEW; END IF;
+  ELSIF TG_TABLE_NAME='tech_hikvision_incident' AND TG_OP='UPDATE' THEN
+    IF (prior - ARRAY['last_offline_at','platform_at','updated_at'])
+        IS NOT DISTINCT FROM (following - ARRAY['last_offline_at','platform_at','updated_at']) THEN RETURN NEW; END IF;
+  ELSIF TG_TABLE_NAME='tech_hikvision_collector' AND TG_OP='UPDATE' THEN
+    IF (prior - ARRAY['last_seen_at','last_captured_at','last_sequence'])
+        IS NOT DISTINCT FROM (following - ARRAY['last_seen_at','last_captured_at','last_sequence']) THEN RETURN NEW; END IF;
+  END IF;
   SELECT jsonb_agg(key ORDER BY key) INTO keys FROM (
     SELECT k AS key FROM jsonb_object_keys(COALESCE(following,prior)) AS x(k)
     WHERE TG_OP <> 'UPDATE' OR prior->k IS DISTINCT FROM following->k

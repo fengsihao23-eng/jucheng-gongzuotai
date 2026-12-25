@@ -147,7 +147,7 @@ def _record_offline(db, kind, batch, seen_at, initial):
     return new_count
 
 
-def apply_poll(db, result, *, seen_at=None, send_notifications=True):
+def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="server"):
     """Commit through the caller. Failed feeds keep the last known data and cannot create recoveries."""
     seen_at = seen_at or utcnow()
     _lock(db)
@@ -162,7 +162,7 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True):
         if feed is None:
             feed = HikvisionFeed(kind=kind, records=[])
             db.add(feed)
-        feed.attempted_at, feed.source = seen_at, "server"
+        feed.attempted_at, feed.source = seen_at, source
         if envelope.get("error"):
             feed.error = str(envelope["error"])[:240]
             continue

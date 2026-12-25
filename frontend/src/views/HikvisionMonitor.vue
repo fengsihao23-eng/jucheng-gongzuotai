@@ -4,9 +4,10 @@
       <div>
         <router-link class="parent-link" to="/technical-orders">技术部工单</router-link>
         <h1>海康视频巡检</h1>
-        <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span></p>
+        <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span><span v-if="summary?.collector?.paired"> · {{ summary.collector.connected ? '采集电脑已连接' : '采集电脑等待连接' }}</span></p>
       </div>
       <div class="actions">
+        <el-button v-if="summary?.can_manage" :icon="Monitor" @click="collectorOpen = true">采集端</el-button>
         <el-button v-if="summary?.can_manage" :icon="UserFilled" @click="openPeople">参与人员</el-button>
         <el-button :icon="Refresh" :loading="loading" aria-label="刷新巡检数据" @click="refresh()">刷新</el-button>
         <el-button type="primary" :icon="Download" :disabled="!latest" :loading="downloading" @click="download">下载 Excel</el-button>
@@ -136,12 +137,34 @@
         </template>
       </div>
     </el-dialog>
+    <el-dialog v-model="collectorOpen" title="Windows 巡检电脑接入" width="min(560px, calc(100vw - 28px))" append-to-body>
+      <div class="collector-settings">
+        <div class="collector-state">
+          <span :class="['status', summary?.collector?.connected ? 'recovered' : 'unverified']">
+            {{ summary?.collector?.connected ? '已连接' : summary?.collector?.paired ? '等待电脑上线' : '等待安装' }}
+          </span>
+          <strong>{{ summary?.collector?.computer || '尚未绑定巡检电脑' }}</strong>
+          <small v-if="summary?.collector?.last_seen">最近上传 {{ time(summary.collector.last_seen) }}</small>
+        </div>
+        <p>在能访问海康平台的 Windows 电脑打开一键安装程序。安装时填写平台账号和密码及接入码。</p>
+        <div v-if="pairingCode" class="pairing">
+          <el-input :model-value="pairingCode" readonly aria-label="Windows 采集端接入码" />
+          <el-button @click="copyPairing">复制接入码</el-button>
+        </div>
+        <p v-if="pairingCode" class="muted">接入码仅限一台电脑，14 天内有效。请发送给巡检电脑的使用人员。</p>
+        <div class="actions">
+          <el-button type="primary" :loading="pairingBusy" @click="createPairing">生成接入码</el-button>
+          <el-button v-if="summary?.collector?.paired || summary?.collector?.pairing_expires_at"
+                     type="danger" plain :disabled="pairingBusy" @click="revokeCollector">撤销采集端接入</el-button>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Bell, Camera, Download, Files, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
+import { Bell, Camera, Download, Files, Monitor, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/client'
 
@@ -177,7 +200,7 @@ const latest = computed(() => Object.values(feeds.value).map(feed => feed.last_s
   .sort((a, b) => new Date(b) - new Date(a))[0])
 const healthMessage = computed(() => {
   const states = Object.values(feeds.value)
-  if (states.some(feed => feed.state === 'archive') && !states.some(feed => feed.state === 'ok')) return '服务器采集待接入，当前展示最后一次成功巡检的历史快照。'
+  if (states.some(feed => feed.state === 'archive') && !states.some(feed => feed.state === 'ok')) return '巡检电脑待接入，当前展示最后一次成功巡检的历史快照。'
   if (states.some(feed => feed.state === 'failed')) return '部分巡检查询失败。页面保留最近一次成功记录。'
   if (states.some(feed => feed.state === 'waiting')) return '正在等待服务器的首次巡检数据。'
   if (states.some(feed => feed.state !== 'ok')) return '部分巡检结果等待更新，数字以上次成功时间为准。'
@@ -261,6 +284,36 @@ async function download() {
 }
 
 const peopleOpen = ref(false)
+const collectorOpen = ref(false)
+const pairingCode = ref('')
+const pairingBusy = ref(false)
+
+async function createPairing() {
+  pairingBusy.value = true
+  pairingCode.value = ''
+  try {
+    const data = await api.post(url + '/collector/pairing', {})
+    pairingCode.value = data.code
+    await refresh()
+  } catch { /* API reports the error */ }
+  finally { pairingBusy.value = false }
+}
+async function copyPairing() {
+  try {
+    await navigator.clipboard.writeText(pairingCode.value)
+    ElMessage.success('接入码已复制')
+  } catch { ElMessage.warning('请选中接入码手动复制') }
+}
+async function revokeCollector() {
+  try {
+    await ElMessageBox.confirm('撤销后该巡检电脑将停止向工作台上传数据，历史巡检数据仍可查看。', '撤销接入', { type: 'warning' })
+    pairingBusy.value = true
+    await api.del(url + '/collector/pairing')
+    pairingCode.value = ''
+    await refresh()
+  } catch { /* API reports the error */ }
+  finally { pairingBusy.value = false }
+}
 const peopleLoading = ref(false)
 const people = ref({ members: [], deliveries: [] })
 const options = ref([])
@@ -386,6 +439,9 @@ onUnmounted(() => {
 .person-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #e9eef8; color: #263f79; font-weight: 650; }
 .person-label { flex: 1; display: grid; }.person-label small, .muted, .delivery-list span { color: var(--jc-ink-3); }
 .participants h3 { margin: 5px 0 0; font-size: 15px; }.delivery-list li { justify-content: space-between; }
+.collector-settings { display: grid; gap: 14px; }.collector-settings p { margin: 0; color: var(--jc-ink-3); line-height: 1.6; }
+.collector-state { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }.collector-state small { color: var(--jc-ink-3); }
+.pairing { display: flex; gap: 8px; }.pairing > .el-input { min-width: 0; flex: 1; }
 @media (max-width: 1080px) { .metric { padding: 15px; } .metrics { gap: 10px; } }
 @media (max-width: 800px) {
   .charts { grid-template-columns: 1fr; }.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

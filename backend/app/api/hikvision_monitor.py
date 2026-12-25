@@ -1,14 +1,17 @@
-from typing import Literal
+import re
+from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from pydantic import BaseModel, PositiveInt
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StringConstraints, ValidationError, model_validator
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from app.core.db import get_db
+from app.core.audit import log_op
+from app.core.db import SessionLocal, get_db
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import ok
-from app.services import hikvision_monitor as monitor
+from app.core.response import BizError, bad_request, forbidden, ok
+from app.services import hikvision_collector as collector, hikvision_monitor as monitor, notify_service
 from app.services.hikvision_workbook import build_workbook
 
 router = APIRouter(prefix="/technical-orders/hikvision", tags=["海康视频巡检"])
@@ -20,9 +23,124 @@ class ParticipantIn(BaseModel):
     user_id: PositiveInt
 
 
+Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
+class CollectorEnrollment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pairing_code: Token
+    token: Token
+    installation_id: Token
+    computer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class DeviceReading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=160)
+    name: str = Field(max_length=300)
+    region: str = Field(max_length=400)
+    ip: str = Field(max_length=100)
+    online: str = Field(max_length=16)
+    recording: str = Field(default="", max_length=16)
+    collectedAt: str = Field(default="", max_length=80)
+
+
+class FeedReading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    records: list[DeviceReading] | None = Field(default=None, max_length=50_000)
+    error: str | None = Field(default=None, min_length=1, max_length=240)
+
+    @model_validator(mode="after")
+    def complete(self):
+        if (self.records is None) == (self.error is None):
+            raise ValueError("each feed must contain records or an error")
+        return self
+
+
+class PatrolUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sequence: int = Field(strict=True, gt=0, le=2**63 - 1)
+    captured_at: AwareDatetime
+    camera: FeedReading
+    encoder: FeedReading
+    unrecorded: FeedReading
+
+
+async def read_collector_body(request, model, limit):
+    header = request.headers.get("content-length")
+    if header is not None and (not header.isdecimal() or len(header) > 12 or int(header) > limit):
+        raise BizError(41301, "巡检请求过大")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise BizError(41301, "巡检请求过大")
+        body.extend(chunk)
+    try:
+        return model.model_validate_json(bytes(body))
+    except ValidationError:
+        raise bad_request("巡检数据格式无效") from None
+
+
 @router.get("")
 def dashboard(p: Principal = Access, db: Session = Depends(get_db)):
-    return ok(monitor.overview(db, p), headers=PRIVATE)
+    return ok({**monitor.overview(db, p), "collector": collector.status(db)}, headers=PRIVATE)
+
+
+@router.post("/collector/pairing")
+def pairing(request: Request, p: Principal = Access, db: Session = Depends(get_db)):
+    monitor._require_manage(db, p)
+    result = collector.issue_pairing(db)
+    log_op(db, p.id, "hikvision_pairing", "hikvision_collector", 1, ip=client_ip(request))
+    db.commit()
+    return ok(result, headers=PRIVATE)
+
+
+@router.delete("/collector/pairing")
+def revoke_collector(request: Request, p: Principal = Access, db: Session = Depends(get_db)):
+    monitor._require_manage(db, p)
+    collector.revoke(db)
+    log_op(db, p.id, "hikvision_revoke_collector", "hikvision_collector", 1, ip=client_ip(request))
+    db.commit()
+    return ok(headers=PRIVATE)
+
+
+@router.post("/collector/enroll")
+async def enroll_collector(request: Request):
+    enrollment = await read_collector_body(request, CollectorEnrollment, 4096)
+
+    def register():
+        with SessionLocal() as db:
+            result = collector.enroll(db, **enrollment.model_dump())
+            db.commit()
+            return result
+
+    return ok(await run_in_threadpool(register), headers=PRIVATE)
+
+
+@router.post("/collector/upload")
+async def receive_patrol(request: Request, background: BackgroundTasks):
+    token = request.headers.get("X-Hikvision-Collector", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        raise forbidden("巡检电脑尚未接入或已被撤销")
+
+    def verify_token():
+        with SessionLocal() as db:
+            collector.authorize(db, token)
+
+    await run_in_threadpool(verify_token)
+    report = await read_collector_body(request, PatrolUpload, 24 * 1024 * 1024)
+
+    def save():
+        with SessionLocal() as db:
+            feeds = {kind: getattr(report, kind).model_dump(exclude_none=True) for kind in monitor.LABELS}
+            result, notices = collector.accept(db, token, report.sequence, report.captured_at, feeds)
+            db.commit()
+            return result, notices
+
+    result, notices = await run_in_threadpool(save)
+    if notices:
+        background.add_task(notify_service.deliver_committed, notices)
+    return ok(result, headers=PRIVATE)
 
 
 @router.get("/records")
