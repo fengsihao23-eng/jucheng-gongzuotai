@@ -2,9 +2,9 @@
 from datetime import timedelta
 
 import httpx
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
@@ -153,20 +153,149 @@ def audit(tool: str = "", outcome: str = "", mine: bool = False, page: int = 1, 
 
 
 @router.get("/stats")
-def stats(days: int = 14, p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def stats(days: int = Query(30, ge=1, le=365), p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """MCP 调用统计聚合（管理员查看全平台维度，普通员工仅查看本人调用维度以兼容工作台接入页）。"""
     since = now() - timedelta(days=days)
     base = select(LogMcpAudit).where(LogMcpAudit.called_at >= since)
     if not p.is_admin:
         base = base.where(LogMcpAudit.user_id == p.id)
     sub = base.subquery()
-    by_outcome = dict(db.execute(select(sub.c.outcome, func.count()).group_by(sub.c.outcome)).all())
-    by_tool = [{"tool_code": t, "calls": n, "avg_ms": round(float(a or 0))} for t, n, a in db.execute(
-        select(sub.c.tool_code, func.count(), func.avg(sub.c.cost_ms)).group_by(sub.c.tool_code).order_by(func.count().desc()))]
+
+    by_outcome = {k: int(v) for k, v in db.execute(select(sub.c.outcome, func.count()).group_by(sub.c.outcome)).all()}
+    total = sum(by_outcome.values())
+    ok_count = by_outcome.get("ok", 0)
+    denied_count = by_outcome.get("denied", 0)
+    error_count = by_outcome.get("error", 0)
+    rate_limited_count = by_outcome.get("rate_limited", 0)
+    unauthorized_count = by_outcome.get("unauthorized", 0)
+    success_rate = round(ok_count / total, 4) if total else 0.0
+
+    tools_all = list(db.scalars(select(McpTool).order_by(McpTool.id)).all())
+    tool_map = {t.tool_code: t for t in tools_all}
+
+    tool_rows = db.execute(
+        select(
+            sub.c.tool_code,
+            func.count(),
+            func.avg(sub.c.cost_ms),
+            func.sum(case((sub.c.outcome == "ok", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "denied", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "error", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "rate_limited", 1), else_=0)),
+        )
+        .group_by(sub.c.tool_code)
+        .order_by(func.count().desc())
+    ).all()
+    calls_by_tool: dict[str, int] = {}
+    by_tool = []
+    for code, n, avg_ms, n_ok, n_denied, n_err, n_rl in tool_rows:
+        cnt = int(n or 0)
+        ok_n = int(n_ok or 0)
+        calls_by_tool[code] = cnt
+        meta = tool_map.get(code)
+        by_tool.append({
+            "tool_code": code,
+            "name": meta.name if meta else code,
+            "enabled": meta.enabled if meta is not None else False,
+            "calls": cnt,
+            "ok_calls": ok_n,
+            "denied_calls": int(n_denied or 0),
+            "error_calls": int(n_err or 0),
+            "rate_limited_calls": int(n_rl or 0),
+            "success_rate": round(ok_n / cnt, 4) if cnt else 0.0,
+            "avg_ms": round(float(avg_ms or 0)),
+        })
+
+    # 按用户排行（管理员查看全平台用户排行；非管理员仅限本人维度）
+    user_rows = db.execute(
+        select(
+            sub.c.user_id,
+            func.count(),
+            func.avg(sub.c.cost_ms),
+            func.sum(case((sub.c.outcome == "ok", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "denied", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "error", 1), else_=0)),
+        )
+        .group_by(sub.c.user_id)
+        .order_by(func.count().desc())
+        .limit(30)
+    ).all()
+    uid_set = {uid for uid, *_ in user_rows if uid is not None}
+    user_objs = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_(uid_set))).all()} if uid_set else {}
+    by_user = []
+    for uid, n, avg_ms, n_ok, n_denied, n_err in user_rows:
+        u = user_objs.get(uid) if uid is not None else None
+        cnt = int(n or 0)
+        ok_n = int(n_ok or 0)
+        by_user.append({
+            "user_id": uid,
+            "user": u.name if u else "（未认证）",
+            "dept_name": (u.department.name if u and u.department else None),
+            "calls": cnt,
+            "ok_calls": ok_n,
+            "denied_calls": int(n_denied or 0),
+            "error_calls": int(n_err or 0),
+            "success_rate": round(ok_n / cnt, 4) if cnt else 0.0,
+            "avg_ms": round(float(avg_ms or 0)),
+        })
+
     day = func.date(func.timezone("Asia/Shanghai", sub.c.called_at))
-    trend = {str(d): n for d, n in db.execute(select(day, func.count()).group_by(day))}
+    trend_rows = db.execute(
+        select(
+            day,
+            func.count(),
+            func.sum(case((sub.c.outcome == "ok", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "denied", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "error", 1), else_=0)),
+            func.sum(case((sub.c.outcome == "rate_limited", 1), else_=0)),
+        ).group_by(day)
+    ).all()
+    trend_map = {
+        str(d): {
+            "calls": int(n or 0),
+            "ok_calls": int(n_ok or 0),
+            "denied_calls": int(n_denied or 0),
+            "error_calls": int(n_err or 0),
+            "rate_limited_calls": int(n_rl or 0),
+        }
+        for d, n, n_ok, n_denied, n_err, n_rl in trend_rows
+    }
     days_list = [(now() - timedelta(days=i)).astimezone(TZ).date().isoformat() for i in range(days - 1, -1, -1)]
-    return ok({"by_outcome": by_outcome, "by_tool": by_tool, "trend": [{"date": d, "calls": trend.get(d, 0)} for d in days_list],
-               "total": sum(by_outcome.values())})
+    trend = [
+        {"date": d, **trend_map.get(d, {"calls": 0, "ok_calls": 0, "denied_calls": 0, "error_calls": 0, "rate_limited_calls": 0})}
+        for d in days_list
+    ]
+
+    tool_status = [
+        {
+            "tool_code": t.tool_code,
+            "name": t.name,
+            "enabled": bool(t.enabled),
+            "allowed_roles": list(t.allowed_roles or []),
+            "calls": calls_by_tool.get(t.tool_code, 0),
+        }
+        for t in tools_all
+    ]
+
+    return ok({
+        "days": days,
+        "scope": "all" if p.is_admin else "self",
+        "total": total,
+        "ok_count": ok_count,
+        "denied_count": denied_count,
+        "error_count": error_count,
+        "rate_limited_count": rate_limited_count,
+        "unauthorized_count": unauthorized_count,
+        "success_rate": success_rate,
+        "by_outcome": by_outcome,
+        "by_tool": by_tool,
+        "by_user": by_user,
+        "trend": trend,
+        "tool_status": tool_status,
+        "tools_total": len(tools_all),
+        "tools_enabled": sum(1 for t in tools_all if t.enabled),
+        "tools_disabled": sum(1 for t in tools_all if not t.enabled),
+    })
 
 
 @router.post("/token/reveal-config")
