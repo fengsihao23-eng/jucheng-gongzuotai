@@ -392,7 +392,7 @@ func scheduledXML(sid, target string) string {
 	start := time.Now().Add(time.Minute).Format("2006-01-02T15:04:05")
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>聚成工作台海康视频巡检</Description></RegistrationInfo>
+	  <RegistrationInfo><Description>聚成工作台一键报警无人值守</Description></RegistrationInfo>
   <Triggers>
     <TimeTrigger><Repetition><Interval>PT2M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>%s</StartBoundary><Enabled>true</Enabled></TimeTrigger>
     <LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger>

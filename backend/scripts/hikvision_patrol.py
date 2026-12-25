@@ -9,7 +9,7 @@ from app.core.db import SessionLocal
 from app.models import HikvisionFeed, HikvisionIncident
 from app.services import hikvision_monitor as monitor, hikvision_school_scope as school_scope, notify_service
 
-ARCHIVE_LABELS = {"监控点": "camera", "编码设备": "encoder", "在线未录制": "unrecorded"}
+ARCHIVE_LABELS = {"监控点": "camera", "编码设备": "encoder", "在线未录制": "unrecorded", "未录制": "unrecorded"}
 
 
 def load_archive(db, payload):

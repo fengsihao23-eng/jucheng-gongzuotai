@@ -41,6 +41,7 @@ class HikvisionIncident(TimestampMixin, Base):
     in_scope: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     claimed_by_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id", ondelete="SET NULL"))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class HikvisionSchoolScope(Base):
