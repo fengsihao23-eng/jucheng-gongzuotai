@@ -1,0 +1,398 @@
+<template>
+  <div class="jc-page patrol">
+    <header class="patrol-header">
+      <div>
+        <router-link class="parent-link" to="/technical-orders">技术部工单</router-link>
+        <h1>海康视频巡检</h1>
+        <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span></p>
+      </div>
+      <div class="actions">
+        <el-button v-if="summary?.can_manage" :icon="UserFilled" @click="openPeople">参与人员</el-button>
+        <el-button :icon="Refresh" :loading="loading" aria-label="刷新巡检数据" @click="refresh()">刷新</el-button>
+        <el-button type="primary" :icon="Download" :disabled="!latest" :loading="downloading" @click="download">下载 Excel</el-button>
+      </div>
+    </header>
+
+    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
+    <el-alert v-else-if="summary && healthMessage" :title="healthMessage" type="warning" show-icon :closable="false" />
+    <template v-if="summary">
+      <section class="metrics" aria-label="巡检汇总">
+        <button v-for="metric in metricCards" :key="metric.kind" type="button" :class="['metric', metric.kind]"
+                @click="browseDetails(metric.tab, metric.filter)">
+          <span class="metric-label"><el-icon><component :is="metric.icon" /></el-icon>{{ metric.title }}</span>
+          <span class="metric-value">{{ formatCount(metric.value) }} <small v-if="metric.value != null">{{ metric.unit }}</small></span>
+          <span class="metric-foot">{{ metric.note }}</span>
+        </button>
+      </section>
+
+      <div class="charts">
+        <section class="jc-card graphic" aria-labelledby="patrol-composition-title">
+          <h2 id="patrol-composition-title">设备在线分布</h2>
+          <div class="legend"><span><i class="ok" />在线</span><span><i class="red" />离线</span><span><i class="unknown" />未检测</span></div>
+          <div v-for="row in deviceRows" :key="row.kind" class="distribution">
+            <div><strong>{{ row.label }}</strong><span>{{ row.total == null ? '等待数据' : formatCount(row.total) + ' 个' }}</span></div>
+            <div class="stack" role="img" :aria-label="row.label + ' 在线 ' + formatCount(row.online) + '，离线 ' + formatCount(row.offline) + '，未检测 ' + formatCount(row.unknown)">
+              <i v-if="row.total" class="ok" :style="{ width: width(row.online, row.total) }" />
+              <i v-if="row.total" class="red" :style="{ width: width(row.offline, row.total) }" />
+              <i v-if="row.total" class="unknown" :style="{ width: width(row.unknown, row.total) }" />
+            </div>
+            <div class="distribution-detail"><span>在线 {{ formatCount(row.online) }}</span><span>离线 {{ formatCount(row.offline) }}</span><span>未检测 {{ formatCount(row.unknown) }}</span></div>
+          </div>
+        </section>
+        <section class="jc-card graphic" aria-labelledby="patrol-regions-title">
+          <h2 id="patrol-regions-title">异常集中区域</h2>
+          <div class="legend"><span><i class="red" />监控点离线</span><span><i class="indigo" />录像机离线</span><span><i class="amber" />在线未录制</span></div>
+          <div v-if="!summary.regions.length" class="empty-content">{{ latest ? '当前无区域异常数据' : '等待巡检数据' }}</div>
+          <button v-for="region in regions" :key="region.name" type="button" class="region" :title="region.name"
+                  @click="selectRegion(region)">
+            <span class="region-name">{{ region.name }}</span>
+            <span class="stack small" aria-hidden="true">
+              <i class="red" :style="{ width: width(region.camera, peak) }" />
+              <i class="indigo" :style="{ width: width(region.encoder, peak) }" />
+              <i class="amber" :style="{ width: width(region.unrecorded, peak) }" />
+            </span>
+            <b>{{ formatCount(region.total) }}</b>
+          </button>
+        </section>
+      </div>
+
+      <section ref="detailsPanel" class="jc-card details" aria-labelledby="patrol-detail-title">
+        <div class="details-header">
+          <h2 id="patrol-detail-title">巡检明细</h2>
+          <span>{{ formatCount(records.total) }} 条<span v-if="summary.pending && tab === 'current'"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+        </div>
+        <div class="detail-controls">
+          <div class="detail-tabs" role="group" aria-label="巡检明细类别">
+            <button v-for="option in categories" :key="option.key" type="button" :aria-pressed="tab === option.key"
+                    @click="setDetail(option.key, '')">{{ option.label }}</button>
+          </div>
+          <el-select v-if="tab !== 'unrecorded'" v-model="kind" aria-label="设备类型" @change="resetPage">
+            <el-option label="全部设备" value="" /><el-option label="视频监控点" value="camera" /><el-option label="录像机设备" value="encoder" />
+          </el-select>
+          <el-input v-model.trim="keyword" clearable maxlength="100" placeholder="搜索名称、区域或编号"
+                    aria-label="搜索巡检明细" @keyup.enter="resetPage" @clear="resetPage">
+            <template #append><el-button :icon="Search" aria-label="执行搜索" @click="resetPage" /></template>
+          </el-input>
+        </div>
+        <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}</div>
+        <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'">
+          <el-table-column prop="name" label="设备名称" min-width="175" show-overflow-tooltip />
+          <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
+          <el-table-column v-if="tab !== 'unrecorded'" label="设备类型" width="115">
+            <template #default="{ row }">{{ titles[row.kind] }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="113">
+            <template #default="{ row }">
+              <span :class="['status', tab === 'unrecorded' ? 'unrecorded' : row.status]">
+                {{ tab === 'unrecorded' ? '未录制' : statusLabels[row.status] }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="asset_code" label="资源编码" min-width="172" show-overflow-tooltip />
+          <el-table-column prop="ip" label="IP 地址" min-width="125" show-overflow-tooltip />
+          <el-table-column v-if="tab !== 'unrecorded'" label="首次发现" min-width="142">
+            <template #default="{ row }">{{ time(row.found_at) }}</template>
+          </el-table-column>
+          <el-table-column v-if="tab === 'history'" label="确认恢复" min-width="142">
+            <template #default="{ row }">{{ time(row.recovered_at) }}</template>
+          </el-table-column>
+          <el-table-column label="平台巡检时间" min-width="142">
+            <template #default="{ row }">{{ time(row.platform_at) }}</template>
+          </el-table-column>
+        </el-table>
+        <div v-if="records.total > pageSize" class="page-controls">
+          <el-pagination v-model:current-page="page" :page-size="pageSize" :total="records.total" :pager-count="5"
+                         layout="prev, pager, next" @current-change="loadRecords" />
+        </div>
+      </section>
+    </template>
+
+    <el-dialog v-model="peopleOpen" title="巡检参与人员" width="min(620px, calc(100vw - 28px))" append-to-body>
+      <div class="participants" v-loading="peopleLoading">
+        <p>新增离线时，参与人员会在企业微信「聚成工作台」收到提醒。</p>
+        <div class="person-search">
+          <el-select v-model="selectedPerson" filterable remote reserve-keyword :remote-method="searchPeople"
+                     :loading="searching" placeholder="按姓名查找可添加的员工" aria-label="查找巡检参与人" @visible-change="showOptions">
+            <el-option v-for="person in options" :key="person.id" :value="person.id"
+                       :label="person.department ? person.name + '（' + person.department + '）' : person.name" />
+          </el-select>
+          <el-button type="primary" :icon="Plus" :disabled="!selectedPerson" :loading="saving" @click="addPerson">添加</el-button>
+        </div>
+        <p v-if="!people.members.length" class="muted">尚未添加参与人员</p>
+        <ul v-else class="people-list">
+          <li v-for="person in people.members" :key="person.id">
+            <span class="person-mark" aria-hidden="true">{{ person.name.slice(0, 1) }}</span>
+            <span class="person-label"><strong>{{ person.name }}</strong><small>{{ person.eligible ? person.department : '已失去工作台权限或通讯录绑定' }}</small></span>
+            <el-button link type="danger" :disabled="saving" @click="removePerson(person)">移除</el-button>
+          </li>
+        </ul>
+        <template v-if="people.deliveries.length">
+          <h3>最近企微投递</h3>
+          <ul class="delivery-list">
+            <li v-for="delivery in people.deliveries" :key="delivery.id">
+              <strong>{{ delivery.recipient }}</strong><span>{{ delivery.status }}</span><span>{{ time(delivery.sent_at) }}</span>
+            </li>
+          </ul>
+        </template>
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Bell, Camera, Download, Files, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api } from '@/api/client'
+
+const url = '/technical-orders/hikvision'
+const titles = { camera: '视频监控点', encoder: '录像机设备' }
+const statusLabels = { offline: '离线', unverified: '待复核', recovered: '已恢复' }
+const categories = [{ key: 'current', label: '当前离线' }, { key: 'unrecorded', label: '在线未录制' }, { key: 'history', label: '离线历史' }]
+const pageSize = 20
+const format = new Intl.NumberFormat('zh-CN')
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const formatCount = number => number == null ? '—' : format.format(number)
+const time = stamp => stamp ? clock.format(new Date(stamp)) : '—'
+const width = (value, total) => (total ? 100 * (value || 0) / total : 0) + '%'
+
+const summary = ref(null)
+const records = ref({ items: [], total: 0 })
+const tab = ref('current')
+const kind = ref('')
+const keyword = ref('')
+const page = ref(1)
+const detailsPanel = ref(null)
+const loading = ref(false)
+const recordsLoading = ref(false)
+const downloading = ref(false)
+const error = ref('')
+const detailError = ref('')
+let detailAbort
+let summaryAbort
+let timer
+
+const feeds = computed(() => summary.value?.feeds || {})
+const latest = computed(() => Object.values(feeds.value).map(feed => feed.last_success).filter(Boolean)
+  .sort((a, b) => new Date(b) - new Date(a))[0])
+const healthMessage = computed(() => {
+  const states = Object.values(feeds.value)
+  if (states.some(feed => feed.state === 'archive') && !states.some(feed => feed.state === 'ok')) return '服务器采集待接入，当前展示最后一次成功巡检的历史快照。'
+  if (states.some(feed => feed.state === 'failed')) return '部分巡检查询失败。页面保留最近一次成功记录。'
+  if (states.some(feed => feed.state === 'waiting')) return '正在等待服务器的首次巡检数据。'
+  if (states.some(feed => feed.state !== 'ok')) return '部分巡检结果等待更新，数字以上次成功时间为准。'
+  return ''
+})
+const metricCards = computed(() => {
+  const f = feeds.value
+  const source = feed => feed?.total == null ? '等待采集' : '巡检范围 ' + formatCount(feed.total) + ' 个'
+  return [
+    { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个', tab: 'current', filter: 'camera' },
+    { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个', tab: 'current', filter: 'encoder' },
+    { kind: 'unrecorded', title: '在线未录制', value: f.unrecorded?.total, note: '监控点在线 · 硬盘未录制', icon: Bell, unit: '个', tab: 'unrecorded', filter: '' },
+    { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次', tab: 'history', filter: '' },
+  ]
+})
+const deviceRows = computed(() => Object.entries(titles).map(([kind, label]) => {
+  const { total, offline, unknown } = feeds.value[kind] || {}
+  return { kind, label, total, offline, unknown, online: total == null ? null : total - offline - unknown }
+}))
+const regions = computed(() => (summary.value?.regions || []).map(row => ({ ...row, total: row.camera + row.encoder + row.unrecorded })))
+const peak = computed(() => regions.value[0]?.total || 0)
+
+async function loadRecords() {
+  detailAbort?.abort()
+  const task = detailAbort = new AbortController()
+  recordsLoading.value = true
+  detailError.value = ''
+  try {
+    const data = await api.get(url + '/records', { category: tab.value, kind: kind.value || undefined, keyword: keyword.value,
+      page: page.value, size: pageSize }, { signal: task.signal, silent: true })
+    if (task.signal.aborted) return
+    if (!data.items.length && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(data.total / pageSize))
+      return loadRecords()
+    }
+    records.value = data
+  } catch (e) {
+    if (!task.signal.aborted && !e.staleSession) detailError.value = e.message
+  } finally {
+    if (detailAbort === task) recordsLoading.value = false
+  }
+}
+function resetPage() {
+  page.value = 1
+  return loadRecords()
+}
+function setDetail(category, filter, search = '') {
+  tab.value = category
+  kind.value = filter
+  keyword.value = search
+  records.value = { items: [], total: 0 }
+  resetPage()
+}
+function selectRegion(region) {
+  browseDetails(region.camera || region.encoder ? 'current' : 'unrecorded', '', region.name === '未分配区域' ? '' : region.name)
+}
+function browseDetails(category, filter, search) {
+  setDetail(category, filter, search)
+  detailsPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+async function refresh() {
+  if (loading.value) return
+  const task = summaryAbort = new AbortController()
+  loading.value = true
+  error.value = ''
+  try {
+    summary.value = await api.get(url, undefined, { signal: task.signal, silent: true })
+    if (!task.signal.aborted) await loadRecords()
+  } catch (e) {
+    if (task.signal.aborted || e.staleSession) return
+    if (e.code === 40301) summary.value = null
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+async function download() {
+  downloading.value = true
+  try { await api.download(url + '/report.xlsx') } catch { /* API reports the download error */ }
+  finally { downloading.value = false }
+}
+
+const peopleOpen = ref(false)
+const peopleLoading = ref(false)
+const people = ref({ members: [], deliveries: [] })
+const options = ref([])
+const selectedPerson = ref()
+const searching = ref(false)
+const saving = ref(false)
+let peopleQuery
+
+async function loadPeople() {
+  peopleLoading.value = true
+  try { people.value = await api.get(url + '/participants') }
+  catch { /* API reports the error */ }
+  finally { peopleLoading.value = false }
+}
+function openPeople() {
+  peopleOpen.value = true
+  loadPeople()
+}
+async function searchPeople(text) {
+  peopleQuery?.abort()
+  const task = peopleQuery = new AbortController()
+  searching.value = true
+  try {
+    options.value = await api.get(url + '/participant-options', { keyword: text }, { signal: task.signal })
+  } catch { /* API reports the error */ }
+  finally { if (peopleQuery === task) searching.value = false }
+}
+function showOptions(visible) {
+  if (visible) searchPeople('')
+}
+async function addPerson() {
+  saving.value = true
+  try {
+    await api.post(url + '/participants', { user_id: selectedPerson.value })
+    selectedPerson.value = undefined
+    await loadPeople()
+    ElMessage.success('已添加巡检参与人')
+  } catch { /* API reports the error */ }
+  finally { saving.value = false }
+}
+async function removePerson(person) {
+  try {
+    await ElMessageBox.confirm(`移除 ${person.name} 后，后续巡检提醒将停止发送给此人。`, '移除参与人', { type: 'warning' })
+    saving.value = true
+    await api.del(url + '/participants/' + person.id)
+    await loadPeople()
+  } catch { /* API reports the error and cancellation has no side effect */ }
+  finally { saving.value = false }
+}
+
+onMounted(() => {
+  refresh()
+  timer = window.setInterval(() => { if (!document.hidden) refresh() }, 120_000)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  summaryAbort?.abort()
+  detailAbort?.abort()
+  peopleQuery?.abort()
+})
+</script>
+
+<style scoped>
+.patrol { display: grid; gap: 20px; }
+.patrol-header { display: flex; justify-content: space-between; gap: 16px; align-items: end; }
+.parent-link { color: var(--jc-ink-3); font-size: 13px; text-decoration: none; }
+.parent-link:hover { color: var(--jc-brand, #213b76); text-decoration: underline; }
+.patrol-header h1 { margin: 5px 0 6px; font-size: clamp(27px, 3vw, 38px); letter-spacing: -.025em; }
+.patrol-header p, .participants > p { margin: 0; color: var(--jc-ink-3); }
+.actions, .detail-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions :deep(.el-button + .el-button) { margin-left: 0; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.metric { text-align: left; display: grid; gap: 13px; padding: 20px; color: #273a59; border: 1px solid #dce3ec;
+  border-radius: 13px; background: #fff; cursor: pointer; font: inherit; transition: box-shadow .15s, border-color .15s; }
+.metric:hover { box-shadow: 0 3px 13px #20376117; border-color: #98aac4; }
+.metric.camera { color: #a8343e; background: #fff8f7; border-color: #efdad8; }
+.metric.encoder { color: #405698; background: #f8f9ff; border-color: #dce2f3; }
+.metric.unrecorded { color: #8b560d; background: #fffbf2; border-color: #ebdfc8; }
+.metric-label { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 14px; }
+.metric-label :deep(.el-icon) { font-size: 17px; }
+.metric-value { font-size: clamp(31px, 3.4vw, 48px); font-variant-numeric: tabular-nums; font-weight: 740; line-height: 1.05; }
+.metric-value small { font-weight: 500; font-size: 13px; }
+.metric-foot { font-size: 12px; color: var(--jc-ink-3); }
+.charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; }
+.graphic { min-width: 0; padding: 20px; }
+.graphic h2, .details h2 { margin: 0; font-size: 18px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 11px 0 17px; color: var(--jc-ink-3); font-size: 12px; }
+.legend span { display: inline-flex; gap: 5px; align-items: center; }
+.legend i { height: 8px; width: 8px; border-radius: 3px; }
+.ok { background: #438775; }.red { background: #c34f57; }.unknown { background: #8698ad; }
+.indigo { background: #5369a5; }.amber { background: #be8834; }
+.distribution + .distribution { margin-top: 20px; }
+.distribution > div:first-child, .distribution-detail { display: flex; justify-content: space-between; gap: 9px; }
+.distribution > div:first-child { margin-bottom: 8px; font-size: 13px; }
+.stack { display: flex; height: 13px; background: #eef1f5; border-radius: 20px; overflow: hidden; }
+.distribution-detail { margin-top: 6px; color: var(--jc-ink-3); font-size: 12px; }
+.region { display: grid; grid-template-columns: minmax(80px, 1.1fr) minmax(58px, 1fr) 35px; gap: 10px; align-items: center;
+  width: 100%; border: 0; border-radius: 5px; background: transparent; color: inherit; padding: 5px 0; cursor: pointer; font: inherit; text-align: left; }
+.region:hover { background: #f5f7fb; }
+.region .small { height: 8px; }
+.region-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.region b { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
+.empty-content { color: var(--jc-ink-3); padding: 16px 0; }
+.details { overflow: hidden; min-width: 0; scroll-margin-top: 86px; }
+.details-header { display: flex; align-items: center; gap: 12px; padding: 18px 20px 12px; }
+.details-header > span { font-size: 13px; color: var(--jc-ink-3); }
+.detail-controls { align-items: center; padding: 0 20px 14px; }
+.detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
+.detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
+.detail-tabs button { background: transparent; border: 0; border-radius: 5px; padding: 6px 10px; cursor: pointer; color: #46546a; font: inherit; font-size: 13px; white-space: nowrap; }
+.detail-tabs [aria-pressed="true"] { background: #253f79; color: #fff; }
+.detail-error { padding: 8px 20px; color: #a8343e; }
+.details :deep(.el-table th.el-table__cell) { color: #526176; background: #f3f6fa; }
+.status { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; }
+.status.offline { color: #a12939; background: #fff0ef; }
+.status.unverified, .status.unrecorded { color: #875615; background: #fff5df; }
+.status.recovered { color: #25634f; background: #e5f3ee; }
+.page-controls { display: flex; justify-content: end; padding: 10px 17px; }
+.participants { display: grid; gap: 14px; }
+.person-search { display: flex; gap: 8px; }.person-search .el-select { flex: 1; min-width: 0; }
+.people-list, .delivery-list { list-style: none; padding: 0; margin: 0; }
+.people-list li, .delivery-list li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid #edf0f5; }
+.person-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #e9eef8; color: #263f79; font-weight: 650; }
+.person-label { flex: 1; display: grid; }.person-label small, .muted, .delivery-list span { color: var(--jc-ink-3); }
+.participants h3 { margin: 5px 0 0; font-size: 15px; }.delivery-list li { justify-content: space-between; }
+@media (max-width: 1080px) { .metric { padding: 15px; } .metrics { gap: 10px; } }
+@media (max-width: 800px) {
+  .charts { grid-template-columns: 1fr; }.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .patrol-header { align-items: start; flex-direction: column; }.patrol { gap: 15px; }
+}
+@media (max-width: 400px) {
+  .metric { padding: 12px; gap: 8px; }.metric-label { font-size: 12px; gap: 5px; }
+  .graphic, .details-header { padding: 14px; }.detail-controls { padding-inline: 14px; }
+}
+</style>

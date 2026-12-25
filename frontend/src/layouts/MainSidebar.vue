@@ -38,7 +38,7 @@
     </nav>
     <slot />
     <div class="side-foot jc-muted jc-small">
-      <div v-if="mode === 'mock' && !route.meta.workbookView && route.name !== 'technical-orders'">测试数据</div>
+      <div v-if="mode === 'mock' && !route.meta.workbookView && !['technical-orders', 'hikvision-monitor'].includes(route.name)">测试数据</div>
       <div v-else>各模块显示实际数据来源</div>
       <div>v2.0 · 广东聚成数智</div>
     </div>

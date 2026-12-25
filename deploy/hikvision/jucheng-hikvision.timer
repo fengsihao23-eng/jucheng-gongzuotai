@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Hikvision patrol every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

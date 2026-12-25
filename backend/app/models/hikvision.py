@@ -1,0 +1,46 @@
+from datetime import datetime
+
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base, JSON, TimestampMixin
+
+
+class HikvisionFeed(Base):
+    __tablename__ = "tech_hikvision_feed"
+
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    total: Mapped[int | None] = mapped_column(Integer)
+    offline: Mapped[int | None] = mapped_column(Integer)
+    unknown: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(String(240))
+    source: Mapped[str] = mapped_column(String(12))
+    records: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class HikvisionIncident(TimestampMixin, Base):
+    __tablename__ = "tech_hikvision_incident"
+    __table_args__ = (
+        Index("ix_hikvision_open_incident", "kind", "asset_code", unique=True,
+              postgresql_where=text("recovered_at IS NULL")),
+        Index("ix_hikvision_found_at", "found_at"),
+    )
+
+    kind: Mapped[str] = mapped_column(String(16))
+    asset_code: Mapped[str] = mapped_column(String(160))
+    name: Mapped[str] = mapped_column(String(300))
+    region: Mapped[str] = mapped_column(String(400))
+    ip: Mapped[str] = mapped_column(String(100))
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_offline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    platform_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    initial: Mapped[bool] = mapped_column(Boolean)
+
+
+class HikvisionParticipant(Base):
+    __tablename__ = "tech_hikvision_participant"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_user.id", ondelete="CASCADE"), primary_key=True)

@@ -1,0 +1,292 @@
+"""Read-only video patrol reports and notifications for the assigned participants."""
+from collections import Counter
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import Session
+
+from app.core.audit import log_op
+from app.core.config import settings
+from app.core.deps import Principal, build_principal
+from app.core.response import bad_request, forbidden, page_data
+from app.core.timeutil import TZ, utcnow
+from app.models import HikvisionFeed, HikvisionIncident, HikvisionParticipant, SysNotify, SysUser
+from app.services import notify_service
+from app.services.technical_orders import can_view_team, lead_userid
+
+LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在线未录制"}
+OFFLINE_KINDS = ("camera", "encoder")
+NOTICE = "hikvision_offline"
+LINK = "/technical-orders/hikvision"
+MAX_AGE = timedelta(minutes=6)
+
+
+def can_manage(db, p):
+    return p.is_admin or p.is_system_manager or p.user.wecom_userid == lead_userid(db)
+
+
+def require_view(db, p):
+    if not (can_manage(db, p) or can_view_team(p) or p.can("technical_orders:department")
+            or db.get(HikvisionParticipant, p.id)):
+        raise forbidden("仅项目参与人和技术部工单管理人员可查看海康巡检")
+
+
+def _require_manage(db, p):
+    if not can_manage(db, p):
+        raise forbidden("仅工作台管理员和技术部工单牵头人可管理巡检人员")
+
+
+def _notify_eligible(user: SysUser) -> bool:
+    if user.status != 1 or user.is_deleted or not user.workbench_enabled:
+        return False
+    if settings.source_mode("wecom") != "live":
+        return True
+    marker = (user.preferences or {}).get("company_directory")
+    return isinstance(marker, dict) and marker.get("corp_id") == settings.wecom_corp_id
+
+
+def _eligible_user(user):
+    return _notify_eligible(user) and build_principal(user).has_menu("technical_orders")
+
+
+def eligible_notice(db, user, row):
+    return user is not None and row.link == LINK and db.get(HikvisionParticipant, user.id) and _eligible_user(user)
+
+
+def _active_users():
+    return (SysUser.status == 1, SysUser.is_deleted.is_(False), SysUser.workbench_enabled.is_(True))
+
+
+def _person(user):
+    return {"id": user.id, "name": user.name, "department": user.department.name if user.department else None}
+
+
+def participants(db, p):
+    _require_manage(db, p)
+    people = db.scalars(select(SysUser).join(HikvisionParticipant).order_by(SysUser.name, SysUser.id))
+    deliveries = notify_service.delivery_status(db, SysNotify.msg_type == NOTICE)
+    return {
+        "members": [{**_person(user), "eligible": _eligible_user(user)} for user in people],
+        "deliveries": [{key: row[key] for key in ("id", "recipient", "title", "status", "sent_at")} for row in deliveries],
+    }
+
+
+def candidates(db, p, keyword):
+    _require_manage(db, p)
+    query = select(SysUser).where(*_active_users(), SysUser.id.not_in(select(HikvisionParticipant.user_id)))
+    if keyword.strip():
+        query = query.where(SysUser.name.icontains(keyword.strip(), autoescape=True))
+    users = db.scalars(query.order_by(SysUser.name, SysUser.id).limit(300))
+    return [_person(user) for user in users if _eligible_user(user)][:60]
+
+
+def _lock(db):
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('technical_hikvision'))"))
+
+
+def change_participant(db, p, user_id, *, add, ip):
+    _require_manage(db, p)
+    _lock(db)
+    user = db.get(SysUser, user_id)
+    existing = db.get(HikvisionParticipant, user_id)
+    if add:
+        if not user or not _eligible_user(user):
+            raise bad_request("请选择已绑定公司通讯录且有技术部工单权限的在职员工")
+        if existing is None:
+            db.add(HikvisionParticipant(user_id=user_id))
+    elif existing is not None:
+        db.delete(existing)
+    if (add and existing is None) or (not add and existing is not None):
+        log_op(db, p.id, "add_participant" if add else "remove_participant",
+               "hikvision_participant", user_id, ip=ip)
+
+
+def _query_records(records):
+    if not isinstance(records, list) or len(records) > 50_000:
+        raise ValueError("invalid patrol result size")
+    valid = {}
+    for row in records:
+        code = str(row.get("code") or "").strip()
+        if not code or len(code) > 160 or code in valid:
+            raise ValueError("duplicate or missing asset code")
+        valid[code] = {
+            "asset_code": code, "name": str(row.get("name") or code)[:300],
+            "region": str(row.get("region") or "")[:400], "ip": str(row.get("ip") or "")[:100],
+            "online": str(row.get("online", "")), "recording": str(row.get("recording", "")),
+            "platform_at": clean_time(row.get("collectedAt")),
+        }
+    return valid
+
+
+def clean_time(value):
+    if not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value) if isinstance(value, str) else datetime.fromtimestamp(value / 1_000_000, TZ)
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=TZ)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def _record_offline(db, kind, batch, seen_at, initial):
+    incidents = {row.asset_code: row for row in db.scalars(select(HikvisionIncident).where(
+        HikvisionIncident.kind == kind, HikvisionIncident.recovered_at.is_(None)))}
+    new_count = 0
+    for code, item in batch.items():
+        incident = incidents.get(code)
+        if item["online"] == "1" and incident:
+            incident.recovered_at = seen_at
+        if item["online"] != "0":
+            continue
+        if incident is None:
+            incident = HikvisionIncident(kind=kind, asset_code=code, found_at=seen_at, initial=initial)
+            db.add(incident)
+            new_count += 1
+        incident.name, incident.region, incident.ip = item["name"], item["region"], item["ip"]
+        incident.last_offline_at, incident.platform_at = seen_at, item["platform_at"]
+    return new_count
+
+
+def apply_poll(db, result, *, seen_at=None, send_notifications=True):
+    """Commit through the caller. Failed feeds keep the last known data and cannot create recoveries."""
+    seen_at = seen_at or utcnow()
+    _lock(db)
+    new_counts = {}
+    totals = {}
+    for kind in LABELS:
+        envelope = result.get(kind, {})
+        feed = db.get(HikvisionFeed, kind)
+        if feed is not None and feed.attempted_at >= seen_at:
+            continue
+        initial = feed is None or feed.succeeded_at is None
+        if feed is None:
+            feed = HikvisionFeed(kind=kind, records=[])
+            db.add(feed)
+        feed.attempted_at, feed.source = seen_at, "server"
+        if envelope.get("error"):
+            feed.error = str(envelope["error"])[:240]
+            continue
+        try:
+            batch = _query_records(envelope.get("records"))
+            if kind == "unrecorded" and any(row["online"] != "1" or row["recording"] != "0" for row in batch.values()):
+                raise ValueError("recording filter mismatch")
+        except (ValueError, AttributeError, TypeError):
+            feed.error = "网页查询未返回完整、可核对的数据，保留上次结果。"
+            continue
+        count = Counter(row["online"] for row in batch.values())
+        feed.succeeded_at, feed.error, feed.total = seen_at, None, len(batch)
+        if kind == "unrecorded":
+            totals[kind] = len(batch)
+            feed.records = [{
+                **{key: row[key] for key in ("asset_code", "name", "region", "ip")},
+                "platform_at": row["platform_at"].isoformat() if row["platform_at"] else None,
+            } for row in batch.values()]
+            continue
+        feed.offline, feed.unknown = count["0"], len(batch) - count["0"] - count["1"]
+        totals[kind] = feed.offline
+        new = _record_offline(db, kind, batch, seen_at, initial)
+        if new and not initial:
+            new_counts[kind] = new
+    if not send_notifications or not new_counts:
+        return []
+    users = [user for user in db.scalars(select(SysUser).join(HikvisionParticipant).where(*_active_users()))
+             if _eligible_user(user)]
+    if not users:
+        return []
+    labels = {"camera": "视频监控点离线", "encoder": "录像机设备离线", "unrecorded": "在线未录制监控点"}
+    lines = [f"{label} {totals[kind]} 个" if kind in totals else f"{label}待更新" for kind, label in labels.items()]
+    lines.insert(0, f"{seen_at.astimezone(TZ):%m-%d %H:%M} 新增离线 {sum(new_counts.values())} 个。")
+    body = "\n".join(lines)
+    rows = notify_service.send(db, users, NOTICE, "海康巡检发现设备离线", body,
+                               link=LINK, ref_type="hikvision_monitor", ref_id=str(int(seen_at.timestamp())),
+                               defer=True, md=False, wecom_content="".join(f'<div class="normal">{line}</div>' for line in lines))
+    return [row.id for row in rows if row.channel == "wecom_app"]
+
+
+def feed_map(db):
+    return {feed.kind: feed for feed in db.scalars(select(HikvisionFeed))}
+
+
+def _feed_status(feed, as_of):
+    if feed is None:
+        return "waiting"
+    if feed.source == "archive":
+        return "archive"
+    if feed.error:
+        return "failed"
+    if feed.succeeded_at is None or as_of - feed.succeeded_at > MAX_AGE:
+        return "stale"
+    return "ok"
+
+
+def read_status(feed, as_of):
+    return {
+        "state": _feed_status(feed, as_of), "total": feed.total if feed else None,
+        "offline": feed.offline if feed else None, "unknown": feed.unknown if feed else None,
+        "last_success": feed.succeeded_at if feed else None, "last_attempt": feed.attempted_at if feed else None,
+        "error": feed.error if feed else None,
+    }
+
+
+def incident_status(row, feed):
+    if row.recovered_at:
+        return "recovered"
+    return "offline" if feed and row.last_offline_at == feed.succeeded_at else "unverified"
+
+
+def overview(db, p):
+    require_view(db, p)
+    feeds = feed_map(db)
+    as_of = utcnow()
+    by_region = {}
+    pending = 0
+    active = db.scalars(select(HikvisionIncident).where(HikvisionIncident.recovered_at.is_(None)))
+    for row in active:
+        if incident_status(row, feeds.get(row.kind)) == "offline":
+            by_region.setdefault(row.region or "未分配区域", Counter())[row.kind] += 1
+        else:
+            pending += 1
+    recording = feeds.get("unrecorded")
+    if recording:
+        for row in recording.records:
+            by_region.setdefault(row["region"] or "未分配区域", Counter())["unrecorded"] += 1
+    regions = [{"name": region, **{kind: counts[kind] for kind in LABELS}}
+               for region, counts in sorted(by_region.items(), key=lambda entry: (-sum(entry[1].values()), entry[0]))[:8]]
+    history_count = db.scalar(select(func.count()).select_from(HikvisionIncident))
+    may_manage = can_manage(db, p)
+    return {
+        "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
+        "regions": regions, "pending": pending, "history_count": history_count,
+        "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
+        "can_manage": may_manage,
+    }
+
+
+def detail(db, p, tab, kind, keyword, page, size):
+    require_view(db, p)
+    feeds = feed_map(db)
+    if tab == "unrecorded":
+        feed = feeds.get("unrecorded")
+        items = feed.records if feed else []
+        if keyword:
+            items = [row for row in items if any(keyword.casefold() in row[key].casefold()
+                                                for key in ("name", "region", "asset_code", "ip"))]
+        items = sorted(items, key=lambda row: (row["region"], row["name"], row["asset_code"]))
+        return page_data(items[(page - 1) * size:page * size], len(items), page, size)
+    query = select(HikvisionIncident)
+    if tab == "current":
+        query = query.where(HikvisionIncident.recovered_at.is_(None))
+    if kind:
+        query = query.where(HikvisionIncident.kind == kind)
+    if keyword:
+        query = query.where(or_(*(field.icontains(keyword, autoescape=True) for field in (
+            HikvisionIncident.name, HikvisionIncident.region, HikvisionIncident.asset_code, HikvisionIncident.ip))))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
+                     .offset((page - 1) * size).limit(size))
+    return page_data([{
+        "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
+        "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
+        "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
+        "status": incident_status(row, feeds.get(row.kind)),
+    } for row in rows], total, page, size)

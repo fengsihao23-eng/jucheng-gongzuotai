@@ -1,0 +1,15 @@
+[Unit]
+Description=Collect authorized Hikvision patrol status for the Jucheng workbench
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=/etc/jucheng-hikvision/portal.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/jucheng/deploy
+RuntimeDirectory=jucheng-hikvision
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/bin/bash /opt/jucheng/deploy/hikvision/collect.sh
+TimeoutStartSec=150

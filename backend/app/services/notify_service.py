@@ -167,9 +167,13 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
             db.flush()
             return
     from app.services.record_followups import NOTICE as RECORD_FOLLOWUP, eligible_notice as record_followup_eligible
+    from app.services import hikvision_monitor
 
     allowed = []
     for r in rows:
+        if r.msg_type == hikvision_monitor.NOTICE and not hikvision_monitor.eligible_notice(db, by_user.get(r.user_id), r):
+            r.send_status, r.error_msg, r.retry_count = 2, "巡检参与人或工作台权限已变化", MAX_RETRY
+            continue
         if r.msg_type == RECORD_FOLLOWUP and not record_followup_eligible(db, build_principal(by_user[r.user_id]), r):
             r.send_status, r.error_msg, r.retry_count = 2, "留言接收人或记录访问权限已变化", MAX_RETRY
             continue
@@ -180,7 +184,9 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
         return
     # 同一内容批量发送（企微 touser 支持 | 分隔，最多 1000 人）
     groups: dict[tuple, list[SysNotify]] = {}
-    card_types = OPS_TYPES | COLLECTION_TYPES | set(project_checks) | {REMINDER_TYPE, OWNER_NOTICE, vehicle_notices.NOTICE}
+    card_types = OPS_TYPES | COLLECTION_TYPES | set(project_checks) | {
+        REMINDER_TYPE, OWNER_NOTICE, vehicle_notices.NOTICE, hikvision_monitor.NOTICE,
+    }
     for r in rows:
         # 带业务入口的提醒在首次投递和重试中使用同一格式。
         delivery_type = "textcard" if (r.msg_type in card_types or r.msg_type == RECORD_FOLLOWUP) and r.link else msg_type

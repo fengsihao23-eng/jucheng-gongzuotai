@@ -39,7 +39,10 @@ export const MENU_GROUPS = [
     title: '部门场景',
     items: [
       { key: 'tender', path: '/tender', label: '标书助手' },
-      { key: 'technical_orders', path: '/technical-orders', label: '技术部工单' },
+      {
+        key: 'technical_orders', path: '/technical-orders', label: '技术部工单',
+        children: [{ key: 'technical_orders', path: '/technical-orders/hikvision', label: '海康视频巡检' }],
+      },
       // 客服部是不可点击的分组标签（同「部门场景」标题），不挂页面链接；
       // children 由 MainLayout 缩进展示、始终展开，权限配置页只读取本层 key/label。
       {
