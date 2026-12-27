@@ -175,30 +175,40 @@ async function runCompile(target) {
   try {
     const res = await api.post('/kb-wiki/compile', {
       title: target.title || '',
-      content: String(target.content || '').slice(0, 20000),
-      source_type: target.sourceType || 'reply',
-      task_id: target.taskId || null,
-      session_id: target.sessionId || null,
-      artifact_id: target.artifactId || null,
+      raw_text: String(target.content || '').slice(0, 20000),
+      source_task_id: target.taskId || '',
+      source_session_id: target.sessionId || '',
       category: target.category || '',
     }, { silent: true, timeout: 45000 })
 
     const compiled = res?.draft || res || {}
-    const content = compiled.content || compiled.markdown || compiled.body || ''
-    if (!content && !compiled.title) throw new Error('empty')
+    const content = compiled.content_md || compiled.content || compiled.markdown || compiled.body || ''
+    if (!content && !compiled.title) throw new Error('编译返回内容为空')
     draft.title = compiled.title || target.title || '小聚沉淀词条'
     draft.category = compiled.category || target.category || '工作沉淀'
     draft.summary = compiled.summary || ''
     draft.content = content || String(target.content || '')
     draft.tags = Array.isArray(compiled.tags) ? [...compiled.tags] : []
     const links = Array.isArray(compiled.wikilinks || compiled.links)
-      ? (compiled.wikilinks || compiled.links).map(x => typeof x === 'string' ? x : (x.title || x.target || '')).filter(Boolean)
+      ? (compiled.wikilinks || compiled.links).map(x => typeof x === 'string' ? x : (x.title || x.target_title || x.target || '')).filter(Boolean)
       : extractWikiLinks(draft.content)
     draft.wikilinks = [...new Set(links)]
-  } catch {
+  } catch (err) {
+    // 隐私拦截或权限拒绝必须明确告知用户，绝不跳过安全校验走本地兜底
+    if ([40001, 40301].includes(err?.code)) {
+      draft.title = target.title || ''
+      draft.summary = ''
+      draft.content = ''
+      draft.tags = []
+      draft.wikilinks = []
+      fallbackNotice.value = err.message || '当前内容触发知识库隐私或权限拦截，请清理敏感信息后再试。'
+      return
+    }
     const local = buildLocalDraft(target)
     Object.assign(draft, local)
-    fallbackNotice.value = '已按当前内容整理为结构化 Wiki 草稿（后端自动编译服务未启用时自动本地整理）。确认后将走标准确认单或知识库页面录入。'
+    fallbackNotice.value = err?.message
+      ? `自动编译暂未完成（${err.message}），已先按原文整理为本地草稿，核对后可走确认单入库。`
+      : '已按当前内容整理为结构化 Wiki 草稿，确认后将走标准确认单或知识库页面录入。'
   } finally {
     compiling.value = false
   }

@@ -104,17 +104,19 @@ async function add() {
   if (!cleanTrigger || !form.prompt.trim()) return
   submitting.value = true
   try {
-    const res = await createTemplate({
+    await createTemplate({
       trigger: '/' + cleanTrigger,
       title: form.title.trim() || cleanTrigger,
       category: form.category.trim() || '我的',
       prompt: form.prompt.trim(),
       business_enabled: form.business_enabled,
     })
-    ElMessage.success(res.remote ? '已保存快捷指令' : '已在本机保存快捷指令')
+    ElMessage.success('已保存快捷指令')
     form.trigger = ''
     form.title = ''
     form.prompt = ''
+  } catch (err) {
+    ElMessage.warning(err?.message || '保存快捷指令失败，请检查指令名是否重复或格式是否合法')
   } finally {
     submitting.value = false
   }
@@ -124,9 +126,13 @@ async function remove(item) {
   try {
     await ElMessageBox.confirm(`确定删除快捷指令「${item.trigger}」？`, '删除快捷指令', { type: 'warning' })
   } catch { return }
-  const ok = await deleteTemplate(item)
-  if (ok) ElMessage.success('已删除')
-  else ElMessage.warning('删除失败，请稍后重试')
+  try {
+    const ok = await deleteTemplate(item)
+    if (ok) ElMessage.success('已删除')
+    else ElMessage.warning('内置指令不可删除')
+  } catch (err) {
+    ElMessage.warning(err?.message || '删除失败，请稍后重试')
+  }
 }
 </script>
 

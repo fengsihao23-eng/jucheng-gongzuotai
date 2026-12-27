@@ -27,12 +27,60 @@ _PRIVATE_HEADERS = {"Cache-Control": "private, no-store"}
 
 
 # ============================================================ 请求体模型
+_MEMORY_CAT_ALIASES = {
+    "project": "focus_project",
+    "projects": "focus_project",
+    "focus": "focus_project",
+    "reporting": "report_style",
+    "report": "report_style",
+    "style": "preference",
+    "habit": "preference",
+    "term": "terminology",
+    "glossary": "terminology",
+    "process": "workflow",
+}
+
+
+def _normalize_memory_category(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    return _MEMORY_CAT_ALIASES.get(s.lower(), s)
+
+
+def _derive_memory_key(content: str, category: str) -> str:
+    first_line = next((ln.strip() for ln in str(content or "").splitlines() if ln.strip()), "")
+    clean = first_line.lstrip("-*#•· ").strip()
+    if clean:
+        for sep in ("：", ":", "。", "；", ";", "，", ","):
+            if sep in clean[:28]:
+                head = clean.split(sep, 1)[0].strip()
+                if 2 <= len(head) <= 28:
+                    return head[: xiaoju_memory.MAX_KEY_LENGTH]
+        return clean[:24].rstrip("，,。；;：:") or "个人工作偏好"
+    return xiaoju_memory.MEMORY_CATEGORY_LABELS.get(category, "个人工作偏好")
+
+
 class WikiCompileIn(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     title: str = Field(default="", max_length=200)
     category: str = Field(default="", max_length=32)
-    raw_text: str = Field(default="", max_length=100_000)
-    source_session_id: str = Field(default="", max_length=64)
-    source_task_id: str = Field(default="", max_length=64)
+    raw_text: str = Field(
+        default="",
+        max_length=100_000,
+        validation_alias=AliasChoices("raw_text", "content"),
+    )
+    source_session_id: str | None = Field(
+        default="",
+        max_length=64,
+        validation_alias=AliasChoices("source_session_id", "session_id"),
+    )
+    source_task_id: str | None = Field(
+        default="",
+        max_length=64,
+        validation_alias=AliasChoices("source_task_id", "task_id"),
+    )
 
 
 class WikiLintIn(BaseModel):
@@ -42,15 +90,14 @@ class WikiLintIn(BaseModel):
 class MemoryUpsertIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    mem_key: str = Field(
-        ...,
-        min_length=1,
+    mem_key: str | None = Field(
+        default=None,
         max_length=xiaoju_memory.MAX_KEY_LENGTH,
-        validation_alias=AliasChoices("mem_key", "key"),
+        validation_alias=AliasChoices("mem_key", "key", "title"),
     )
     content: str = Field(..., min_length=1, max_length=xiaoju_memory.MAX_CONTENT_LENGTH)
     category: str = Field(default="preference", max_length=32)
-    pinned: bool = False
+    pinned: bool = Field(default=False, validation_alias=AliasChoices("pinned", "is_pinned"))
     source: str = Field(default="manual", max_length=32)
 
 
@@ -61,11 +108,11 @@ class MemoryPatchIn(BaseModel):
         default=None,
         min_length=1,
         max_length=xiaoju_memory.MAX_KEY_LENGTH,
-        validation_alias=AliasChoices("mem_key", "key"),
+        validation_alias=AliasChoices("mem_key", "key", "title"),
     )
     content: str | None = Field(default=None, min_length=1, max_length=xiaoju_memory.MAX_CONTENT_LENGTH)
     category: str | None = Field(default=None, max_length=32)
-    pinned: bool | None = None
+    pinned: bool | None = Field(default=None, validation_alias=AliasChoices("pinned", "is_pinned"))
 
 
 # ============================================================ U13 知识图谱 Wiki 端点
@@ -110,8 +157,8 @@ def compile_draft(
         title=body.title,
         category=body.category,
         raw_text=body.raw_text,
-        source_session_id=body.source_session_id,
-        source_task_id=body.source_task_id,
+        source_session_id=body.source_session_id or "",
+        source_task_id=body.source_task_id or "",
     )
     return ok(result, headers=_PRIVATE_HEADERS)
 
@@ -155,12 +202,14 @@ def save_user_memory(
     db: Session = Depends(get_db),
 ):
     """新增或按 mem_key 更新当前登录用户的一条长期工作记忆。"""
+    norm_cat = _normalize_memory_category(body.category) or "preference"
+    resolved_key = (body.mem_key or "").strip() or _derive_memory_key(body.content, norm_cat)
     item = xiaoju_memory.upsert_memory(
         db,
         p.id,
-        key=body.mem_key,
+        key=resolved_key,
         content=body.content,
-        category=body.category,
+        category=norm_cat,
         pinned=body.pinned,
         source=body.source,
     )
@@ -193,12 +242,13 @@ def patch_user_memory(
     row = db.get(XiaoJuUserMemory, memory_id)
     if row is None or row.user_id != p.id:
         raise not_found("工作记忆")
+    norm_cat = _normalize_memory_category(body.category) if body.category is not None else row.category
     item = xiaoju_memory.upsert_memory(
         db,
         p.id,
         key=body.mem_key if body.mem_key is not None else row.mem_key,
         content=body.content if body.content is not None else row.content,
-        category=body.category if body.category is not None else row.category,
+        category=norm_cat or "preference",
         pinned=body.pinned if body.pinned is not None else row.pinned,
         source=row.source or "manual",
     )

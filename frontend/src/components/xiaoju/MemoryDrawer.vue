@@ -68,16 +68,22 @@
           <button type="button" class="ed-close" aria-label="关闭编辑" @click="editing = false">×</button>
         </div>
         <div class="ed-row">
-          <el-select v-model="form.category" size="small" style="width: 150px">
+          <el-select v-model="form.category" size="small" style="width: 140px">
             <el-option v-for="c in CATEGORIES" :key="c.key" :value="c.key" :label="c.label" />
           </el-select>
           <el-checkbox v-model="form.pinned">置顶优先参考</el-checkbox>
         </div>
         <el-input
+          v-model="form.mem_key"
+          size="small"
+          maxlength="80"
+          placeholder="记忆主题标题（如：周报汇报口径、重点关注项目；留空将自动从正文提炼）"
+        />
+        <el-input
           v-model="form.content"
           type="textarea"
           :rows="3"
-          maxlength="600"
+          maxlength="500"
           show-word-limit
           placeholder="例如：汇报金额统一保留两位小数并使用万元单位；重点关注南沙智慧校园项目回款进度。"
         />
@@ -99,6 +105,7 @@
         >
           <div class="mem-top">
             <StatusPill :text="catLabel(item.category)" tone="brand" />
+            <b v-if="item.mem_key" class="mem-key">{{ item.mem_key }}</b>
             <span v-if="item.pinned" class="pin-badge">已置顶</span>
             <span v-if="item.source_label" class="mem-src">{{ item.source_label }}</span>
             <span class="sp" />
@@ -159,10 +166,10 @@ import { datetime as formatTime } from '@/utils/format'
 
 const CATEGORIES = [
   { key: 'preference', label: '工作偏好', aliases: ['工作偏好', 'style', 'habit'] },
-  { key: 'project', label: '关注项目', aliases: ['关注项目', 'projects', 'focus'] },
-  { key: 'reporting', label: '汇报口径', aliases: ['汇报口径', 'report', 'metric'] },
-  { key: 'terminology', label: '术语', aliases: ['术语', 'term', 'glossary'] },
-  { key: 'workflow', label: '流程', aliases: ['流程', 'process', 'rule'] },
+  { key: 'focus_project', label: '关注项目', aliases: ['关注项目', 'project', 'projects', 'focus'] },
+  { key: 'report_style', label: '汇报风格', aliases: ['汇报风格', '汇报口径', 'reporting', 'report', 'metric'] },
+  { key: 'terminology', label: '常用术语', aliases: ['常用术语', '术语', 'term', 'glossary'] },
+  { key: 'workflow', label: '工作流程', aliases: ['工作流程', '流程', 'process', 'rule'] },
 ]
 
 const props = defineProps({
@@ -188,7 +195,7 @@ const memories = ref([])
 const activeCat = ref('')
 const keyword = ref('')
 const editing = ref(false)
-const form = reactive({ id: null, category: 'preference', content: '', pinned: false })
+const form = reactive({ id: null, mem_key: '', category: 'preference', content: '', pinned: false })
 
 function normalizeCategory(raw) {
   const s = String(raw || '').trim().toLowerCase()
@@ -203,10 +210,11 @@ function catLabel(key) {
 function normalizeItem(raw, idx = 0) {
   return {
     id: raw.id ?? raw.memory_id ?? `m-${idx}`,
+    mem_key: raw.mem_key || raw.key || '',
     category: normalizeCategory(raw.category || raw.kind || raw.type),
     content: raw.content || raw.text || raw.value || '',
     pinned: Boolean(raw.pinned || raw.is_pinned),
-    source_label: raw.source === 'auto' ? '对话自动沉淀' : raw.source === 'manual' ? '手动添加' : (raw.source_label || ''),
+    source_label: ['auto', 'assistant'].includes(raw.source) ? '对话自动沉淀' : raw.source === 'manual' ? '手动添加' : (raw.source_label || ''),
     created_at: raw.created_at || '',
     updated_at: raw.updated_at || '',
   }
@@ -219,7 +227,7 @@ const filteredList = computed(() => {
   return [...memories.value]
     .filter((m) => {
       if (activeCat.value && m.category !== activeCat.value) return false
-      if (kw && !m.content.toLowerCase().includes(kw) && !catLabel(m.category).toLowerCase().includes(kw)) return false
+      if (kw && !m.content.toLowerCase().includes(kw) && !(m.mem_key || '').toLowerCase().includes(kw) && !catLabel(m.category).toLowerCase().includes(kw)) return false
       return true
     })
     .sort((a, b) => Number(b.pinned) - Number(a.pinned))
@@ -232,9 +240,9 @@ async function loadMemories() {
     const res = await api.get('/assistant/memory', null, { silent: true })
     const list = Array.isArray(res) ? res : (res?.items || res?.memories || [])
     memories.value = list.map((item, idx) => normalizeItem(item, idx)).filter(m => m.content)
-  } catch {
+  } catch (err) {
     memories.value = []
-    serviceNotice.value = '个人长期记忆服务暂未启用，您仍可随时切换顶部开关；后端就绪后将自动同步。'
+    serviceNotice.value = err?.message || '读取个人长期记忆失败，请稍后重试。'
   } finally {
     loading.value = false
   }
@@ -243,11 +251,13 @@ async function loadMemories() {
 function openEditor(item) {
   if (item) {
     form.id = item.id
+    form.mem_key = item.mem_key || ''
     form.category = item.category
     form.content = item.content
     form.pinned = Boolean(item.pinned)
   } else {
     form.id = null
+    form.mem_key = ''
     form.category = activeCat.value || 'preference'
     form.content = ''
     form.pinned = false
@@ -255,24 +265,25 @@ function openEditor(item) {
   editing.value = true
 }
 
+function deriveKey(text) {
+  const first = String(text || '').split(/\n+/)[0]?.trim() || ''
+  return first.replace(/^[-*#•·\s]+/, '').slice(0, 24) || catLabel(form.category)
+}
+
 async function saveMemory() {
   const content = form.content.trim()
   if (!content || saving.value) return
+  const memKey = form.mem_key.trim() || deriveKey(content)
   saving.value = true
   try {
     const payload = {
-      id: form.id || undefined,
+      mem_key: memKey,
       category: form.category,
       content,
       pinned: form.pinned,
-      is_pinned: form.pinned,
     }
     if (form.id) {
-      try {
-        await api.patch(`/assistant/memory/${form.id}`, payload, { silent: true })
-      } catch {
-        await api.post('/assistant/memory', payload, { silent: true })
-      }
+      await api.patch(`/assistant/memory/${form.id}`, payload, { silent: true })
       ElMessage.success('记忆已更新')
     } else {
       await api.post('/assistant/memory', payload, { silent: true })
@@ -282,7 +293,7 @@ async function saveMemory() {
     await loadMemories()
     emit('changed', memories.value.length)
   } catch (err) {
-    ElMessage.warning(err?.message || '暂无法保存记忆，请稍后重试')
+    ElMessage.warning(err?.message || '暂无法保存记忆，请检查内容后重试')
   } finally {
     saving.value = false
   }
@@ -291,12 +302,7 @@ async function saveMemory() {
 async function togglePin(item) {
   const nextPinned = !item.pinned
   try {
-    const payload = { id: item.id, category: item.category, content: item.content, pinned: nextPinned, is_pinned: nextPinned }
-    try {
-      await api.patch(`/assistant/memory/${item.id}`, payload, { silent: true })
-    } catch {
-      await api.post('/assistant/memory', payload, { silent: true })
-    }
+    await api.patch(`/assistant/memory/${item.id}`, { pinned: nextPinned }, { silent: true })
     item.pinned = nextPinned
     ElMessage.success(nextPinned ? '已置顶' : '已取消置顶')
   } catch (err) {
@@ -424,8 +430,18 @@ async function clearAll() {
 .mem-top {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 6px;
+}
+.mem-key {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--jc-ink);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pin-badge {
   padding: 1px 6px;

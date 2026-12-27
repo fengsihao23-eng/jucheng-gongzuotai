@@ -90,6 +90,15 @@ def classify_error(state: str, message: str = "", error: str = "") -> str | None
     return "model_error"
 
 
+_META_WRAPPER_TOOLS = frozenset({
+    "list_business_capabilities",
+    "describe_business_operation",
+    "execute_business_operation",
+    "read_business_result",
+    "read_business_action",
+})
+
+
 def _extract_operations(task: dict[str, Any]) -> list[str]:
     ops: list[str] = []
     seen: set[str] = set()
@@ -106,11 +115,15 @@ def _extract_operations(task: dict[str, Any]) -> list[str]:
     for action in task.get("business_actions") or []:
         if isinstance(action, dict):
             push(action.get("operation_id"))
-    for step in task.get("steps") or []:
-        if isinstance(step, dict):
-            push(step.get("operation_id") or step.get("tool"))
     for op in task.get("operations") or []:
         push(op)
+    has_concrete = bool(ops)
+    for step in task.get("steps") or []:
+        if isinstance(step, dict):
+            name = step.get("operation_id") or step.get("tool")
+            if has_concrete and name in _META_WRAPPER_TOOLS:
+                continue
+            push(name)
     return ops[:50]
 
 
@@ -405,6 +418,7 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
     for model_id, items in sorted(model_buckets.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         cnt = len(items)
         ok_cnt = sum(1 for x in items if x.state == "succeeded")
+        eff_ok_cnt = sum(1 for x in items if x.state in {"succeeded", "awaiting_confirmation"})
         m_in = sum(int(x.input_tokens or 0) for x in items)
         m_out = sum(int(x.output_tokens or 0) for x in items)
         m_cost = round(sum(float(x.est_cost_cny or 0.0) for x in items), 4)
@@ -412,28 +426,46 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
             "model": model_id,
             "model_name": "确定性快路径" if model_id == "fastpath/rule" else _model_display_name(model_id),
             "tasks": cnt,
+            "calls": cnt,
             "succeeded": ok_cnt,
             "success_rate": round(ok_cnt / cnt, 4) if cnt else 0.0,
+            "effective_success_rate": round(eff_ok_cnt / cnt, 4) if cnt else 0.0,
             "avg_latency_ms": round(sum(int(x.latency_ms or 0) for x in items) / cnt) if cnt else 0,
             "p95_latency_ms": _percentile([int(x.latency_ms or 0) for x in items], 0.95),
             "input_tokens": m_in,
             "output_tokens": m_out,
             "total_tokens": m_in + m_out,
             "est_cost_cny": m_cost,
+            "cost_cny": m_cost,
         })
 
-    # 高频业务能力 TOP20
+    # 高频业务能力 TOP20（已记录具体业务能力时自动剔除底层元工具，聚焦真实业务能力）
     op_counter: Counter[str] = Counter()
+    op_ok_counter: Counter[str] = Counter()
     for e in events:
         try:
             ops = json.loads(e.operations_json or "[]")
             if isinstance(ops, list):
-                for op in ops:
-                    if isinstance(op, str) and op.strip():
-                        op_counter[op.strip()] += 1
+                cleaned_ops = [op.strip() for op in ops if isinstance(op, str) and op.strip()]
+                concrete_ops = [op for op in cleaned_ops if op not in _META_WRAPPER_TOOLS]
+                chosen = concrete_ops if concrete_ops else cleaned_ops
+                is_ok = e.state in {"succeeded", "awaiting_confirmation"}
+                for op in chosen:
+                    op_counter[op] += 1
+                    if is_ok:
+                        op_ok_counter[op] += 1
         except ValueError:
             continue
-    top_operations = [{"operation": op, "count": cnt} for op, cnt in op_counter.most_common(20)]
+    top_operations = [
+        {
+            "operation": op,
+            "operation_id": op,
+            "count": cnt,
+            "calls": cnt,
+            "success_rate": round(op_ok_counter[op] / cnt, 4) if cnt else 0.0,
+        }
+        for op, cnt in op_counter.most_common(20)
+    ]
 
     # 每日趋势（Asia/Shanghai 时区，连续日期补零）
     day_buckets: dict[str, list[XiaojuTelemetryEvent]] = defaultdict(list)
@@ -446,11 +478,14 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
     for d in day_keys:
         items = day_buckets.get(d, [])
         cnt = len(items)
+        succ_n = sum(1 for x in items if x.state == "succeeded")
+        eff_succ_n = sum(1 for x in items if x.state in {"succeeded", "awaiting_confirmation"})
         daily_trend.append({
             "date": d,
             "tasks": cnt,
-            "succeeded": sum(1 for x in items if x.state == "succeeded"),
+            "succeeded": succ_n,
             "failed": sum(1 for x in items if x.state == "failed"),
+            "success_rate": round(eff_succ_n / cnt, 4) if cnt else 0.0,
             "avg_latency_ms": round(sum(int(x.latency_ms or 0) for x in items) / cnt) if cnt else 0,
             "total_tokens": sum(int(x.input_tokens or 0) + int(x.output_tokens or 0) for x in items),
             "est_cost_cny": round(sum(float(x.est_cost_cny or 0.0) for x in items), 4),
@@ -483,14 +518,18 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
     chain_summary = audit_chain.verify_audit_chain(db, limit=1000)
 
     total_tokens_sum = total_input_tokens + total_output_tokens
+    effective_success_rate = round((succeeded_tasks + awaiting_tasks) / total_tasks, 4) if total_tasks else 0.0
     summary_view = {
         "total_tasks": total_tasks,
         "succeeded_tasks": succeeded_tasks,
+        "awaiting_confirmation_tasks": awaiting_tasks,
         "failed_tasks": failed_tasks,
         "success_rate": success_rate,
+        "effective_success_rate": effective_success_rate,
         "avg_latency_ms": avg_latency_ms,
         "p95_latency_ms": p95_latency_ms,
         "fastpath_rate": fastpath_hit_rate,
+        "fast_path_rate": fastpath_hit_rate,
         "fastpath_hit_rate": fastpath_hit_rate,
         "fallback_rate": fallback_rate,
         "confirm_accept_rate": confirm_stats.get("accept_rate", 0.0),
@@ -500,11 +539,14 @@ def build_governance_overview(db: Session, days: int = 30) -> dict[str, Any]:
         "total_output_tokens": total_output_tokens,
         "total_tokens": total_tokens_sum,
         "est_cost_cny": total_cost_cny,
+        "estimated_cost_cny": total_cost_cny,
+        "cost_cny": total_cost_cny,
         "active_users": active_users,
     }
 
     return {
         "days": days,
+        "generated_at": current_local.isoformat(),
         "summary": summary_view,
         "total_tasks": total_tasks,
         "succeeded_tasks": succeeded_tasks,

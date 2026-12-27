@@ -17,7 +17,24 @@ from app.core.timeutil import utcnow
 from app.models.ext_xiaoju_wiki_memory import XiaoJuUserMemory
 from app.services import kb_privacy
 from app.services.assistant_service import SECRET_PATTERN
-from app.services.xiaoju_tools import redact, spec
+
+
+def _spec(name: str, description: str, properties=None, required=None) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": properties or {},
+            "required": required or [],
+            "additionalProperties": False,
+        },
+    }
+
+
+def redact(text: str) -> str:
+    from app.services.xiaoju_tools import redact as _redact
+    return _redact(text)
 
 MEMORY_CATEGORIES: tuple[str, ...] = (
     "preference",
@@ -345,7 +362,7 @@ def build_memory_prompt(db: Session, user_id: int, max_chars: int = 1200) -> str
 
 # ---------- 小聚工具规范与执行器 ----------
 MEMORY_TOOL_SPECS = [
-    spec(
+    _spec(
         "read_my_memory",
         "读取当前登录用户本人的长期工作记忆（工作偏好、关注项目、汇报风格、常用术语、工作流程）。"
         "仅限读取本人记录，仅供参考，绝不覆盖账号权限与实时业务查询结果。",
@@ -363,7 +380,7 @@ MEMORY_TOOL_SPECS = [
         },
         [],
     ),
-    spec(
+    _spec(
         "save_my_memory",
         "保存或更新当前登录用户本人的长期工作记忆（例如汇报风格、重点关注项目、常用术语或工作流程偏好）。"
         "严禁保存密钥、口令、身份证号、银行卡号、薪资明细等任何敏感信息。",

@@ -11,19 +11,41 @@
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+import hashlib
 import json
+import logging
 import re
 import unicodedata
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.response import BizError, bad_request, forbidden, not_found
 from app.core.timeutil import utcnow
 from app.integration import llm
 from app.models import KbCategory, KbDocument
+from app.models.ext_xiaoju_wiki_memory import KbWikiLinkCache
 from app.services import kb_privacy, kb_scope, kb_service
-from app.services.xiaoju_tools import redact, spec
+
+_log = logging.getLogger("kb.wiki")
+
+
+def _spec(name: str, description: str, properties=None, required=None) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": properties or {},
+            "required": required or [],
+            "additionalProperties": False,
+        },
+    }
+
+
+def redact(text: str) -> str:
+    from app.services.xiaoju_tools import redact as _redact
+    return _redact(text)
 
 _WIKI_LINK_RE = re.compile(r"(?<!\\)\[\[([^\[\]\r\n]{1,240})\]\]")
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
@@ -222,9 +244,76 @@ def _excerpt_for_link(text: str, target_norm: str, radius: int = 60) -> str:
     return ""
 
 
+def _doc_links_cached(db: Session, visible_docs: list[KbDocument]) -> dict[int, list[str]]:
+    """通过 kb_wiki_link_cache 按 (doc_id, content_sha256) 增量缓存单文档原始 [[出链]]。
+
+    安全铁律：仅缓存单文档自身解析出的原始标题字符串，绝不缓存跨文档解析结果，
+    保证每次图谱与反链查询仍 100% 按当前用户实时权限解析。
+    """
+    if not visible_docs:
+        return {}
+    doc_ids = [d.id for d in visible_docs]
+    hashes: dict[int, str] = {}
+    texts: dict[int, str] = {}
+    for d in visible_docs:
+        src = _doc_source_text(d)
+        texts[d.id] = src
+        hashes[d.id] = hashlib.sha256(src.encode("utf-8")).hexdigest()
+
+    cached_by_doc: dict[int, list[KbWikiLinkCache]] = defaultdict(list)
+    cache_available = True
+    try:
+        with db.begin_nested():
+            rows = db.scalars(
+                select(KbWikiLinkCache)
+                .where(KbWikiLinkCache.doc_id.in_(doc_ids))
+                .order_by(KbWikiLinkCache.id.asc())
+            ).all()
+            for r in rows:
+                cached_by_doc[r.doc_id].append(r)
+    except Exception:  # noqa: BLE001 表尚未初始化时优雅退回纯计算
+        cache_available = False
+
+    result: dict[int, list[str]] = {}
+    dirty_updates: list[tuple[int, str, list[str]]] = []
+    for d in visible_docs:
+        crows = cached_by_doc.get(d.id) or []
+        if cache_available and crows and all(r.content_sha256 == hashes[d.id] for r in crows):
+            # "__NONE__" 哨兵标记表示已扫描且该文档无 [[...]] 出链，避免无链文档每次重扫
+            result[d.id] = [r.target_title for r in crows if r.target_title != "__NONE__"]
+            continue
+        extracted = extract_wiki_links(texts[d.id])
+        result[d.id] = extracted
+        if cache_available:
+            dirty_updates.append((d.id, hashes[d.id], extracted))
+
+    if cache_available and dirty_updates:
+        try:
+            with db.begin_nested():
+                stale_ids = [doc_id for doc_id, _, _ in dirty_updates]
+                db.execute(delete(KbWikiLinkCache).where(KbWikiLinkCache.doc_id.in_(stale_ids)))
+                for doc_id, sha, links in dirty_updates:
+                    if not links:
+                        db.add(KbWikiLinkCache(doc_id=doc_id, target_title="__NONE__", content_sha256=sha))
+                    else:
+                        seen_t: set[str] = set()
+                        for target in links:
+                            t = target[:200]
+                            if t in seen_t:
+                                continue
+                            seen_t.add(t)
+                            db.add(KbWikiLinkCache(doc_id=doc_id, target_title=t, content_sha256=sha))
+                db.flush()
+            db.commit()
+        except Exception:  # noqa: BLE001 缓存写入失败不阻断只读图谱查询
+            _log.debug("kb_wiki_link_cache refresh skipped", exc_info=True)
+    return result
+
+
 def _compute_graph_data(db: Session, visible_docs: list[KbDocument]) -> dict:
     """基于已通过权限校验的可见文档集合构建完整图谱与断链明细。"""
     title_index = _build_title_index(visible_docs)
+    links_by_doc = _doc_links_cached(db, visible_docs)
     in_degree: dict[int, int] = {d.id: 0 for d in visible_docs}
     out_degree: dict[int, int] = {d.id: 0 for d in visible_docs}
     broken_per_doc: dict[int, int] = {d.id: 0 for d in visible_docs}
@@ -237,7 +326,7 @@ def _compute_graph_data(db: Session, visible_docs: list[KbDocument]) -> dict:
 
     for doc in visible_docs:
         categories[doc.category] = categories.get(doc.category, 0) + 1
-        links = extract_wiki_links(_doc_source_text(doc))
+        links = links_by_doc.get(doc.id, [])
         for raw_target in links:
             target_norm = _normalize_title(raw_target)
             target_doc = title_index.get(target_norm)
@@ -980,7 +1069,7 @@ def lint_wiki(db: Session, principal, stale_days: int = 180) -> dict:
 
 # ---------- 小聚工具规范与执行器 ----------
 WIKI_TOOL_SPECS = [
-    spec(
+    _spec(
         "kb_wiki_graph",
         "构建当前账号有权查看的企业知识库双向链接图谱（nodes、edges 与统计指标）。"
         "严格遵循知识库组织与私密权限隔离，不暴露任何无权文档。",
@@ -998,7 +1087,7 @@ WIKI_TOOL_SPECS = [
         },
         [],
     ),
-    spec(
+    _spec(
         "kb_wiki_lint",
         "对当前账号有权查看的知识库执行健康体检，输出健康分（0-100）、孤岛文档、悬空 [[断链]]、"
         "超期未更新文档、重名/相似标题预警以及新词条补充建议。",
@@ -1013,7 +1102,7 @@ WIKI_TOOL_SPECS = [
         },
         [],
     ),
-    spec(
+    _spec(
         "kb_wiki_compile_draft",
         "将原始素材、复盘笔记或当前用户本人的对话/任务洞察编译为带 [[已有可见词条]] 双向链接的结构化 Markdown 知识词条草稿。"
         "本工具只返回待确认草稿（requires_confirmation=True），绝不直接写库；用户确认入库时请调用 kb.create_entry 确认卡。",

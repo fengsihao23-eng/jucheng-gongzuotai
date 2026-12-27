@@ -404,8 +404,8 @@ const nodeById = computed(() => new Map(nodes.value.map(n => [n.id, n])))
 const linkedCount = computed(() => nodes.value.filter(n => !n.isOrphan).length)
 
 const stats = computed(() => ({
-  nodeCount: apiStats.value?.total_nodes ?? apiStats.value?.nodes ?? apiStats.value?.doc_count ?? nodes.value.length,
-  edgeCount: apiStats.value?.total_edges ?? apiStats.value?.edges ?? apiStats.value?.link_count ?? normalizedEdges.value.length,
+  nodeCount: apiStats.value?.total_docs ?? apiStats.value?.total_nodes ?? apiStats.value?.nodes ?? apiStats.value?.doc_count ?? nodes.value.length,
+  edgeCount: apiStats.value?.resolved_links ?? apiStats.value?.total_edges ?? apiStats.value?.edges ?? apiStats.value?.link_count ?? normalizedEdges.value.length,
   orphanCount: apiStats.value?.orphan_count ?? apiStats.value?.orphans ?? nodes.value.filter(n => n.isOrphan).length,
 }))
 
@@ -525,24 +525,40 @@ async function loadGraph() {
   }
 }
 
+function formatLintSummary(rawSummary, orphansLen, brokenLen, staleLen, dupLen) {
+  if (typeof rawSummary === 'string' && rawSummary.trim()) return rawSummary.trim()
+  if (rawSummary && typeof rawSummary === 'object') {
+    const total = Number(rawSummary.total_docs ?? 0)
+    const parts = [`本次共扫描 ${total} 篇有权可见文档`]
+    if (orphansLen) parts.push(`孤岛 ${orphansLen} 篇`)
+    if (brokenLen) parts.push(`悬空断链 ${brokenLen} 处`)
+    if (staleLen) parts.push(`陈旧 ${staleLen} 篇`)
+    if (dupLen) parts.push(`疑似重名 ${dupLen} 组`)
+    if (parts.length === 1) parts.push('各项结构指标均健康')
+    return parts.join(' · ') + '。'
+  }
+  return '已完成当前权限范围内知识词条的关联完整度与时效扫描。'
+}
+
 function normalizeLintReport(res) {
   const orphansRaw = res?.orphans || res?.orphan_docs || []
   const brokenRaw = res?.broken_links || res?.dangling_links || []
   const staleRaw = res?.stale_docs || res?.outdated_docs || []
+  const dupRaw = res?.duplicate_titles || []
   const suggestionsRaw = res?.suggestions || res?.recommendations || []
   const score = Number(res?.health_score ?? res?.score ?? 100)
   return {
     score: Number.isFinite(score) ? Math.round(score) : 100,
-    summary: res?.summary || '',
+    summary: formatLintSummary(res?.summary, orphansRaw.length, brokenRaw.length, staleRaw.length, dupRaw.length),
     orphans: orphansRaw.map(x => typeof x === 'string'
       ? { title: x, category: '', docId: null }
       : { title: x.title || x.name || '未命名文档', category: x.category || '', docId: x.doc_id ?? x.id ?? null }),
     brokenLinks: brokenRaw.map(x => typeof x === 'string'
       ? { target: x, source: '' }
-      : { target: x.target || x.missing || x.link || '', source: x.source_title || x.source || x.doc_title || '' }),
+      : { target: x.target_title || x.target || x.missing || x.link || '', source: x.source_title || x.source || x.doc_title || '' }),
     staleDocs: staleRaw.map(x => typeof x === 'string'
       ? { title: x, days: null, updatedAt: '', docId: null }
-      : { title: x.title || x.name || '未命名文档', days: x.days_stale ?? x.days ?? null, updatedAt: x.updated_at || '', docId: x.doc_id ?? x.id ?? null }),
+      : { title: x.title || x.name || '未命名文档', days: x.days_since_update ?? x.days_stale ?? x.days ?? null, updatedAt: x.updated_at || '', docId: x.doc_id ?? x.id ?? null }),
     suggestions: suggestionsRaw.map(x => typeof x === 'string' ? x : (x.message || x.text || x.title || '')).filter(Boolean),
   }
 }
@@ -554,20 +570,9 @@ async function runLint(switchToTab = false) {
   try {
     const res = await api.post('/kb-wiki/lint', {}, { silent: true, timeout: 45000 })
     lintReport.value = normalizeLintReport(res)
-  } catch {
-    // 后端未开启时基于已拉取图谱做基础本地体检兜底，绝不白屏报错
-    const orphanNodes = nodes.value.filter(n => n.isOrphan)
-    const ratio = nodes.value.length ? 1 - orphanNodes.length / nodes.value.length : 1
-    lintReport.value = {
-      score: Math.round(60 + ratio * 40),
-      summary: '后端深度 Wiki 体检接口暂未就绪，已基于当前图谱节点给出基础连通度评估。',
-      orphans: orphanNodes.slice(0, 20).map(n => ({ title: n.title, category: n.category, docId: n.docId })),
-      brokenLinks: [],
-      staleDocs: [],
-      suggestions: orphanNodes.length
-        ? ['建议为孤岛词条补充 [[关联词条]] 双向链接，提高知识召回率。']
-        : ['暂无明显图谱结构问题。'],
-    }
+  } catch (err) {
+    lintReport.value = null
+    serviceNotice.value = err?.message || 'Wiki 健康体检执行失败，请稍后重试。'
   } finally {
     linting.value = false
   }

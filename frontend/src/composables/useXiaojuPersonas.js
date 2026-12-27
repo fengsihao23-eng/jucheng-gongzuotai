@@ -157,31 +157,55 @@ function normalizePersona(p, idx) {
   }
 }
 
+const CATEGORY_LABELS = {
+  daily: '日常',
+  finance: '财务',
+  report: '汇报',
+  risk: '风控',
+  tender: '招投标',
+  admin: '行政',
+  data: '数据',
+  knowledge: '知识',
+  ops: '巡检',
+  service: '客服',
+  hr: '人事',
+  custom: '我的',
+}
+
 function normalizeTemplate(t, idx) {
   const rawTrigger = String(t.trigger || t.command || t.slash || t.shortcut || '').trim()
   const trigger = rawTrigger ? (rawTrigger.startsWith('/') ? rawTrigger : '/' + rawTrigger) : `/模板${idx + 1}`
+  const isBuiltin = Boolean(t.builtin || t.is_builtin || t.is_system || t.scope === 'builtin' || String(t.id || '').startsWith('builtin:'))
+  const rawCat = String(t.category_label || CATEGORY_LABELS[String(t.category || '').toLowerCase()] || t.category || '').trim()
+  const category = rawCat || (isBuiltin ? '系统' : '我的')
   return {
     id: String(t.id ?? t.template_id ?? `tpl-${idx}`),
     trigger,
     title: t.title || t.name || trigger.slice(1),
-    category: t.category || (t.builtin || t.is_builtin ? '系统' : '我的'),
+    category,
     prompt: t.prompt || t.content || t.template || '',
-    business_enabled: Boolean(t.business_enabled),
+    persona_id: t.persona_id || '',
+    business_enabled: t.business_enabled !== undefined ? Boolean(t.business_enabled) : (t.category !== 'data'),
     web_search: Boolean(t.web_search),
-    builtin: Boolean(t.builtin || t.is_builtin || t.is_system),
+    builtin: isBuiltin,
+    deletable: t.deletable !== undefined ? Boolean(t.deletable) : !isBuiltin,
     localOnly: Boolean(t.localOnly),
   }
 }
 
 function mergeTemplates(remoteList) {
+  if (Array.isArray(remoteList) && remoteList.length) {
+    const map = new Map()
+    for (let i = 0; i < remoteList.length; i++) {
+      const norm = normalizeTemplate(remoteList[i], i)
+      map.set(norm.trigger, norm)
+    }
+    return [...map.values()]
+  }
   const map = new Map()
   for (const item of DEFAULT_SLASH_TEMPLATES) map.set(item.trigger, item)
   for (const item of readLocalTemplates()) {
     const norm = normalizeTemplate({ ...item, builtin: false, localOnly: true }, 0)
-    map.set(norm.trigger, norm)
-  }
-  for (let i = 0; i < (remoteList || []).length; i++) {
-    const norm = normalizeTemplate(remoteList[i], i)
     map.set(norm.trigger, norm)
   }
   return [...map.values()]
@@ -197,7 +221,7 @@ export function useXiaojuPersonas() {
       if (pList.length) {
         personas.value = pList.map(normalizePersona)
       }
-      const tList = res?.templates || res?.slash_commands || res?.prompt_templates || []
+      const tList = res?.slash_templates || res?.templates || res?.slash_commands || res?.prompt_templates || []
       templates.value = mergeTemplates(tList)
       remoteTemplatesSupported.value = true
       loaded.value = true
@@ -215,43 +239,29 @@ export function useXiaojuPersonas() {
     const trigger = String(input.trigger || '').trim()
     const formattedTrigger = trigger.startsWith('/') ? trigger : '/' + trigger
     const payload = {
-      trigger: formattedTrigger,
       command: formattedTrigger,
       title: String(input.title || formattedTrigger.slice(1)).trim(),
       category: String(input.category || '我的').trim(),
       prompt: String(input.prompt || '').trim(),
-      content: String(input.prompt || '').trim(),
-      business_enabled: Boolean(input.business_enabled),
+      scope: 'personal',
     }
-    try {
-      const created = await api.post('/assistant/personas/templates', payload, { silent: true })
-      const norm = normalizeTemplate({ ...payload, ...(created || {}), builtin: false }, templates.value.length)
-      templates.value = [norm, ...templates.value.filter(t => t.id !== norm.id && t.trigger !== norm.trigger)]
-      return { ok: true, remote: true, template: norm }
-    } catch {
-      const localItem = normalizeTemplate({ ...payload, id: 'local-' + Date.now(), builtin: false, localOnly: true }, templates.value.length)
-      const locals = [localItem, ...readLocalTemplates().filter(t => t.trigger !== localItem.trigger)]
-      writeLocalTemplates(locals)
-      templates.value = mergeTemplates(templates.value.filter(t => !t.localOnly && !t.builtin))
-      return { ok: true, remote: false, template: localItem }
-    }
+    const created = await api.post('/assistant/personas/templates', payload, { silent: true })
+    const norm = normalizeTemplate({ ...payload, ...(created || {}), business_enabled: Boolean(input.business_enabled), builtin: false }, templates.value.length)
+    templates.value = [norm, ...templates.value.filter(t => t.id !== norm.id && t.trigger !== norm.trigger)]
+    return { ok: true, remote: true, template: norm }
   }
 
   async function deleteTemplate(item) {
-    if (!item || item.builtin) return false
+    if (!item || item.builtin || item.deletable === false) return false
     if (item.localOnly || String(item.id).startsWith('local-')) {
       const locals = readLocalTemplates().filter(t => t.id !== item.id && t.trigger !== item.trigger)
       writeLocalTemplates(locals)
       templates.value = templates.value.filter(t => t.id !== item.id)
       return true
     }
-    try {
-      await api.del(`/assistant/personas/templates/${encodeURIComponent(item.id)}`, null, { silent: true })
-      templates.value = templates.value.filter(t => t.id !== item.id)
-      return true
-    } catch {
-      return false
-    }
+    await api.del(`/assistant/personas/templates/${encodeURIComponent(item.id)}`, null, { silent: true })
+    templates.value = templates.value.filter(t => t.id !== item.id)
+    return true
   }
 
   return {

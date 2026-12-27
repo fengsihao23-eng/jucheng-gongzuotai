@@ -750,13 +750,17 @@ export function useXiaoju() {
       assistant.initialDraft = ''
       return
     }
-    const workbenchAction = !!assistant.initialMessage
-    const initial = assistant.initialMessage || (typeof route.query.q === 'string' ? route.query.q : '')
+    const queryPrompt = typeof route.query.q === 'string'
+      ? route.query.q
+      : (typeof route.query.prompt === 'string' ? route.query.prompt : '')
+    const workbenchAction = !!assistant.initialMessage || typeof route.query.prompt === 'string'
+    const initial = assistant.initialMessage || queryPrompt
     if (initial && !loadError.value) {
       assistant.initialMessage = ''
-      if (typeof route.query.q === 'string') {
+      if (typeof route.query.q === 'string' || typeof route.query.prompt === 'string') {
         const query = { ...route.query }
         delete query.q
+        delete query.prompt
         await router.replace({ query })
         if (obsolete()) return
       }

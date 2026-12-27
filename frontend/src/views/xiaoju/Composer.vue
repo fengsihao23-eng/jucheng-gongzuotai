@@ -332,6 +332,7 @@ function applySlash(item) {
   model.value = item.prompt || ''
   if (item.business_enabled) x.businessEnabled = true
   if (item.web_search) x.webSearch = true
+  if (item.persona_id && !x.selectedPersonaId) x.selectedPersonaId = item.persona_id
   slashDismissed.value = true
   nextTick(() => { grow(); box.value?.focus() })
 }

@@ -532,6 +532,27 @@ def normalize_command(command: str) -> str:
     return cleaned
 
 
+_CATEGORY_LABELS: dict[str, str] = {
+    "daily": "日常",
+    "finance": "财务",
+    "report": "汇报",
+    "risk": "风控",
+    "tender": "招投标",
+    "admin": "行政",
+    "data": "数据",
+    "knowledge": "知识",
+    "ops": "巡检",
+    "service": "客服",
+    "hr": "人事",
+    "custom": "我的",
+}
+
+
+def _category_label(category: str | None) -> str:
+    c = str(category or "").strip()
+    return _CATEGORY_LABELS.get(c.lower(), c or "其他")
+
+
 def _serialize_template(row: XiaojuPromptTemplate, principal: Principal | None) -> dict[str, Any]:
     can_delete = False
     if principal is not None:
@@ -546,9 +567,11 @@ def _serialize_template(row: XiaojuPromptTemplate, principal: Principal | None) 
         "description": row.description or "",
         "prompt": row.prompt,
         "category": row.category or "custom",
+        "category_label": _category_label(row.category or "custom"),
         "scope": row.scope,
         "owner_user_id": row.owner_user_id,
         "persona_id": row.persona_id,
+        "business_enabled": True,
         "editable": can_delete,
         "deletable": can_delete,
         "created_at": row.created_at,
@@ -575,7 +598,13 @@ def list_templates(
     ).all()
     personal = [_serialize_template(r, principal) for r in rows if r.scope == "personal"]
     team = [_serialize_template(r, principal) for r in rows if r.scope == "team"]
-    builtins = [copy.deepcopy(item) for item in BUILTIN_SLASH_TEMPLATES] if include_builtin else []
+    builtins = []
+    if include_builtin:
+        for item in BUILTIN_SLASH_TEMPLATES:
+            copied = copy.deepcopy(item)
+            copied.setdefault("category_label", _category_label(copied.get("category")))
+            copied.setdefault("business_enabled", copied.get("category") != "data")
+            builtins.append(copied)
     return [*personal, *team, *builtins]
 
 

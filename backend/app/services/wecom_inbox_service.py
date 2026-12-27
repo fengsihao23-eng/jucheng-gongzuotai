@@ -189,19 +189,46 @@ def _kb_answer(db: Session, user: SysUser, query: str) -> tuple[str, str]:
     return "在知识库找到：\n" + "\n".join(lines), _abs(f"/kb?q={quote(query)}")
 
 
+def _convert_audio_to_wav16k(raw: bytes) -> bytes | None:
+    """将企微下发的 AMR/非标准音频通过 ffmpeg 安全转码为 16kHz 单声道 PCM WAV。"""
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        return raw
+    import shutil
+    import subprocess
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+             "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-f", "wav", "pipe:1"],
+            input=raw,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout[:4] == b"RIFF":
+            return proc.stdout
+    except Exception:  # noqa: BLE001
+        log.debug("ffmpeg transcode for wecom voice failed", exc_info=True)
+    return None
+
+
 def _on_voice(db: Session, row, user: SysUser, msg: dict) -> None:
-    """U19：支持企微语音 Recognition 转写或离线 SenseVoiceSmall 识别后直达小聚对话。"""
+    """U19：优先使用企微语音 Recognition 转写；未开启时仅在具备 16k WAV/ffmpeg 转码能力时离线识别，否则诚实提示。"""
     text = (msg.get("recognition") or "").strip()
     if not text and msg.get("media_id"):
         try:
             from app.services import xiaoju_voice
             if xiaoju_voice.available():
                 media = get_wecom().get_media(msg["media_id"])
-                text = (xiaoju_voice.transcribe(media.data) or "").strip()
+                wav_bytes = _convert_audio_to_wav16k(media.data)
+                if wav_bytes:
+                    text = (xiaoju_voice.transcribe(wav_bytes) or "").strip()
         except Exception:  # noqa: BLE001
             text = ""
     if not text:
-        reply(user.wecom_userid, "暂未识别出这段语音内容，请改发文字或重新录制更清晰的语音。")
+        reply(user.wecom_userid, "已收到语音，但未获取到转写文字（请在企业微信开启语音自动转文字，或直接发文字给我）。")
         _done(db, row, "ignored")
         return
     _on_text(db, row, user, text)
@@ -305,9 +332,9 @@ def wait_and_reply(row_id: int, user_id: int, wecom_userid: str, task_id: str, s
                     from app.services.xiaoju_wecom_chat import sign_confirmation_link
                     confirm_url = sign_confirmation_link(
                         settings.public_base_url,
-                        session_id,
-                        pending[-1]["id"],
-                        user_id,
+                        session_id=session_id,
+                        action_id=pending[-1]["id"],
+                        user_id=user_id,
                     )
                 except Exception:  # noqa: BLE001
                     confirm_url = url

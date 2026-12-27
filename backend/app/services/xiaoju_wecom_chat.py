@@ -416,8 +416,8 @@ def _try_fastpath(db: Session, principal: Principal, text: str) -> dict[str, Any
                 "operation": "collections.monthly_denied",
             }
         try:
-            from app.services.xiaoju_business import XiaoJuBusiness
-            executor = XiaoJuBusiness(principal.id, allow_writes=False, intent=text)
+            from app.services.xiaoju_business import BusinessExecutor
+            executor = BusinessExecutor(principal.id, read_only=True, intent=text)
             answer = xiaoju_access.monthly_answer(principal, executor)
             return {
                 "text": answer,

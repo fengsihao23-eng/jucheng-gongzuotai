@@ -266,9 +266,9 @@
                   <el-switch v-model="subForm.daily_brief_enabled" />
                 </div>
                 <div v-if="subForm.daily_brief_enabled" class="sub-opts">
-                  <span>推送时间</span>
-                  <el-select v-model="subForm.daily_brief_time" size="small" style="width: 116px">
-                    <el-option v-for="t in TIME_SLOTS" :key="t" :value="t" :label="t" />
+                  <span>推送时段（每小时 05 分派发）</span>
+                  <el-select v-model="subForm.daily_brief_hour" size="small" style="width: 116px">
+                    <el-option v-for="h in HOUR_SLOTS" :key="h" :value="h" :label="`${String(h).padStart(2, '0')}:05`" />
                   </el-select>
                 </div>
               </div>
@@ -278,17 +278,14 @@
                 <div class="sub-row">
                   <div>
                     <b>周度风险巡检</b>
-                    <small>自动扫描项目延期、高额逾期回款与长期未闭环工单</small>
+                    <small>自动扫描项目延期、高额逾期回款与长期未闭环工单（08:30 派发）</small>
                   </div>
                   <el-switch v-model="subForm.weekly_risk_enabled" />
                 </div>
                 <div v-if="subForm.weekly_risk_enabled" class="sub-opts">
-                  <span>巡检周期</span>
-                  <el-select v-model="subForm.weekly_risk_day" size="small" style="width: 108px">
+                  <span>巡检周几</span>
+                  <el-select v-model="subForm.weekly_risk_weekday" size="small" style="width: 108px">
                     <el-option v-for="w in WEEKDAYS" :key="w.value" :value="w.value" :label="w.label" />
-                  </el-select>
-                  <el-select v-model="subForm.weekly_risk_time" size="small" style="width: 116px">
-                    <el-option v-for="t in TIME_SLOTS" :key="t" :value="t" :label="t" />
                   </el-select>
                 </div>
               </div>
@@ -298,17 +295,9 @@
                 <div class="sub-row">
                   <div>
                     <b>实时异常告警</b>
-                    <small>关注范围内的指标或单据触发阈值时及时提醒</small>
+                    <small>关注范围内的逾期、延期或巡检离线触发阈值时及时提醒</small>
                   </div>
                   <el-switch v-model="subForm.anomaly_alert_enabled" />
-                </div>
-                <div v-if="subForm.anomaly_alert_enabled" class="sub-opts">
-                  <el-checkbox-group v-model="subForm.alert_topics" size="small">
-                    <el-checkbox value="overdue_collection">回款逾期</el-checkbox>
-                    <el-checkbox value="project_delay">项目延期</el-checkbox>
-                    <el-checkbox value="approval_backlog">审批积压</el-checkbox>
-                    <el-checkbox value="ticket_timeout">工单超时</el-checkbox>
-                  </el-checkbox-group>
                 </div>
               </div>
 
@@ -321,10 +310,8 @@
                   </div>
                 </div>
                 <div class="sub-opts">
-                  <el-checkbox-group v-model="subForm.channels">
-                    <el-checkbox value="workbench">工作台消息通知</el-checkbox>
-                    <el-checkbox value="wecom">企业微信消息</el-checkbox>
-                  </el-checkbox-group>
+                  <el-checkbox v-model="subForm.channel_workbench">工作台消息通知</el-checkbox>
+                  <el-checkbox v-model="subForm.channel_wecom">企业微信消息</el-checkbox>
                 </div>
               </div>
             </div>
@@ -334,8 +321,8 @@
           <Panel title="立即试跑预览" sub="按当前账号权限实时生成一份预览报告，不发送群消息">
             <template #extra>
               <el-select v-model="triggerKind" size="small" style="width: 132px">
-                <el-option value="daily_brief" label="每日经营早报" />
-                <el-option value="weekly_risk" label="周度风险巡检" />
+                <el-option value="daily" label="每日经营早报" />
+                <el-option value="weekly" label="周度风险巡检" />
               </el-select>
               <el-button type="primary" size="small" :icon="Bell" :loading="triggering" @click="runPreview">
                 立即试跑预览一次
@@ -393,7 +380,15 @@ const DAY_OPTIONS = [
   { label: '近 14 天', value: 14 },
   { label: '近 30 天', value: 30 },
 ]
-const TIME_SLOTS = ['07:30', '08:00', '08:30', '09:00', '09:30', '10:00', '17:30', '18:00']
+const HOUR_SLOTS = [7, 8, 9, 10, 11, 14, 17, 18, 20]
+const ERROR_LABELS = {
+  timeout: '响应超时',
+  rate_limit: '触发限流',
+  permission: '权限受限',
+  validation: '参数校验',
+  model_error: '模型异常',
+  cancelled: '用户取消',
+}
 const WEEKDAYS = [
   { value: 1, label: '每周一' },
   { value: 2, label: '每周二' },
@@ -438,12 +433,14 @@ const kpi = computed(() => {
   const total = Number(s.total_tasks ?? s.tasks_total ?? 0)
   const succeeded = Number(s.succeeded_tasks ?? s.tasks_succeeded ?? 0)
   const failed = Number(s.failed_tasks ?? s.tasks_failed ?? Math.max(0, total - succeeded))
-  const rawSucc = s.success_rate != null ? Number(s.success_rate) : (total ? succeeded / total : 0)
+  const rawSucc = s.effective_success_rate != null
+    ? Number(s.effective_success_rate)
+    : (s.success_rate != null ? Number(s.success_rate) : (total ? succeeded / total : 0))
   const successRate = rawSucc > 1 ? rawSucc / 100 : rawSucc
-  const rawFast = s.fast_path_rate != null ? Number(s.fast_path_rate) : 0
+  const rawFast = Number(s.fastpath_rate ?? s.fast_path_rate ?? s.fastpath_hit_rate ?? 0)
   const fastPathRate = rawFast > 1 ? rawFast / 100 : rawFast
   const totalTokens = Number(s.total_tokens ?? ((s.input_tokens || 0) + (s.output_tokens || 0)))
-  const cost = Number(s.estimated_cost_cny ?? s.cost_cny ?? s.estimated_cost ?? 0)
+  const cost = Number(s.est_cost_cny ?? s.estimated_cost_cny ?? s.cost_cny ?? s.estimated_cost ?? 0)
   return {
     totalTasks: total,
     succeededTasks: succeeded,
@@ -484,22 +481,24 @@ const trendOption = computed(() => ({
       yAxisIndex: 1,
       smooth: false,
       data: dailyTrend.value.map(d => {
-        const r = Number(d.success_rate ?? 0)
-        return Number((r <= 1 ? r * 100 : r).toFixed(1))
+        const cnt = Number(d.tasks ?? d.total ?? d.calls ?? 0)
+        const rawRate = d.success_rate != null ? Number(d.success_rate) : (cnt ? Number(d.succeeded || 0) / cnt : 0)
+        return Number((rawRate <= 1 ? rawRate * 100 : rawRate).toFixed(1))
       }),
     },
   ],
 }))
 
 const errorReasons = computed(() => {
-  const raw = overview.value?.error_reasons || overview.value?.errors || []
+  const raw = overview.value?.error_reasons || overview.value?.error_breakdown || overview.value?.errors || []
+  const labelOf = (key) => ERROR_LABELS[String(key || '').toLowerCase()] || key || '未知异常'
   if (Array.isArray(raw)) {
     return raw.map(item => ({
-      reason: item.reason || item.category || item.error_type || item.name || '未知异常',
+      reason: labelOf(item.reason || item.category || item.error_type || item.name),
       count: Number(item.count ?? item.value ?? 0),
     })).filter(i => i.count > 0)
   }
-  return Object.entries(raw || {}).map(([reason, count]) => ({ reason, count: Number(count || 0) })).filter(i => i.count > 0)
+  return Object.entries(raw || {}).map(([reason, count]) => ({ reason: labelOf(reason), count: Number(count || 0) })).filter(i => i.count > 0)
 })
 const errorTotal = computed(() => errorReasons.value.reduce((acc, i) => acc + i.count, 0))
 const errorOption = computed(() => ({
@@ -516,25 +515,31 @@ const errorOption = computed(() => ({
 
 const modelRows = computed(() => {
   const list = overview.value?.models || overview.value?.by_model || []
-  return Array.isArray(list) ? list.map(m => ({
-    model: m.model || m.model_id || '',
-    name: m.name || m.model_name || m.model || '',
-    calls: Number(m.calls ?? m.tasks ?? m.count ?? 0),
-    success_rate: m.success_rate != null ? (Number(m.success_rate) > 1 ? Number(m.success_rate) / 100 : Number(m.success_rate)) : 1,
-    avg_latency_ms: Number(m.avg_latency_ms ?? m.latency_ms ?? 0),
-    total_tokens: Number(m.total_tokens ?? ((m.input_tokens || 0) + (m.output_tokens || 0))),
-    cost_cny: Number(m.cost_cny ?? m.estimated_cost_cny ?? m.cost ?? 0),
-  })) : []
+  return Array.isArray(list) ? list.map(m => {
+    const rawRate = m.effective_success_rate ?? m.success_rate
+    return {
+      model: m.model || m.model_id || '',
+      name: m.name || m.model_name || m.model || '',
+      calls: Number(m.calls ?? m.tasks ?? m.count ?? 0),
+      success_rate: rawRate != null ? (Number(rawRate) > 1 ? Number(rawRate) / 100 : Number(rawRate)) : 1,
+      avg_latency_ms: Number(m.avg_latency_ms ?? m.latency_ms ?? 0),
+      total_tokens: Number(m.total_tokens ?? ((m.input_tokens || 0) + (m.output_tokens || 0))),
+      cost_cny: Number(m.est_cost_cny ?? m.cost_cny ?? m.estimated_cost_cny ?? m.cost ?? 0),
+    }
+  }) : []
 })
 
 const topCapabilities = computed(() => {
-  const list = overview.value?.top_capabilities || overview.value?.capabilities || []
-  return Array.isArray(list) ? list.slice(0, 20).map(c => ({
-    operation_id: c.operation_id || c.code || '',
-    label: c.label || c.title || c.name || c.operation_id || '',
-    calls: Number(c.calls ?? c.count ?? 0),
-    success_rate: c.success_rate != null ? Number(c.success_rate) : 1,
-  })) : []
+  const list = overview.value?.top_capabilities || overview.value?.top_operations || overview.value?.capabilities || []
+  return Array.isArray(list) ? list.slice(0, 20).map(c => {
+    const op = c.operation_id || c.operation || c.code || ''
+    return {
+      operation_id: op,
+      label: c.label || c.title || c.name || op || '未命名能力',
+      calls: Number(c.calls ?? c.count ?? 0),
+      success_rate: c.success_rate != null ? Number(c.success_rate) : 1,
+    }
+  }) : []
 })
 const maxCapCalls = computed(() => Math.max(1, ...topCapabilities.value.map(c => c.calls)))
 
@@ -573,21 +578,25 @@ async function verifyAuditChain() {
   auditNotice.value = ''
   try {
     const res = await api.post('/assistant/governance/audit-verify', {}, { silent: true, timeout: 60000 })
+    const rawBroken = res?.broken_entries || res?.anomalies || res?.errors
+    const brokenEntries = Array.isArray(rawBroken)
+      ? rawBroken
+      : Array.isArray(res?.broken_ids)
+        ? res.broken_ids.map(id => ({ id, reason: '哈希链校验不匹配', expected_hash: '—', actual_hash: '—' }))
+        : []
     auditState.value = {
-      valid: Boolean(res?.valid ?? res?.ok ?? res?.intact ?? true),
-      chain_length: Number(res?.chain_length ?? res?.total_records ?? res?.checked ?? 0),
-      latest_hash: res?.latest_hash || res?.head_hash || res?.tip_hash || '',
+      valid: Boolean(res?.intact ?? res?.valid ?? res?.ok ?? true),
+      chain_length: Number(res?.total_chained ?? res?.chain_length ?? res?.total_records ?? res?.verified ?? res?.checked ?? 0),
+      latest_hash: res?.last_hash || res?.latest_hash || res?.head_hash || res?.tip_hash || '',
       genesis_hash: res?.genesis_hash || res?.first_hash || '',
       duration_ms: res?.duration_ms ?? null,
       verified_at: res?.verified_at || new Date().toISOString(),
-      broken_entries: Array.isArray(res?.broken_entries || res?.anomalies || res?.errors)
-        ? (res.broken_entries || res.anomalies || res.errors)
-        : [],
+      broken_entries: brokenEntries,
     }
     if (auditState.value.valid) ElMessage.success(`全量验真通过，共校验 ${auditState.value.chain_length} 条记录`)
     else ElMessage.warning('审计链验真发现异常节点，请立即核查明细')
-  } catch {
-    auditNotice.value = 'SHA-256 审计链验真服务暂未就绪，请联系管理员确认后端审计模块已部署。'
+  } catch (err) {
+    auditNotice.value = err?.message || 'SHA-256 审计链验真失败，请稍后重试。'
   } finally {
     verifying.value = false
   }
@@ -598,17 +607,16 @@ const loadingSub = ref(false)
 const savingSub = ref(false)
 const triggering = ref(false)
 const subNotice = ref('')
-const triggerKind = ref('daily_brief')
+const triggerKind = ref('daily')
 const previewReport = ref(null)
 const subForm = reactive({
-  daily_brief_enabled: true,
-  daily_brief_time: '08:30',
-  weekly_risk_enabled: true,
-  weekly_risk_day: 1,
-  weekly_risk_time: '09:00',
+  daily_brief_enabled: false,
+  daily_brief_hour: 8,
+  weekly_risk_enabled: false,
+  weekly_risk_weekday: 1,
   anomaly_alert_enabled: false,
-  alert_topics: ['overdue_collection', 'project_delay'],
-  channels: ['workbench'],
+  channel_workbench: true,
+  channel_wecom: false,
 })
 
 async function loadSubscription() {
@@ -618,16 +626,15 @@ async function loadSubscription() {
     const res = await api.get('/assistant/proactive/subscriptions', null, { silent: true })
     if (res && typeof res === 'object') {
       if (typeof res.daily_brief_enabled === 'boolean') subForm.daily_brief_enabled = res.daily_brief_enabled
-      if (res.daily_brief_time) subForm.daily_brief_time = res.daily_brief_time
+      if (res.daily_brief_hour != null) subForm.daily_brief_hour = Number(res.daily_brief_hour)
       if (typeof res.weekly_risk_enabled === 'boolean') subForm.weekly_risk_enabled = res.weekly_risk_enabled
-      if (res.weekly_risk_day != null) subForm.weekly_risk_day = Number(res.weekly_risk_day)
-      if (res.weekly_risk_time) subForm.weekly_risk_time = res.weekly_risk_time
+      if (res.weekly_risk_weekday != null) subForm.weekly_risk_weekday = Number(res.weekly_risk_weekday)
       if (typeof res.anomaly_alert_enabled === 'boolean') subForm.anomaly_alert_enabled = res.anomaly_alert_enabled
-      if (Array.isArray(res.alert_topics)) subForm.alert_topics = [...res.alert_topics]
-      if (Array.isArray(res.channels)) subForm.channels = [...res.channels]
+      if (typeof res.channel_workbench === 'boolean') subForm.channel_workbench = res.channel_workbench
+      if (typeof res.channel_wecom === 'boolean') subForm.channel_wecom = res.channel_wecom
     }
-  } catch {
-    subNotice.value = '主动早报订阅接口暂未启用，您当前看到的是默认策略配置。'
+  } catch (err) {
+    subNotice.value = err?.message || '读取主动早报订阅配置失败，请稍后重试。'
   } finally {
     loadingSub.value = false
   }
@@ -636,19 +643,22 @@ async function loadSubscription() {
 async function saveSubscription() {
   savingSub.value = true
   try {
-    await api.put('/assistant/proactive/subscriptions', {
+    const updated = await api.put('/assistant/proactive/subscriptions', {
       daily_brief_enabled: subForm.daily_brief_enabled,
-      daily_brief_time: subForm.daily_brief_time,
+      daily_brief_hour: Number(subForm.daily_brief_hour),
       weekly_risk_enabled: subForm.weekly_risk_enabled,
-      weekly_risk_day: subForm.weekly_risk_day,
-      weekly_risk_time: subForm.weekly_risk_time,
+      weekly_risk_weekday: Number(subForm.weekly_risk_weekday),
       anomaly_alert_enabled: subForm.anomaly_alert_enabled,
-      alert_topics: [...subForm.alert_topics],
-      channels: [...subForm.channels],
+      channel_workbench: subForm.channel_workbench,
+      channel_wecom: subForm.channel_wecom,
     }, { silent: true })
+    if (updated && typeof updated === 'object') {
+      subForm.daily_brief_hour = Number(updated.daily_brief_hour ?? subForm.daily_brief_hour)
+      subForm.weekly_risk_weekday = Number(updated.weekly_risk_weekday ?? subForm.weekly_risk_weekday)
+    }
     ElMessage.success('主动数字员工订阅配置已保存')
   } catch (err) {
-    ElMessage.warning(err?.message || '配置暂无法保存，请待后端主动推送模块就绪后重试')
+    ElMessage.warning(err?.message || '配置保存失败，请检查参数后重试')
   } finally {
     savingSub.value = false
   }
@@ -660,19 +670,23 @@ async function runPreview() {
   try {
     const res = await api.post('/assistant/proactive/trigger', {
       kind: triggerKind.value,
-      type: triggerKind.value,
-      dry_run: true,
-      preview: true,
+      deliver: false,
     }, { silent: true, timeout: 60000 })
-    const content = res?.content || res?.markdown || res?.report || res?.message || ''
+    const reportObj = res?.report && typeof res.report === 'object' ? res.report : null
+    const content = (typeof reportObj?.markdown === 'string' && reportObj.markdown)
+      || (typeof res?.markdown === 'string' && res.markdown)
+      || (typeof res?.content === 'string' && res.content)
+      || (typeof res?.report === 'string' && res.report)
+      || (typeof res?.message === 'string' && res.message)
+      || ''
     previewReport.value = {
       kind: triggerKind.value,
-      kindLabel: triggerKind.value === 'daily_brief' ? '每日经营早报（试跑预览）' : '周度风险巡检（试跑预览）',
+      kindLabel: reportObj?.title || (triggerKind.value === 'daily' ? '每日经营早报（试跑预览）' : '周度风险巡检（试跑预览）'),
       content: content || '本次试跑已完成，当前权限范围内暂无异常或新增提醒事项。',
-      generated_at: res?.generated_at || new Date().toISOString(),
+      generated_at: reportObj?.generated_at || res?.generated_at || new Date().toISOString(),
     }
   } catch (err) {
-    ElMessage.warning(err?.message || '试跑预览服务暂未就绪，请稍后再试')
+    ElMessage.warning(err?.message || '试跑预览失败，请稍后再试')
   } finally {
     triggering.value = false
   }

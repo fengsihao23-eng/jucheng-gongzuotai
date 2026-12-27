@@ -77,19 +77,31 @@
         </button>
         <KnowledgeShare v-if="auth.hasMenu('kb')" v-slot="{open}" from-chat
           :ask-disabled="busy || !!input.trim() || !!attachments.length || !!x.reference.value" @ask="askShared">
-          <button type="button" class="bar-action share-entry" title="跨部门申请" aria-label="跨部门申请" @click="open()">
-            <el-icon><Connection /></el-icon><span>跨部门申请</span>
-          </button>
+          <button ref="shareTrigger" type="button" hidden @click="open()" />
         </KnowledgeShare>
-        <button v-if="auth.hasMenu('kb')" type="button" class="bar-action wiki-entry" title="知识图谱 Wiki 与健康体检" aria-label="知识图谱" @click="wikiGraphOpen = true">
-          <el-icon><Share /></el-icon><span>知识图谱</span>
-        </button>
-        <button v-if="automaticMode" type="button" class="bar-action mem-entry" :aria-pressed="memoryDrawerOpen" :title="useMemory ? '个人长期记忆已启用（点击管理）' : '个人长期记忆已暂停（点击管理）'" aria-label="个人长期记忆" @click="memoryDrawerOpen = true">
-          <i class="mem-dot" :class="{ on: useMemory }" aria-hidden="true" /><span>记忆</span>
-        </button>
-        <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
-          <el-icon><MagicStick /></el-icon><span>小聚整理</span><b v-if="organizer?.pending">{{ organizer.pending }}</b>
-        </button>
+        <el-dropdown trigger="click" @command="onToolCmd">
+          <button type="button" class="bar-action tools-entry" aria-label="小聚工具" title="知识图谱、个人记忆、小聚整理与跨部门申请">
+            <el-icon><MagicStick /></el-icon><span>工具</span>
+            <b v-if="organizer?.pending" class="tool-badge">{{ organizer.pending }}</b>
+            <i v-else-if="automaticMode && useMemory" class="mem-dot on" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="automaticMode" command="memory">
+                <span class="xj-dd-row"><i class="xj-dd-dot" :class="{ on: useMemory }" />个人长期记忆<small class="xj-dd-sub">{{ useMemory ? '已启用' : '已暂停' }}</small></span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="auth.hasMenu('kb')" command="wiki">
+                <span class="xj-dd-row"><el-icon><Share /></el-icon>知识图谱 Wiki 与体检</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="organize">
+                <span class="xj-dd-row"><el-icon><MagicStick /></el-icon>小聚整理<small v-if="organizer?.pending" class="xj-dd-sub warn">{{ organizer.pending }} 待处理</small></span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="auth.hasMenu('kb')" command="share" divided>
+                <span class="xj-dd-row"><el-icon><Connection /></el-icon>跨部门资料申请</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button v-if="automaticMode" type="button" class="bar-action ready" :disabled="composerBusy" @click="businessMenu = true">
           <el-icon><Grid /></el-icon>能办什么
         </button>
@@ -317,9 +329,16 @@ const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, 
   copyCallback, configure, init, dispose, refreshConversations, openConnector, chooseCredentialFile } = x
 
 const composer = ref()
+const shareTrigger = ref()
 const businessMenu = ref(false)
 const wikiGraphOpen = ref(false)
 const memoryDrawerOpen = ref(false)
+function onToolCmd(cmd) {
+  if (cmd === 'memory') memoryDrawerOpen.value = true
+  else if (cmd === 'wiki') wikiGraphOpen.value = true
+  else if (cmd === 'organize') organizer.value?.open()
+  else if (cmd === 'share') shareTrigger.value?.click()
+}
 const pinging = ref(false)
 const pingState = ref(null)
 const keyword = ref('')
@@ -570,9 +589,10 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .back:hover, .side-link:hover { background: rgba(20, 24, 40, .055); color: var(--jc-brand); }
 .mem-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
 .mem-dot.on { background: var(--jc-up); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
-@media (max-width: 1180px) {
-  .wiki-entry span, .mem-entry span { display: none; }
-}
+.tool-badge { font-size: 11px; color: #9d551d; font-weight: 600; }
+.dd-row { display: inline-flex; align-items: center; gap: 7px; min-width: 170px; }
+.dd-sub { margin-left: auto; font-size: 11px; color: var(--jc-ink-3); }
+.dd-sub.warn { color: #9d551d; font-weight: 600; }
 .scrim { display: none; }
 
 /* ---------- 主区 ---------- */
@@ -701,4 +721,11 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 @media(max-width:1060px) { .share-entry { color:var(--jc-brand); } .share-entry .el-icon { display:none; } }
 @media(max-width:480px) { .bar-action.ready .el-icon { display:none; } .top .bar-action { padding-inline:4px; gap:3px; } }
 @media(max-width:360px) { .top .title { display:none; } .top { justify-content:space-between; } }
+</style>
+<style>
+.xj-dd-row { display: inline-flex; align-items: center; gap: 7px; min-width: 176px; }
+.xj-dd-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
+.xj-dd-dot.on { background: var(--jc-up, #2f6b4f); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
+.xj-dd-sub { margin-left: auto; font-size: 11px; color: var(--jc-ink-3, #697586); }
+.xj-dd-sub.warn { color: #9d551d; font-weight: 600; }
 </style>

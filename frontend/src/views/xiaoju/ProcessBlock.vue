@@ -11,7 +11,7 @@
       <span v-if="meta" class="meta jc-num">{{ meta }}</span>
       <svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M5 6.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button>
-    <PlanChecklist v-if="task.plan?.steps?.length" :plan="task.plan" :task-state="task.state" :live="live" />
+    <PlanChecklist v-if="showPlan" :plan="task.plan" :task-state="task.state" :live="live" />
     <div v-show="open" :id="`process-${task.id}`" class="proc-bd">
       <ol v-if="task.steps?.length" class="steps">
         <li v-for="(s, i) in task.steps" :key="i" :class="s.state">
@@ -47,6 +47,13 @@ watch(() => props.live, (v) => { if (!v) open.value = false })
 const state = computed(() => props.task.state || 'running')
 const ok = computed(() => state.value === 'succeeded')
 const steps = computed(() => props.task.steps || [])
+const showPlan = computed(() => {
+  const planSteps = props.task.plan?.steps || []
+  if (planSteps.length >= 2) return true
+  if (props.task.explicit_plan?.length) return true
+  if (planSteps.some(s => s.status === 'awaiting_confirmation' || s.action_id)) return true
+  return false
+})
 const title = computed(() => {
   if (state.value === 'waiting_input' && props.task.selection?.matches?.length) return '等待选择任务'
   if (props.live) {

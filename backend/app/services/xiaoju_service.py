@@ -581,6 +581,7 @@ def create(message, context, user_id, history=None, attachment_ids=None, resume_
     ext_options = {
         "persona_id": persona_id,
         "use_memory": bool(use_memory),
+        "explicit_thinking": thinking is not None,
         "images": list(images) if images else [],
         "extra_context": dict(extra_context) if isinstance(extra_context, dict) else {},
     }
@@ -1227,7 +1228,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                     persona, persona_addon = resolve_persona_prompt(persona_id, principal, db=ctx_db)
                     if persona_addon:
                         base_init["system"] = base_init["system"] + "\n\n" + persona_addon
-                    if persona and not thinking and persona.get("thinking") in {"off", "minimal", "low", "medium", "high"}:
+                    if persona and not ext_options.get("explicit_thinking") and persona.get("thinking") in {"off", "minimal", "low", "medium", "high"}:
                         base_init["thinking"] = persona["thinking"]
                 if ext_options.get("use_memory", True):
                     from app.services.xiaoju_memory import build_memory_prompt
@@ -1647,7 +1648,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             else:
                 state, summary = "partial", "未获得完整回复，请重试。"
         if tools.independent and file_context and not reference and not any(
-            step["state"] == "succeeded" and step["tool"] in {"read_document_text", "analyze_spreadsheets", "workspace_tool"}
+            step["state"] == "succeeded" and step["tool"] in {"read_document_text", "analyze_spreadsheets", "workspace_tool", "inspect_uploaded_images"}
             for step in _load(root, task_id)["steps"]
         ):
             state, summary = "waiting_input", "本次未成功读取附件，无法核实内容。请检查文件格式或重新上传。"
@@ -1717,7 +1718,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                         user_id=user_id,
                         dept_name=dept_name,
                         fastpath=bool((task.get("metrics") or {}).get("fastpath")),
-                        fallback_used=bool(task.get("fallback")),
+                        fallback_used=bool(task.get("fallback") or (task.get("metrics") or {}).get("fallback_from")),
                         persona_id=ext_options.get("persona_id"),
                         commit=True,
                     )

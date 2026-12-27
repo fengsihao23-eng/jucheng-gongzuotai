@@ -72,7 +72,7 @@ const props = defineProps({
 })
 
 const steps = computed(() => Array.isArray(props.plan?.steps) ? props.plan.steps : [])
-const planTitle = computed(() => props.plan?.title || props.plan?.goal || '多步业务执行清单')
+const planTitle = computed(() => props.plan?.title || props.plan?.goal || props.plan?.summary || '多步业务执行清单')
 
 function normalizeStatus(step) {
   const raw = String(step?.status || step?.state || 'pending').toLowerCase()
@@ -109,6 +109,9 @@ const failedCount = computed(() => normalizedSteps.value.filter(s => s.normStatu
 
 const percent = computed(() => {
   if (!steps.value.length) return 0
+  if (typeof props.plan?.progress?.pct === 'number' && Number.isFinite(props.plan.progress.pct)) {
+    return Math.max(0, Math.min(100, Math.round(props.plan.progress.pct)))
+  }
   if (typeof props.plan?.progress === 'number' && Number.isFinite(props.plan.progress)) {
     const p = props.plan.progress <= 1 ? props.plan.progress * 100 : props.plan.progress
     return Math.max(0, Math.min(100, Math.round(p)))

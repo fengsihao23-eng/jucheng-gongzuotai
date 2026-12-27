@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -129,33 +130,35 @@ def append_audit_hash(
 
 def verify_audit_chain(db: Session, limit: int = 5000) -> dict[str, Any]:
     """逐条重算 prev_hash 连续性与 entry_hash 完整性，精准检出被篡改或断裂节点。"""
+    started = time.monotonic()
     limit = max(1, min(int(limit), 100_000))
     verified_at = format_ts(utcnow())
+
+    def _empty_result() -> dict[str, Any]:
+        return {
+            "intact": True,
+            "valid": True,
+            "total_chained": 0,
+            "chain_length": 0,
+            "verified": 0,
+            "broken_ids": [],
+            "broken_entries": [],
+            "last_hash": GENESIS_HASH,
+            "latest_hash": GENESIS_HASH,
+            "genesis_hash": GENESIS_HASH,
+            "last_seq": 0,
+            "duration_ms": max(1, int((time.monotonic() - started) * 1000)),
+            "verified_at": verified_at,
+        }
 
     try:
         total_chained = int(db.scalar(select(func.count(AuditHashChain.id))) or 0)
     except Exception:  # noqa: BLE001 表尚未初始化时安全返回
         log.warning("verify_audit_chain unavailable", exc_info=True)
-        return {
-            "intact": True,
-            "total_chained": 0,
-            "verified": 0,
-            "broken_ids": [],
-            "last_hash": GENESIS_HASH,
-            "last_seq": 0,
-            "verified_at": verified_at,
-        }
+        return _empty_result()
 
     if total_chained == 0:
-        return {
-            "intact": True,
-            "total_chained": 0,
-            "verified": 0,
-            "broken_ids": [],
-            "last_hash": GENESIS_HASH,
-            "last_seq": 0,
-            "verified_at": verified_at,
-        }
+        return _empty_result()
 
     if total_chained <= limit:
         rows = list(db.scalars(select(AuditHashChain).order_by(AuditHashChain.seq.asc(), AuditHashChain.id.asc())).all())
@@ -175,18 +178,19 @@ def verify_audit_chain(db: Session, limit: int = 5000) -> dict[str, Any]:
         )
 
     broken_ids: list[int] = []
+    broken_entries: list[dict[str, Any]] = []
     prev_row: AuditHashChain | None = anchor_prev
 
     for idx, row in enumerate(rows):
-        broken = False
+        reasons: list[str] = []
         if idx == 0 and starts_from_genesis:
             if row.seq != 1 or not hmac.compare_digest(row.prev_hash or "", GENESIS_HASH):
-                broken = True
+                reasons.append("创世序号或前置哈希不匹配")
         elif prev_row is not None:
             if row.seq != prev_row.seq + 1 or not hmac.compare_digest(row.prev_hash or "", prev_row.entry_hash or ""):
-                broken = True
+                reasons.append("前置哈希链断裂或序号不连续")
         else:
-            broken = True
+            reasons.append("缺少前置锚点记录")
 
         expected_hash = compute_entry_hash(
             seq=row.seq,
@@ -198,19 +202,35 @@ def verify_audit_chain(db: Session, limit: int = 5000) -> dict[str, Any]:
             created_at=row.created_at,
         )
         if not hmac.compare_digest(row.entry_hash or "", expected_hash):
-            broken = True
+            reasons.append("当前节点 SHA-256 摘要不匹配")
 
-        if broken:
+        if reasons:
             broken_ids.append(int(row.id))
+            broken_entries.append({
+                "id": int(row.id),
+                "seq": int(row.seq),
+                "action": row.action or "",
+                "reason": "；".join(reasons),
+                "expected_hash": expected_hash,
+                "actual_hash": row.entry_hash or "",
+            })
         prev_row = row
 
+    head = rows[0]
     tail = rows[-1]
+    intact = len(broken_ids) == 0
     return {
-        "intact": len(broken_ids) == 0,
+        "intact": intact,
+        "valid": intact,
         "total_chained": total_chained,
+        "chain_length": total_chained,
         "verified": len(rows),
         "broken_ids": broken_ids,
+        "broken_entries": broken_entries,
         "last_hash": tail.entry_hash,
+        "latest_hash": tail.entry_hash,
+        "genesis_hash": head.entry_hash if starts_from_genesis else GENESIS_HASH,
         "last_seq": int(tail.seq),
+        "duration_ms": max(1, int((time.monotonic() - started) * 1000)),
         "verified_at": verified_at,
     }

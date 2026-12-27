@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.assistant import assistant_access
@@ -110,18 +110,61 @@ def delete_slash_template(
 
 
 class ProactiveSubscriptionBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     daily_brief_enabled: bool = False
     daily_brief_hour: int = Field(default=8, ge=0, le=23)
+    daily_brief_time: str | None = Field(default=None, max_length=16)
     weekly_risk_enabled: bool = False
-    weekly_risk_weekday: int = Field(default=1, ge=1, le=7)
+    weekly_risk_weekday: int = Field(
+        default=1,
+        ge=1,
+        le=7,
+        validation_alias=AliasChoices("weekly_risk_weekday", "weekly_risk_day"),
+    )
     anomaly_alert_enabled: bool = False
-    channel_workbench: bool = True
-    channel_wecom: bool = False
+    channel_workbench: bool | None = None
+    channel_wecom: bool | None = None
+    channels: list[str] | None = None
+
+    def normalized_payload(self) -> dict:
+        hour = self.daily_brief_hour
+        if self.daily_brief_time and ":" in self.daily_brief_time:
+            try:
+                parsed_h = int(self.daily_brief_time.split(":", 1)[0])
+                if 0 <= parsed_h <= 23:
+                    hour = parsed_h
+            except ValueError:
+                pass
+        if self.channel_workbench is not None or self.channel_wecom is not None:
+            ch_wb = True if self.channel_workbench is None else bool(self.channel_workbench)
+            ch_wc = False if self.channel_wecom is None else bool(self.channel_wecom)
+        elif self.channels is not None:
+            ch_set = {str(c).strip().lower() for c in self.channels}
+            ch_wb = "workbench" in ch_set
+            ch_wc = "wecom" in ch_set
+        else:
+            ch_wb, ch_wc = True, False
+        return {
+            "daily_brief_enabled": self.daily_brief_enabled,
+            "daily_brief_hour": hour,
+            "weekly_risk_enabled": self.weekly_risk_enabled,
+            "weekly_risk_weekday": self.weekly_risk_weekday,
+            "anomaly_alert_enabled": self.anomaly_alert_enabled,
+            "channel_workbench": ch_wb,
+            "channel_wecom": ch_wc,
+        }
 
 
 class ProactiveTriggerBody(BaseModel):
     kind: Literal["daily", "weekly"] = "daily"
     deliver: bool = False
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_kind(cls, v):
+        mapping = {"daily_brief": "daily", "weekly_risk": "weekly"}
+        return mapping.get(str(v or "").strip().lower(), v)
 
 
 @proactive_router.get("/subscriptions")
@@ -142,7 +185,7 @@ def put_proactive_subscription(
 ):
     """更新本人主动早报与周度风险巡检订阅设置。"""
     before = xiaoju_proactive.get_subscription(db, p.id)
-    updated = xiaoju_proactive.update_subscription(db, p.id, body.model_dump())
+    updated = xiaoju_proactive.update_subscription(db, p.id, body.normalized_payload())
     log_op(
         db,
         p.id,
@@ -197,6 +240,10 @@ def trigger_proactive_preview(
     return ok(
         {
             "report": report,
+            "title": report.get("title", ""),
+            "markdown": report.get("markdown", ""),
+            "content": report.get("markdown", ""),
+            "generated_at": report.get("generated_at"),
             "delivered": bool(body.deliver),
             "delivery": delivery,
         },
