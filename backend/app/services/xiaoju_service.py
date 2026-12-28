@@ -1304,7 +1304,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         elif inline_preview:
             scope_prompt += "\n已通过附件工具读取第一页。严格使用原始行号（含表头），若已覆盖所需信息请直接回答。只在有更多页、其他工作表、内容截断或需完整计算时再读取相应部分。"
         elif file_context:
-            scope_prompt += "\n附件已列在 uploaded_files。请按 schema 调用 attachments.preview，request 应为含 body.file_id 的对象。"
+            scope_prompt += ("\n本轮服务端已确认附件存在，当前 uploaded_files 是权威输入。"
+                             "如果历史对话曾说没有附件，那条结论已经过时，不能继续沿用。"
+                             "请按 schema 调用 attachments.preview，request 应为含 body.file_id 的对象。")
         resume_context = {"actions": [{key: action.get(key) for key in ("id", "state", "operation_id", "result_id")} for action in previous.get("business_actions", [])],
                           "results": [{key: receipt.get(key) for key in ("result_id", "operation_id", "title", "status")} for receipt in previous.get("business_results", [])]} if previous else {}
         if previous:
