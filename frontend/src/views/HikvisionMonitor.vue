@@ -60,8 +60,22 @@
 
       <section ref="detailsPanel" class="jc-card details" aria-labelledby="patrol-detail-title">
         <div class="details-header">
-          <h2 id="patrol-detail-title">巡检明细</h2>
-          <span>{{ formatCount(records.total) }} 条<span v-if="summary.pending && tab === 'current'"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+          <div class="details-heading">
+            <h2 id="patrol-detail-title">巡检明细</h2>
+            <span>{{ formatCount(records.total) }} 条<span v-if="summary.pending && tab === 'current'"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+          </div>
+          <el-popover placement="bottom-end" :width="390" trigger="click" popper-class="patrol-rules-popover">
+            <template #reference>
+              <el-button class="rules-button" link aria-label="查看巡检口径说明">口径说明</el-button>
+            </template>
+            <div class="rules-content">
+              <strong>巡检口径</strong>
+              <p>统计范围只取学校台账「全量」表中“结果判定”为“已安装”的学校点位。撤校、未安装、欠费拆机、重复等结果不纳入。</p>
+              <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
+              <p>“未录制”要求在线状态为 1 且录制状态为 0。当前离线页保留未恢复事件，待复核表示本轮没有得到可确认状态。</p>
+              <p>接单状态由人员手动操作。撤回后保留接单人和接单时间，并同步到 Excel 下载。</p>
+            </div>
+          </el-popover>
         </div>
         <div class="detail-controls">
           <div class="detail-tabs" role="group" aria-label="巡检明细类别">
@@ -452,8 +466,10 @@ onUnmounted(() => {
 .region b { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .empty-content { color: var(--jc-ink-3); padding: 16px 0; }
 .details { overflow: hidden; min-width: 0; scroll-margin-top: 86px; }
-.details-header { display: flex; align-items: center; gap: 12px; padding: 18px 20px 12px; }
-.details-header > span { font-size: 13px; color: var(--jc-ink-3); }
+.details-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 12px; }
+.details-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.details-heading > span { font-size: 13px; color: var(--jc-ink-3); }
+.rules-button { flex: none; color: var(--jc-brand, #29477f); }
 .detail-controls { align-items: center; padding: 0 20px 14px; }
 .detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
 .detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
@@ -481,6 +497,10 @@ onUnmounted(() => {
 .collector-settings { display: grid; gap: 14px; }.collector-settings p { margin: 0; color: var(--jc-ink-3); line-height: 1.6; }
 .collector-state { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }.collector-state small { color: var(--jc-ink-3); }
 .pairing { display: flex; gap: 8px; }.pairing > .el-input { min-width: 0; flex: 1; }
+:global(.patrol-rules-popover) { padding: 15px 17px; }
+.rules-content { color: var(--jc-ink-2, #45536a); font-size: 13px; line-height: 1.65; }
+.rules-content strong { color: var(--jc-ink, #1f2937); font-size: 14px; }
+.rules-content p { margin: 8px 0 0; }
 @media (max-width: 1080px) { .metric { padding: 15px; } .metrics { gap: 10px; } }
 @media (max-width: 800px) {
   .charts { grid-template-columns: 1fr; }.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
