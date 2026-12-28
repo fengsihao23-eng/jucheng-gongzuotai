@@ -10,6 +10,7 @@ ONLINE = {"web", "combined"}
 COMBINED_TOOLS = work.TOOLS | {
     "find_page", "list_business_capabilities", "describe_business_operation", "execute_business_operation",
     "read_business_action", "read_business_result", "prepare_task_feedback",
+    "kb_wiki_graph", "kb_wiki_lint", "kb_wiki_compile_draft", "update_task_plan",
 }
 COMBINED_RULES = """
 本轮同时启用联网与公司业务。必须依据本轮实际业务查询和公开来源分别作答，再说明二者的联系。

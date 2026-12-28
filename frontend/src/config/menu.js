@@ -71,6 +71,7 @@ export const MENU_GROUPS = [
     title: '公共',
     items: [
       { key: 'xiaoju', label: '小聚', permissionOnly: true },
+      { key: 'xiaoju_governance', path: '/xiaoju-governance', label: '小聚治理与早报', anyMenu: ['xiaoju'], alwaysVisible: true },
       { key: 'kb', path: '/kb', label: '知识库' },
       { key: 'imports', path: '/imports', label: '资料导入' },
       { key: 'mcp', path: '/workbuddy', label: 'WorkBuddy 接入' },
@@ -80,7 +81,7 @@ export const MENU_GROUPS = [
 ]
 
 export function canSeeMenu(item, hasMenu, isAdmin) {
-  return (!item.adminOnly || isAdmin) && (item.anyMenu || [item.key]).some(hasMenu)
+  return (!item.adminOnly || isAdmin) && (item.alwaysVisible || (item.anyMenu || [item.key]).some(hasMenu))
 }
 
 export const PROJECT_MENUS = ['operations', 'market', 'projects', 'general_projects', 'history_projects', 'tender_projects']

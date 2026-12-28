@@ -52,6 +52,10 @@
         <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom" @blocked="x.connectedWecom">
           <button type="button" class="cli" @click="open"><i />核对企业微信<span>{{ personalStatus }}</span></button>
         </WecomImport>
+        <button type="button" class="side-link" @click="router.push('/xiaoju-governance')">
+          <el-icon><DataAnalysis /></el-icon>
+          <span>{{ auth.profile?.is_admin ? '治理观测与早报' : '我的主动早报' }}</span>
+        </button>
         <button type="button" class="back" aria-label="关闭小聚" @click="router.push(backTo)">
           <svg viewBox="0 0 20 20" width="14" height="14"><path d="M11.5 5.5L7 10l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
           返回工作台
@@ -73,24 +77,49 @@
         </button>
         <KnowledgeShare v-if="auth.hasMenu('kb')" v-slot="{open}" from-chat
           :ask-disabled="busy || !!input.trim() || !!attachments.length || !!x.reference.value" @ask="askShared">
-          <button type="button" class="bar-action share-entry" title="跨部门申请" aria-label="跨部门申请" @click="open()">
-            <el-icon><Connection /></el-icon><span>跨部门申请</span>
-          </button>
+          <button ref="shareTrigger" type="button" hidden @click="open()" />
         </KnowledgeShare>
-        <button type="button" class="bar-action organize" aria-label="小聚整理" title="小聚整理" @click="organizer?.open()">
-          <el-icon><MagicStick /></el-icon><span>小聚整理</span><b v-if="organizer?.pending">{{ organizer.pending }}</b>
-        </button>
+        <el-dropdown trigger="click" @command="onToolCmd">
+          <button type="button" class="bar-action tools-entry" aria-label="小聚工具" title="知识图谱、个人记忆、小聚整理与跨部门申请">
+            <el-icon><MagicStick /></el-icon><span>工具</span>
+            <b v-if="organizer?.pending" class="tool-badge">{{ organizer.pending }}</b>
+            <i v-else-if="automaticMode && useMemory" class="mem-dot on" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="automaticMode" command="memory">
+                <span class="xj-dd-row"><i class="xj-dd-dot" :class="{ on: useMemory }" />个人长期记忆<small class="xj-dd-sub">{{ useMemory ? '已启用' : '已暂停' }}</small></span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="auth.hasMenu('kb')" command="wiki">
+                <span class="xj-dd-row"><el-icon><Share /></el-icon>知识图谱 Wiki 与体检</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="organize">
+                <span class="xj-dd-row"><el-icon><MagicStick /></el-icon>小聚整理<small v-if="organizer?.pending" class="xj-dd-sub warn">{{ organizer.pending }} 待处理</small></span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="auth.hasMenu('kb')" command="share" divided>
+                <span class="xj-dd-row"><el-icon><Connection /></el-icon>跨部门资料申请</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button v-if="automaticMode" type="button" class="bar-action ready" :disabled="composerBusy" @click="businessMenu = true">
           <el-icon><Grid /></el-icon>能办什么
         </button>
         <button type="button" class="bar-action" aria-label="对话文件" :aria-pressed="panelOpen" @click="panelOpen ? x.closePreview() : x.openPreview()">
-          <el-icon><FolderOpened /></el-icon>文件<span v-if="sessionFiles.length + sessionArtifacts.length">{{ sessionFiles.length + sessionArtifacts.length }}</span>
+          <el-icon><FolderOpened /></el-icon>文件<span v-if="sessionFiles.length + sessionArtifacts.length" class="count-badge">{{ sessionFiles.length + sessionArtifacts.length }}</span>
         </button>
         <button v-if="messages.length" type="button" class="icon" title="新对话" aria-label="新对话" :disabled="composerBusy" @click="startNew">
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M11.5 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h8a1.5 1.5 0 0 0 1.5-1.5V8.5M9 11l6.5-6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         </button>
       </header>
 
+      <PersonaBar
+        v-if="automaticMode && !opening && !restoring && (messages.length || chatting || execution)"
+        v-model="selectedPersonaId"
+        mode="compact"
+        :disabled="composerBusy"
+        @select="onSelectPersona"
+      />
       <Organizer ref="organizer" module-key="xiaoju" :quiet="!!messages.length || panelOpen" />
       <div class="stage">
         <div class="stage-center" :inert="panelOpen && x.expanded.value">
@@ -110,6 +139,14 @@
                   :disabled="composerBusy" :executing="executing" :uploading="uploading" :can-attach="!!(automaticMode || rosterOnly) && !busy && !x.restricted.value"
                   @send="send" @stop="cancelExecution" @attach="businessInput?.click()"
                   @files="uploadFiles" @remove="removeAttachment" @options="saveConversationOptions" />
+                <PersonaBar
+                  v-if="automaticMode && !attachments.length"
+                  v-model="selectedPersonaId"
+                  mode="hero"
+                  :disabled="composerBusy"
+                  @select="onSelectPersona"
+                  @pick-example="pickPersonaExample"
+                />
                 <IndependentActions v-if="automaticMode && !attachments.length" @focus-input="focusInput" />
                 <div v-if="(automaticMode || rosterOnly) && !attachments.length" class="cards">
                   <button v-for="s in suggestions" :key="s.title" type="button" class="card" :disabled="busy" @click="chooseSuggestion(s)">
@@ -231,8 +268,11 @@
     </main>
 
     <input ref="credentialInput" type="file" accept=".env,.json,.txt" hidden @change="importCredentialFile" />
-    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg" multiple hidden @change="uploadBusinessFiles" />
+    <input ref="businessInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.doc,.docx,.ppt,.pptx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif" multiple hidden @change="uploadBusinessFiles" />
     <BusinessMenu v-model="businessMenu" :from="backTo" :access="catalog.access" @pick="fillBusinessPrompt" />
+    <WikiGraphDialog v-model="wikiGraphOpen" @ask-xiaoju="askFromWiki" />
+    <MemoryDrawer v-model="memoryDrawerOpen" v-model:enabled="useMemory" />
+    <WikiCompileDialog :target="wikiCompileTarget" @close="x.openWikiCompile(null)" @confirm-submit="submitWikiCompile" />
 
   </div>
 </template>
@@ -247,11 +287,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import { FolderOpened, Grid, MagicStick, TopRight } from '@element-plus/icons-vue'
+import { DataAnalysis, FolderOpened, Grid, MagicStick, Share, TopRight } from '@element-plus/icons-vue'
 import { uploadFile } from '@/composables/useXiaojuFiles'
 import PreviewPane from './xiaoju/PreviewPane.vue'
 import ReplyTools from './xiaoju/ReplyTools.vue'
 import FileCards from './xiaoju/FileCards.vue'
+import PersonaBar from '@/components/xiaoju/PersonaBar.vue'
+import WikiGraphDialog from '@/components/xiaoju/WikiGraphDialog.vue'
+import MemoryDrawer from '@/components/xiaoju/MemoryDrawer.vue'
+import WikiCompileDialog from '@/components/xiaoju/WikiCompileDialog.vue'
 import { useAuth } from '@/store/auth'
 import { useAssistant } from '@/store/assistant'
 import { useXiaoju } from '@/composables/useXiaoju'
@@ -276,7 +320,7 @@ provide('xiaoju', reactive(x))
 const {
   catalog, loadError, chatting, executing, execution, pollError, manualMode, uploading, attachments, businessInput,
   credentialInput, panelOpen, restoring, sessionFiles, sessionArtifacts, automaticMode, rosterOnly, STATE_LABELS, busy, input, messages, conversations, sessionId,
-  selectedModel, selectedThinking, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
+  selectedModel, selectedThinking, useMemory, selectedPersonaId, selectedPersona, wikiCompileTarget, composerBusy, active, form, result, workConfig, workTest, scrollArea, localAddress,
   testing, saving, working, importedCredentials,
 } = toRefs(reactive(x))
 const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, newConversation,
@@ -285,7 +329,16 @@ const { unbindCli, scrollDown, connectorName, loadCatalog, selectProvider, ask, 
   copyCallback, configure, init, dispose, refreshConversations, openConnector, chooseCredentialFile } = x
 
 const composer = ref()
+const shareTrigger = ref()
 const businessMenu = ref(false)
+const wikiGraphOpen = ref(false)
+const memoryDrawerOpen = ref(false)
+function onToolCmd(cmd) {
+  if (cmd === 'memory') memoryDrawerOpen.value = true
+  else if (cmd === 'wiki') wikiGraphOpen.value = true
+  else if (cmd === 'organize') organizer.value?.open()
+  else if (cmd === 'share') shareTrigger.value?.click()
+}
 const pinging = ref(false)
 const pingState = ref(null)
 const keyword = ref('')
@@ -387,6 +440,39 @@ function fillBusinessPrompt(prompt, business = true) {
   const topic = officeSubject(input.value).trim()
   input.value = topic ? `${topic}\n${prompt}` : prompt
   nextTick(() => composer.value?.focus())
+}
+function onSelectPersona(persona) {
+  selectedPersona.value = persona || null
+  if (!persona) {
+    ElMessage.info('已恢复小聚默认综合助手模式')
+    return
+  }
+  if (persona.thinking && ['off', 'medium', 'high'].includes(persona.thinking)) {
+    selectedThinking.value = persona.thinking
+  }
+  if (!x.restricted.value) {
+    if (typeof persona.business_enabled === 'boolean') x.businessEnabled.value = persona.business_enabled
+    if (typeof persona.web_search === 'boolean') x.webSearch.value = persona.web_search
+  }
+  ElMessage.success(`已切换为「${persona.name}」`)
+}
+function pickPersonaExample(prompt, persona) {
+  if (persona) onSelectPersona(persona)
+  input.value = prompt
+  focusInput()
+}
+function askFromWiki(prompt) {
+  if (composerBusy.value) return
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  input.value = prompt
+  focusInput()
+}
+function submitWikiCompile(payload) {
+  if (!payload?.prompt) return
+  x.webSearch.value = false
+  x.businessEnabled.value = true
+  ask(payload.prompt, false, 'prompt', true)
 }
 function startNew() {
   if (composerBusy.value) return
@@ -498,8 +584,15 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .cli.on { cursor: default; }
 .link { margin-left: auto; border: 0; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 11px; cursor: pointer; }
 .link:hover { color: var(--jc-down); }
-.back { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 12px; cursor: pointer; }
-.back:hover { background: rgba(20, 24, 40, .055); color: var(--jc-ink); }
+.back, .side-link { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--jc-ink-3); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.side-link { color: var(--jc-ink-2); }
+.back:hover, .side-link:hover { background: rgba(20, 24, 40, .055); color: var(--jc-brand); }
+.mem-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
+.mem-dot.on { background: var(--jc-up); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
+.tool-badge { font-size: 11px; color: #9d551d; font-weight: 600; }
+.dd-row { display: inline-flex; align-items: center; gap: 7px; min-width: 170px; }
+.dd-sub { margin-left: auto; font-size: 11px; color: var(--jc-ink-3); }
+.dd-sub.warn { color: #9d551d; font-weight: 600; }
 .scrim { display: none; }
 
 /* ---------- 主区 ---------- */
@@ -510,7 +603,7 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--jc-ink-2); }
 .model-pill,.bar-action { display: inline-flex; align-items: center; gap: 6px; height: 33px; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--jc-ink-2); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .bar-action .el-icon { font-size: 16px; }
-.bar-action span { color: var(--jc-brand); font-weight: 600; }
+.bar-action .count-badge { color: var(--jc-brand); font-weight: 600; }
 .bar-action:hover,.bar-action[aria-pressed=true],.model-pill:hover { background: #eef2f8; color: var(--jc-brand); }
 .model-pill { font-size: 12px; color: var(--jc-ink-3); }
 .model-pill i { height: 6px; width: 6px; border-radius: 50%; background: #96a5be; }
@@ -628,4 +721,11 @@ button.cli:hover { background: rgba(20, 24, 40, .055); }
 @media(max-width:1060px) { .share-entry { color:var(--jc-brand); } .share-entry .el-icon { display:none; } }
 @media(max-width:480px) { .bar-action.ready .el-icon { display:none; } .top .bar-action { padding-inline:4px; gap:3px; } }
 @media(max-width:360px) { .top .title { display:none; } .top { justify-content:space-between; } }
+</style>
+<style>
+.xj-dd-row { display: inline-flex; align-items: center; gap: 7px; min-width: 176px; }
+.xj-dd-dot { width: 7px; height: 7px; border-radius: 50%; background: #aeb7c6; flex-shrink: 0; }
+.xj-dd-dot.on { background: var(--jc-up, #2f6b4f); box-shadow: 0 0 0 2px rgba(47, 107, 79, .18); }
+.xj-dd-sub { margin-left: auto; font-size: 11px; color: var(--jc-ink-3, #697586); }
+.xj-dd-sub.warn { color: #9d551d; font-weight: 600; }
 </style>

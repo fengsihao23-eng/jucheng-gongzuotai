@@ -40,3 +40,13 @@ for _m in MODULES:
     api_router.include_router(_mod.router)
     if hasattr(_mod, "account"):
         api_router.include_router(_mod.account)
+
+from app.api.kb_wiki import memory_router as _xiaoju_memory_router, wiki_router as _kb_wiki_router  # noqa: E402
+from app.api.xiaoju_personas import personas_router as _xiaoju_personas_router, proactive_router as _xiaoju_proactive_router  # noqa: E402
+from app.api.xiaoju_governance import governance_router as _xiaoju_governance_router  # noqa: E402
+
+api_router.include_router(_kb_wiki_router)
+api_router.include_router(_xiaoju_memory_router)
+api_router.include_router(_xiaoju_personas_router)
+api_router.include_router(_xiaoju_proactive_router)
+api_router.include_router(_xiaoju_governance_router)

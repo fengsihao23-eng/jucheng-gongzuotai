@@ -3,14 +3,28 @@
     <section v-for="art in items" :key="art.id" :id="preview ? undefined : 'artifact-' + art.id"
       class="art-card" :class="'art-' + art.type">
       <header class="art-hd">
-        <div class="art-meta">
-          <span class="art-badge" :class="art.type">{{ art.chart ? '交互式图表' : '数据报表' }}</span>
+        <div class="art-meta" :class="{ clickable: art.isHtml && !preview && x?.previewArtifact }" @click="art.isHtml && !preview && x?.previewArtifact?.(art)">
+          <span class="art-badge" :class="art.type">{{ art.isHtml ? 'HTML 交互简报' : art.chart ? '交互式图表' : '数据报表' }}</span>
           <div class="art-titles">
-            <h4>{{ art.title }}</h4>
+            <h4>{{ art.title || (art.isHtml ? '交互式简报' : '数据报表') }}</h4>
             <small v-if="art.subtitle || art.unit">{{ [art.subtitle, art.unit ? '单位：' + art.unit : ''].filter(Boolean).join(' · ') }}</small>
           </div>
         </div>
-        <div v-if="art.chart" class="art-ops">
+        <div v-if="art.isHtml" class="art-ops">
+          <button v-if="!preview && x?.previewArtifact" type="button" class="op-btn primary" title="在右侧分屏预览" @click="x.previewArtifact(art)">
+            <el-icon><Monitor /></el-icon>分屏预览
+          </button>
+          <button type="button" class="op-btn" title="打印或另存为 PDF" @click="printHtml(art)">
+            <el-icon><Printer /></el-icon>打印 / PDF
+          </button>
+          <button type="button" class="op-btn" title="下载 .html 源码" @click="exportHtml(art)">
+            <el-icon><Download /></el-icon>.html
+          </button>
+          <button type="button" class="op-btn" title="全屏放大查看" aria-label="全屏放大查看" @click="zoomedHtmlId = art.id">
+            <el-icon><FullScreen /></el-icon>
+          </button>
+        </div>
+        <div v-else-if="art.chart" class="art-ops">
           <div v-if="!art.showData" class="chart-modes" role="group" aria-label="切换图表形态">
             <button v-for="m in art.modes" :key="m.value" type="button" class="mode-btn"
               :class="{ active: art.mode === m.value }" :aria-pressed="art.mode === m.value"
@@ -20,6 +34,9 @@
             {{ art.showData ? '返回图表' : '查看数据' }}
           </button>
           <template v-if="!art.showData">
+            <button v-if="!preview && x?.previewArtifact" type="button" class="op-btn" title="在右侧分屏预览" @click="x.previewArtifact(art)">
+              <el-icon><Monitor /></el-icon>分屏
+            </button>
             <button type="button" class="op-btn" title="保存高清 PNG 图表" aria-label="保存高清 PNG 图表" @click="exportPng(art)">
               <el-icon><Download /></el-icon>PNG
             </button>
@@ -28,9 +45,23 @@
             </button>
           </template>
         </div>
+        <div v-else-if="!preview && x?.previewArtifact" class="art-ops">
+          <button type="button" class="op-btn" title="在右侧分屏查看报表" @click="x.previewArtifact(art)">
+            <el-icon><Monitor /></el-icon>分屏预览
+          </button>
+        </div>
       </header>
 
-      <div v-if="!art.showData" class="art-chart-body">
+      <div v-if="art.isHtml" class="art-html-body" :class="{ compact, preview }">
+        <iframe
+          class="html-frame"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          :srcdoc="art.html || ''"
+          :title="art.title || 'HTML 交互简报'"
+        />
+      </div>
+      <div v-else-if="!art.showData" class="art-chart-body">
         <p v-if="art.pieFallback" class="data-note">这些数据不适合计算占比，已切换为柱状对比。</p>
         <Chart :ref="el => setChartRef(art.id, el)" :option="art.option" :height="compact ? '230px' : '290px'" />
       </div>
@@ -98,15 +129,35 @@
         <Chart ref="zoomChart" :option="zoomedChart.option" height="min(460px, 60dvh)" />
       </div>
     </el-dialog>
+
+    <el-dialog v-model="zoomHtmlVisible" :title="zoomedHtml?.title || 'HTML 交互简报'" width="min(1120px, calc(100vw - 24px))" align-center append-to-body>
+      <div v-if="zoomedHtml" class="zoom-wrap">
+        <div class="zoom-sub">
+          <span v-if="zoomedHtml.subtitle">{{ zoomedHtml.subtitle }}</span>
+          <span class="sp" />
+          <el-button size="small" :icon="Printer" @click="printHtml(zoomedHtml)">打印 / 导出 PDF</el-button>
+          <el-button size="small" type="primary" :icon="Download" @click="exportHtml(zoomedHtml)">下载 .html 源码</el-button>
+        </div>
+        <iframe
+          class="html-frame html-frame-full"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          :srcdoc="zoomedHtml.html || ''"
+          :title="zoomedHtml.title || 'HTML 交互简报'"
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, inject, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Download, FullScreen } from '@element-plus/icons-vue'
+import { CopyDocument, Download, FullScreen, Monitor, Printer } from '@element-plus/icons-vue'
 import Chart from '@/components/Chart.vue'
-import { artifactTable, copyGrid, spreadsheetCell } from '@/utils/richText'
+import { artifactTable, copyGrid, downloadHtmlFile, printHtmlDocument, spreadsheetCell } from '@/utils/richText'
+
+const x = inject('xiaoju', null)
 
 const props = defineProps({
   artifacts: { type: Array, default: () => [] },
@@ -125,6 +176,7 @@ const chartModes = reactive({}), tableModes = reactive({})
 const tableFilters = reactive({}), tableExpanded = reactive({}), sorts = reactive({})
 const chartRefs = new Map()
 const zoomedId = ref(''), zoomChart = ref()
+const zoomedHtmlId = ref('')
 const collator = new Intl.Collator('zh-CN', { numeric: true })
 const formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 20 })
 const empty = v => v == null || v === ''
@@ -159,9 +211,10 @@ const chartOptions = computed(() => new Map(props.artifacts.filter(art => art.ty
 })))
 
 const items = computed(() => props.artifacts.map(art => {
-  const id = art.id, chart = art.type === 'chart'
+  const id = art.id, isHtml = art.type === 'html', chart = art.type === 'chart'
+  if (isHtml) return { ...art, isHtml: true, chart: false, showData: false }
   const showData = !chart || !!tableModes[id]
-  if (!showData) return { ...art, chart, showData, ...chartOptions.value.get(id) }
+  if (!showData) return { ...art, isHtml: false, chart, showData, ...chartOptions.value.get(id) }
   const { header, rows } = artifactTable(art)
   const kw = (tableFilters[id] || '').trim().toLowerCase()
   const sort = sorts[id]
@@ -172,7 +225,7 @@ const items = computed(() => props.artifacts.map(art => {
     const typed = rows.filter(r => !empty(r[ci]))
     return typed.length && typed.every(r => typeof r[ci] === 'number') ? 'right' : art.columns?.[ci]?.align || 'left'
   })
-  return { ...art, chart, showData, rows, header, align, filtering: !!kw, sort, matches, visible: tableExpanded[id] ? matches : matches.slice(0, 12) }
+  return { ...art, isHtml: false, chart, showData, rows, header, align, filtering: !!kw, sort, matches, visible: tableExpanded[id] ? matches : matches.slice(0, 12) }
 }))
 
 const zoomedChart = computed(() => items.value.find(a => a.id === zoomedId.value))
@@ -180,6 +233,17 @@ const zoomVisible = computed({
   get: () => Boolean(zoomedChart.value),
   set: v => { if (!v) zoomedId.value = '' },
 })
+const zoomedHtml = computed(() => items.value.find(a => a.isHtml && a.id === zoomedHtmlId.value))
+const zoomHtmlVisible = computed({
+  get: () => Boolean(zoomedHtml.value),
+  set: v => { if (!v) zoomedHtmlId.value = '' },
+})
+function printHtml(art) {
+  printHtmlDocument(art.title || 'HTML 交互简报', art.html || '')
+}
+function exportHtml(art) {
+  downloadHtmlFile(art.title || 'HTML 交互简报', art.html || '')
+}
 function setChartRef(id, el) {
   if (el) chartRefs.set(id, el)
   else chartRefs.delete(id)
@@ -331,6 +395,20 @@ async function copyTable(art) {
 }
 .art-badge.chart { background: var(--jc-brand-50); color: var(--jc-brand); }
 .art-badge.table { background: var(--jc-up-bg); color: var(--jc-up); }
+.art-badge.html { background: #e8f0fe; color: #1b3275; border: 1px solid #cddaf4; }
+.art-meta.clickable { cursor: pointer; }
+.art-meta.clickable:hover h4 { color: var(--jc-brand); }
+.art-html-body { background: #fff; }
+.html-frame {
+  display: block;
+  width: 100%;
+  height: 360px;
+  border: 0;
+  background: #fff;
+}
+.art-html-body.compact .html-frame { height: 240px; }
+.art-html-body.preview .html-frame { height: 520px; }
+.html-frame-full { height: min(74dvh, 720px); border: 1px solid var(--jc-line); border-radius: 8px; }
 .art-titles { min-width: 0; overflow-wrap: anywhere; }
 .art-titles h4 {
   margin: 0;

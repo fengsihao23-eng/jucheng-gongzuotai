@@ -41,3 +41,6 @@ from app.models.vehicles import HrVehicle, HrVehicleApprovalLink, HrVehicleEvent
 from app.models.organizer import OrganizedLink  # noqa: F401
 from app.models.kb_sharing import KbShareRequest, KbImportPolicy  # noqa: F401
 from app.models.hikvision import HikvisionCollector, HikvisionFeed, HikvisionIncident, HikvisionParticipant, HikvisionSchoolScope  # noqa: F401
+from app.models.ext_xiaoju_wiki_memory import KbWikiLinkCache, XiaoJuUserMemory  # noqa: F401
+from app.models.ext_xiaoju_personas_proactive import XiaojuPromptTemplate, XiaojuProactiveSubscription  # noqa: F401
+from app.models.ext_xiaoju_governance import AuditHashChain, XiaojuTelemetryEvent  # noqa: F401

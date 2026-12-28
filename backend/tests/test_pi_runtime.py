@@ -70,7 +70,10 @@ def test_native_tools_are_proxied_and_resources_are_scoped(tmp_path, provider):
     provider[2].extend([{'tool':'read','args':{'path':'/etc/passwd'}},{'text':'sandbox-read-complete'}])
     frames, calls = run_pi(tmp_path,provider)
     ready = next(f for f in frames if f['type']=='ready')
-    assert {s['name'] for s in ready['skills']} == {'company-business','work-files'}
+    assert {s['name'] for s in ready['skills']} == {
+        'company-business', 'work-files', 'finance-receivables', 'tender-bid-review',
+        'operations-monthly', 'wecom-collaboration', 'data-analysis-sandbox', 'executive-briefing',
+    }
     assert {'read','write','edit','bash','grep','ls','find','codemode','tool_search'} <= set(ready['tools'])
     proxied = [f for f in calls if f['name']!='check_session_scope']
     assert len(proxied)==1 and proxied[0]['name']=='workspace_tool'

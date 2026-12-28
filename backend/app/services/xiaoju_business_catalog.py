@@ -1,8 +1,12 @@
 """从现有业务路由生成小聚能力目录，沿用菜单、按钮与服务内的数据权限。"""
 import ast
+from collections import OrderedDict
 import hashlib
 import inspect
+import json
 import textwrap
+import threading
+import time
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from typing import Any
@@ -33,6 +37,7 @@ MODULES = {
     "hr": ("人事考勤与招聘", "/hr"), "service": ("客服工单", "/service"),
     "cs_workbench": ("客服咨询与绩效", "/service/consult"),
     "technical_orders": ("技术部工单", "/technical-orders"),
+    "hikvision_monitor": ("海康视频巡检", "/technical-orders/hikvision"),
     "organizer": ("小聚整理", "/account?organize=1"),
     "vehicles": ("车辆管理", "/hr?tab=vehicles"),
     "tender": ("标书与方案", "/tender"), "kb": ("知识库", "/kb"),
@@ -108,6 +113,20 @@ ROUTE_EXCLUSIONS = {
     "arrears.create_arrears_task", "arrears.verify_arrears_edit", "arrears.update_arrears_task", "arrears.delete_arrears_task",
     "arrears.arrears_workbook_sheets", "arrears.arrears_workbook_sheet", "arrears.arrears_workbook_check",
     "arrears.arrears_workbook_status",
+    # Hikvision collector pairing/upload, participant management, workbook export and manual claims stay in dedicated UI.
+    "hikvision_monitor.pairing", "hikvision_monitor.revoke_collector",
+    "hikvision_monitor.enroll_collector", "hikvision_monitor.receive_patrol",
+    "hikvision_monitor.workbook", "hikvision_monitor.claim_record",
+    "hikvision_monitor.participants", "hikvision_monitor.participant_options",
+    "hikvision_monitor.add_participant", "hikvision_monitor.remove_participant",
+    # 小聚专属子路由（记忆/角色/主动早报/治理观测与一级 Wiki 工具）独立管理，不通过通用业务目录反射。
+    "kb_wiki.get_wiki_graph", "kb_wiki.get_doc_links", "kb_wiki.compile_draft", "kb_wiki.run_wiki_lint",
+    "kb_wiki.list_user_memories", "kb_wiki.save_user_memory", "kb_wiki.patch_user_memory",
+    "kb_wiki.delete_user_memory", "kb_wiki.clear_user_memories",
+    "xiaoju_personas.list_personas_and_templates", "xiaoju_personas.create_slash_template",
+    "xiaoju_personas.delete_slash_template", "xiaoju_personas.get_proactive_subscription",
+    "xiaoju_personas.put_proactive_subscription", "xiaoju_personas.trigger_proactive_preview",
+    "xiaoju_governance.governance_overview", "xiaoju_governance.governance_audit_verify",
 }
 LABELS = {
     "list_competitor_projects": "查询学校、对手与合同到期情况",
@@ -261,6 +280,8 @@ ROUTE_LABELS = {
     "technical_orders.engineer_monthly_orders": "查询工程师月度工单统计",
     "technical_orders.engineer_monthly_tasks": "查看工程师月度任务明细",
     "technical_orders.engineer_candidates": "查询可纳入统计的工程师", "technical_orders.add_engineer": "添加工程师到统计名单",
+    "hikvision_monitor.dashboard": "查询海康视频离线巡检概览与区域告警",
+    "hikvision_monitor.records": "查询海康视频巡检离线或未录制明细",
     "cs_workbench.consult_summary": "日常咨询汇总与分类统计",
     "cs_workbench.consult_records": "日常咨询记录明细",
     "cs_workbench.consult_pending": "待处理的日常咨询",
@@ -864,6 +885,14 @@ class _AccountCatalog:
                 return None
             if op.id in {"technical_orders.engineer_candidates", "technical_orders.add_engineer"}:
                 return op if engineers._can_manage_roster(self.db, p) else None
+        if op.module == "hikvision_monitor":
+            from app.models import HikvisionParticipant
+            from app.services import hikvision_monitor as hm
+            from app.services.technical_orders import can_view_team
+            if not (hm.can_manage(self.db, p) or can_view_team(p) or p.can("technical_orders:department")
+                    or self.db.get(HikvisionParticipant, p.id) is not None):
+                return None
+            return op
         if op.module == "wecom_approval":
             from app.api.wecom_approval import MENU_OF
             if op.id in {"wecom_approval.submit", "wecom_approval.template"}:
@@ -894,13 +923,102 @@ class _AccountCatalog:
         return op
 
 
+CATALOG_CACHE_TTL_SECONDS = 60.0
+CATALOG_CACHE_MAXSIZE = 256
+_catalog_cache_lock = threading.RLock()
+_catalog_cache: OrderedDict[tuple[int, str], tuple[float, dict[str, Operation]]] = OrderedDict()
+_catalog_stats = {"hits": 0, "misses": 0}
+
+
+def permission_revision(db, p: Principal) -> str:
+    """生成当前账号权限与可见业务配置摘要，任意权限变动立即改变版本号并使目录缓存失效。"""
+    from app.models import ContractWorkbook, HikvisionParticipant, KbCategory
+    from app.services.permission_revision import grant_revision
+
+    grants = grant_revision(db, p)
+    sections = {k: sorted(v) for k, v in sorted((p.sections or {}).items())} if p.sections is not None else None
+    workbook_sig = None
+    if p.menus & {"board", "contracts", "collections", "opportunities", "tender_projects", "performance", "operations"}:
+        rows = db.execute(select(ContractWorkbook.source_key, ContractWorkbook.config).order_by(ContractWorkbook.source_key)).all()
+        workbook_sig = [(k, cfg) for k, cfg in rows]
+    kb_sig = None
+    if p.has_menu("kb"):
+        rows = db.execute(select(KbCategory.name, KbCategory.reviewer_roles).where(KbCategory.parent_id.is_(None)).order_by(KbCategory.name)).all()
+        kb_sig = [(name, sorted(codes or [])) for name, codes in rows]
+    hik_member = bool(p.has_menu("technical_orders") and db.get(HikvisionParticipant, p.id) is not None)
+    payload = {
+        "grants": grants,
+        "menus": sorted(p.menus),
+        "buttons": sorted(p.buttons),
+        "scope": p.data_scope,
+        "sections": sections,
+        "all_projects": p.can_view_all_projects,
+        "admin": p.is_admin,
+        "sys_mgr": p.is_system_manager,
+        "status": p.user.status,
+        "workbench": p.workbench_enabled,
+        "hik": hik_member,
+        "wb": workbook_sig,
+        "kb": kb_sig,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def invalidate_catalog_cache(user_id: int | None = None) -> None:
+    """清理指定账号或全量业务目录缓存。"""
+    with _catalog_cache_lock:
+        if user_id is None:
+            _catalog_cache.clear()
+        else:
+            stale = [key for key in _catalog_cache if key[0] == int(user_id)]
+            for key in stale:
+                _catalog_cache.pop(key, None)
+
+
+def catalog_cache_stats() -> dict:
+    """返回目录缓存命中统计，供监控与测试校验。"""
+    with _catalog_cache_lock:
+        return {
+            "hits": _catalog_stats["hits"],
+            "misses": _catalog_stats["misses"],
+            "size": len(_catalog_cache),
+            "ttl_seconds": CATALOG_CACHE_TTL_SECONDS,
+            "maxsize": CATALOG_CACHE_MAXSIZE,
+        }
+
+
 def available(p, db):
     from app.services.xiaoju_access import can_access
     if not can_access(p):
         return {}
-    access = _AccountCatalog(p, db)
-    result = {key: item for key, op in operations().items() if (item := access.entry(op))}
+    revision = permission_revision(db, p)
+    cache_key = (int(p.id), revision)
+    now = time.monotonic()
+    static_ops = None
+    with _catalog_cache_lock:
+        cached = _catalog_cache.get(cache_key)
+        if cached is not None:
+            ts, ops = cached
+            if now - ts < CATALOG_CACHE_TTL_SECONDS:
+                _catalog_cache.move_to_end(cache_key)
+                _catalog_stats["hits"] += 1
+                static_ops = dict(ops)
+            else:
+                _catalog_cache.pop(cache_key, None)
+    if static_ops is None:
+        access = _AccountCatalog(p, db)
+        static_ops = {key: item for key, op in operations().items() if (item := access.entry(op))}
+        with _catalog_cache_lock:
+            _catalog_stats["misses"] += 1
+            # 同一账号权限版本变化时，清理该账号旧版本缓存条目。
+            for old_key in [k for k in _catalog_cache if k[0] == int(p.id) and k != cache_key]:
+                _catalog_cache.pop(old_key, None)
+            _catalog_cache[cache_key] = (now, dict(static_ops))
+            _catalog_cache.move_to_end(cache_key)
+            while len(_catalog_cache) > CATALOG_CACHE_MAXSIZE:
+                _catalog_cache.popitem(last=False)
     from app.services import wecom_cli_service
+    result = dict(static_ops)
     result.update(wecom_cli_service.operations(p.id))
     return result
 
@@ -915,6 +1033,11 @@ def get(operation_id, p, db):
         if not op:
             raise not_found("业务功能")
         return op
+    # 优先复用按 (user_id, permission_revision) 校验的目录缓存，消除每次 describe/execute 的重复 DB 查询。
+    cached_ops = available(p, db)
+    hit = cached_ops.get(operation_id)
+    if hit is not None:
+        return hit
     access = _AccountCatalog(p, db)
     item = access.entry(op)
     if not item:

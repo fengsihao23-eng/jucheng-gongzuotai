@@ -6,6 +6,7 @@
         <h1>知识库</h1>
         <span class="total">{{ meta.total_docs ?? '—' }} 篇文档</span>
         <div class="create">
+          <el-button :icon="Share" @click="wikiGraphOpen = true">知识图谱 / 体检</el-button>
           <KnowledgeShare v-slot="{ open }">
             <el-button class="share-entry" :icon="Connection" @click="open()">跨部门申请</el-button>
           </KnowledgeShare>
@@ -266,6 +267,7 @@
           <el-button type="primary" :loading="busy" @click="saveCat">保存</el-button>
         </template>
       </el-dialog>
+      <WikiGraphDialog v-model="wikiGraphOpen" @open-doc="openDoc" @ask-xiaoju="askXiaojuFromWiki" />
     </div>
   </section>
 </template>
@@ -277,10 +279,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { openFile, sessionChanged } from '@/api/client'
 import { useAuth } from '@/store/auth'
+import { useAssistant } from '@/store/assistant'
 import { date, datetime } from '@/utils/format'
 import KbDocForm from '@/components/KbDocForm.vue'
 import KnowledgeShare from '@/components/KnowledgeShare.vue'
-import { Connection, MagicStick, CircleCheckFilled, Close } from '@element-plus/icons-vue'
+import WikiGraphDialog from '@/components/xiaoju/WikiGraphDialog.vue'
+import { Connection, MagicStick, CircleCheckFilled, Close, Share } from '@element-plus/icons-vue'
 import { EditPen, Files, FolderOpened, Grid, List, Plus, Search, Upload } from '@element-plus/icons-vue'
 import DocumentGallery from './kb/DocumentGallery.vue'
 import EntryEditor from './kb/EntryEditor.vue'
@@ -291,6 +295,12 @@ const STATUS_TONE = { published: 'up', pending: 'warn', rejected: 'down', archiv
 const TAB_TITLE = { mine: '我上传的文档', review: '待我审核', archived: '已下架文档' }
 
 const auth = useAuth()
+const assistant = useAssistant()
+const wikiGraphOpen = ref(false)
+function askXiaojuFromWiki(prompt) {
+  if (assistant.available) assistant.openDrawer(prompt)
+  else ElMessage.info('请打开小聚使用该指令')
+}
 const route = useRoute()
 const router = useRouter()
 const myRoles = computed(() => (auth.profile?.roles || []).map((r) => r.code))
@@ -791,6 +801,25 @@ async function reload(initial = false) {
       if (query.category) pick(String(query.category), query.subcategory ? String(query.subcategory) : null)
       if (query.q) q.value = String(query.q)
       if (query.doc) openDoc(query.doc)
+      try {
+        const rawDraft = sessionStorage.getItem('jc_wiki_draft')
+        if (rawDraft) {
+          sessionStorage.removeItem('jc_wiki_draft')
+          const d = JSON.parse(rawDraft)
+          if (d && (d.title || d.content)) {
+            const matchedCat = tree.value.some(c => c.name === d.category) ? d.category : (category.value || '')
+            entry.value = {
+              department_code: selectedDepartment(),
+              title: String(d.title || '').slice(0, 120),
+              summary: String(d.summary || '').slice(0, 300),
+              tags: Array.isArray(d.tags) ? d.tags.slice(0, 10) : [],
+              category: matchedCat,
+              subcategory: '',
+              content_text: String(d.content || ''),
+            }
+          }
+        }
+      } catch { /* 忽略无效草稿 */ }
     }
     if (tab.value !== 'categories') await loadDocs(true)
     if (tab.value === 'browse' && initial && q.value) runSearch()

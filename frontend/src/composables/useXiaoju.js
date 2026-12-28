@@ -9,7 +9,7 @@ import { useAssistant } from '@/store/assistant'
 import { useAuth } from '@/store/auth'
 import { canRoster } from '@/views/hr/roster'
 import { verifiedConnection } from '@/composables/useWecomAuthorization'
-import { taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
+import { isImageFile, taskFiles, useXiaojuFiles } from '@/composables/useXiaojuFiles'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
 export function useXiaoju() {
@@ -28,6 +28,8 @@ export function useXiaoju() {
   const saving = ref(false)
   const executing = ref(false)
   const execution = ref(null)
+  const focusedActionId = ref('')
+  let focusActionTimer
   const pollError = ref(false)
   const manualMode = ref(false)
   const uploading = ref(false)
@@ -66,6 +68,32 @@ export function useXiaoju() {
   const input = ref('')
   const webSearch = ref(false)
   const businessEnabled = ref(false)
+  const useMemory = ref(localStorage.getItem('xj_use_memory') !== '0')
+  watch(useMemory, (v) => {
+    try { localStorage.setItem('xj_use_memory', v ? '1' : '0') } catch { /* ignore */ }
+  })
+  const selectedPersonaId = ref('')
+  const selectedPersona = ref(null)
+  const wikiCompileTarget = ref(null)
+  function openWikiCompile(payload) {
+    wikiCompileTarget.value = payload ? { ...payload, _ts: Date.now() } : null
+  }
+  const imageThumbs = new Map()
+  function rememberThumb(id, file) {
+    if (!id || !file || !isImageFile(file)) return ''
+    if (imageThumbs.has(id)) return imageThumbs.get(id)
+    try {
+      const url = URL.createObjectURL(file)
+      imageThumbs.set(id, url)
+      return url
+    } catch { return '' }
+  }
+  function revokeAllThumbs() {
+    for (const url of imageThumbs.values()) {
+      try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+    }
+    imageThumbs.clear()
+  }
   const uploads = ref([])
   const messages = ref([])
   const conversations = ref([])
@@ -96,6 +124,7 @@ export function useXiaoju() {
   function detach() {
     streamController?.abort()
     clearTimeout(pollTimer)
+    clearTimeout(focusActionTimer)
     pollGeneration++
     executing.value = false
     cancelling.value = false
@@ -228,10 +257,12 @@ export function useXiaoju() {
     scrollDown()
     try {
       if (automaticMode.value || restricted.value || (business && /已授权的知识文档\s*#\d+/.test(message)) || (rosterOnly.value && (attachments.value.length || /员工|人事|花名册|入职|工号|企微ID/.test(message)))) {
+        const imageIds = attachments.value.filter(isImageFile).map(file => file.id)
         const payload = { message, web_search: search, business_enabled: business, reference: files.reference.value?.request,
           context: business ? context.value : [],
           history: sessionId.value || !business ? [] : history, session_id: sessionId.value || null, model: selectedModel.value || null,
           thinking: selectedThinking.value, action, attachment_ids: attachments.value.map(file => file.id),
+          images: imageIds, use_memory: useMemory.value, persona_id: selectedPersonaId.value || null,
           current_page: business ? (fromPage.value || route.path).slice(0, 250) : '', resume_task_id: continuing && business ? previousId : null }
         const key = JSON.stringify(payload)
         if (pendingSend?.key !== key) {
@@ -302,19 +333,37 @@ export function useXiaoju() {
     if (providers.length) await loadCatalog()
     return true
   }
-  async function streamExecution(id, generation) {
+  function applyDelta(delta, generation) {
+    if (generation !== pollGeneration || !execution.value) return
+    if (delta.id && execution.value.id !== delta.id) return
+    if (typeof delta.partial_text === 'string') execution.value.partial_text = delta.partial_text
+    if (typeof delta.partial_thinking === 'string') execution.value.partial_thinking = delta.partial_thinking
+    pollError.value = false
+  }
+  async function streamExecution(id, generation, retry = 0) {
     streamController?.abort()
     const controller = new AbortController()
     streamController = controller
     let watchdog
+    const fallbackOrReconnect = () => {
+      if (generation !== pollGeneration || !executing.value) return
+      if (retry < 3) {
+        const delay = 800 * (2 ** retry)
+        pollTimer = setTimeout(() => {
+          if (generation === pollGeneration && executing.value) streamExecution(id, generation, retry + 1)
+        }, delay)
+      } else {
+        pollError.value = true
+        pollExecution(id, generation)
+      }
+    }
     function heartbeat() {
       clearTimeout(watchdog)
       watchdog = setTimeout(() => {
         if (generation !== pollGeneration || !executing.value) return
         controller.abort()
-        pollError.value = true
-        pollExecution(id, generation)
-      }, 15000)
+        fallbackOrReconnect()
+      }, 22000)
     }
     heartbeat()
     try {
@@ -322,6 +371,7 @@ export function useXiaoju() {
       const response = await fetch(`/api/v1/assistant/tasks/${id}/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       if (!response.ok || !response.body) throw new Error('stream unavailable')
       if (generation !== pollGeneration) return
+      pollError.value = false
       const renewed = response.headers.get('x-refresh-token')
       renewSession(token, renewed)
       const reader = response.body.getReader(), decoder = new TextDecoder()
@@ -334,15 +384,30 @@ export function useXiaoju() {
         let boundary
         while ((boundary = buffer.indexOf('\n\n')) >= 0) {
           const block = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2)
-          const data = block.split('\n').find((line) => line.startsWith('data: '))
+          const lines = block.split('\n')
+          const eventLine = lines.find((line) => line.startsWith('event: '))
+          const eventName = eventLine ? eventLine.slice(7).trim() : 'task'
+          const data = lines.find((line) => line.startsWith('data: '))
           if (!data) continue
-          if (block.startsWith('event: error')) throw new Error('session unavailable')
-          if (await applyTask(JSON.parse(data.slice(6)), generation)) { await reader.cancel(); return }
+          if (eventName === 'error') throw new Error('session unavailable')
+          const parsed = JSON.parse(data.slice(6))
+          if (eventName === 'delta') {
+            applyDelta(parsed, generation)
+            continue
+          }
+          if (await applyTask(parsed, generation)) { await reader.cancel(); return }
         }
       }
-      if (generation === pollGeneration && executing.value) pollExecution(id, generation)
+      if (generation === pollGeneration && executing.value) fallbackOrReconnect()
     } catch (error) {
-      if (!controller.signal.aborted && generation === pollGeneration && executing.value) { pollError.value = true; pollExecution(id, generation) }
+      if (!controller.signal.aborted && generation === pollGeneration && executing.value) {
+        if (error?.message === 'session unavailable') {
+          pollError.value = true
+          pollExecution(id, generation)
+        } else {
+          fallbackOrReconnect()
+        }
+      }
     } finally { clearTimeout(watchdog) }
   }
   async function pollExecution(id, generation) {
@@ -517,6 +582,11 @@ export function useXiaoju() {
           if (item.file.size > 50 * 1024 ** 2 || !item.file.size) throw new Error('文件为空或超过 50 MB')
           const uploaded = await api.upload('/assistant/business/files', item.file, {}, { silent: true })
           if (!valid()) return
+          if (isImageFile(item.file) || isImageFile(uploaded)) {
+            const previewUrl = rememberThumb(uploaded.id, item.file)
+            uploaded.is_image = true
+            if (previewUrl) uploaded.preview_url = previewUrl
+          }
           attachments.value.push(uploaded)
           uploads.value = uploads.value.filter(entry => entry !== item)
         } catch (error) {
@@ -666,28 +736,77 @@ export function useXiaoju() {
 
   // ---------------- 独立页面：初始化、路由同步、清理 ----------------
   const fromPage = ref('')  // 从哪个业务页面打开小聚，作为任务上下文
+  async function focusConfirmationFromQuery(targetSessionId, generation) {
+    const actionId = typeof route.query.action === 'string' ? route.query.action.trim() : ''
+    if (!actionId || !targetSessionId) return
+    const exp = typeof route.query.exp === 'string' ? Number(route.query.exp) : 0
+    const sig = typeof route.query.sig === 'string' ? route.query.sig.trim() : ''
+    let targetTaskId = ''
+    if (exp && sig) {
+      try {
+        const check = await api.get('/assistant/confirm-link/verify', {
+          session_id: targetSessionId,
+          action_id: actionId,
+          exp,
+          sig,
+        }, { silent: true })
+        if (generation !== initGeneration) return
+        if (!check?.valid) {
+          ElMessage.warning(check?.reason || '确认卡链接已过期或无效，请在当前对话中核对最新确认单。')
+        } else if (check.task_id) {
+          targetTaskId = check.task_id
+        }
+      } catch { /* 网络抖动时仍允许本账号在对话内手动核对 */ }
+    }
+    if (targetTaskId && targetTaskId !== execution.value?.id && !taskCache[targetTaskId]) {
+      await loadTask(targetTaskId, true)
+      if (generation !== initGeneration) return
+    }
+    focusedActionId.value = actionId
+    clearTimeout(focusActionTimer)
+    focusActionTimer = setTimeout(() => { focusedActionId.value = '' }, 8000)
+    await nextTick()
+    const cardEl = document.querySelector(`[data-action-id="${CSS.escape ? CSS.escape(actionId) : actionId.replace(/"/g, '')}"]`)
+    if (cardEl && typeof cardEl.scrollIntoView === 'function') {
+      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    if (route.query.action || route.query.exp || route.query.sig) {
+      const cleaned = { ...route.query }
+      delete cleaned.action
+      delete cleaned.exp
+      delete cleaned.sig
+      router.replace({ query: cleaned }).catch(() => {})
+    }
+  }
   async function init(routeSessionId, drawer = false) {
     const current = ++initGeneration
     const obsolete = () => current !== initGeneration || !auth.canUseXiaoju
     fromPage.value = drawer ? route.fullPath : typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
-    await loadCatalog()
+    await Promise.all([
+      loadCatalog(),
+      refreshConversations().catch(() => {}),
+    ])
     if (obsolete()) return
     if (automaticMode.value || rosterOnly.value || routeSessionId) {
       try {
-        await refreshConversations().catch(() => {})
-        if (obsolete()) return
         // 新建对话跳转时，路由守卫可能先刷新权限，导致本页在新地址生效前挂载。
         const activeId = drawer ? '' : String(route.params.id || '')
-        if (activeId) await loadConversation(activeId)
-        else {
-          selectedModel.value = catalog.value.runtime?.model || ''; selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
-          const tasks = await api.get('/assistant/tasks', null, { silent: true })
+        if (activeId) {
+          await loadConversation(activeId)
           if (obsolete()) return
-          const pending = tasks.find((task) => !task.session_id && (!TERMINAL.has(task.state) || task.state === 'awaiting_confirmation'))
-          if (pending) {
-            execution.value = pending
-            messages.value = [{ role: 'assistant', text: pending.message, task_id: pending.id }]
-            if (!TERMINAL.has(pending.state)) { executing.value = true; pollGeneration++; streamExecution(pending.id, pollGeneration) }
+          await focusConfirmationFromQuery(activeId, current)
+        } else {
+          selectedModel.value = catalog.value.runtime?.model || ''; selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
+          // 仅在无历史会话时兼容检查遗留无 session 任务，避免每次开新对话全盘扫描 tasks 目录。
+          if (!conversations.value.length) {
+            const tasks = await api.get('/assistant/tasks', null, { silent: true })
+            if (obsolete()) return
+            const pending = tasks.find((task) => !task.session_id && (!TERMINAL.has(task.state) || task.state === 'awaiting_confirmation'))
+            if (pending) {
+              execution.value = pending
+              messages.value = [{ role: 'assistant', text: pending.message, task_id: pending.id }]
+              if (!TERMINAL.has(pending.state)) { executing.value = true; pollGeneration++; streamExecution(pending.id, pollGeneration) }
+            }
           }
         }
       } catch { /* 状态恢复失败不阻止用户发起新任务 */ }
@@ -696,6 +815,7 @@ export function useXiaoju() {
     if (route.params.id && route.params.id !== sessionId.value && route.params.id !== routeSessionId) {
       await loadConversation(String(route.params.id))
       if (obsolete()) return
+      await focusConfirmationFromQuery(String(route.params.id), current)
     }
     if (assistant.draftTransfer) {
       const draft = assistant.draftTransfer
@@ -708,6 +828,7 @@ export function useXiaoju() {
         files.reference.value = draft.reference
         selectedModel.value = draft.model
         selectedThinking.value = draft.thinking
+        if (draft.personaId) selectedPersonaId.value = draft.personaId
       }
     }
     if (assistant.initialDraft) {
@@ -716,13 +837,17 @@ export function useXiaoju() {
       assistant.initialDraft = ''
       return
     }
-    const workbenchAction = !!assistant.initialMessage
-    const initial = assistant.initialMessage || (typeof route.query.q === 'string' ? route.query.q : '')
+    const queryPrompt = typeof route.query.q === 'string'
+      ? route.query.q
+      : (typeof route.query.prompt === 'string' ? route.query.prompt : '')
+    const workbenchAction = !!assistant.initialMessage || typeof route.query.prompt === 'string'
+    const initial = assistant.initialMessage || queryPrompt
     if (initial && !loadError.value) {
       assistant.initialMessage = ''
-      if (typeof route.query.q === 'string') {
+      if (typeof route.query.q === 'string' || typeof route.query.prompt === 'string') {
         const query = { ...route.query }
         delete query.q
+        delete query.prompt
         await router.replace({ query })
         if (obsolete()) return
       }
@@ -731,6 +856,8 @@ export function useXiaoju() {
   }
   function dispose() {
     uploads.value = []
+    revokeAllThumbs()
+    wikiCompileTarget.value = null
     initGeneration++
     detach()
     sessionRefresh++
@@ -766,6 +893,7 @@ export function useXiaoju() {
     saving,
     executing,
     execution,
+    focusedActionId,
     pollError,
     manualMode,
     uploading,
@@ -783,6 +911,11 @@ export function useXiaoju() {
     input,
     webSearch,
     businessEnabled,
+    useMemory,
+    selectedPersonaId,
+    selectedPersona,
+    wikiCompileTarget,
+    openWikiCompile,
     uploads,
     messages,
     conversations,

@@ -33,6 +33,7 @@
         <summary>
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.5h8v11l-2-1.2-2 1.2-2-1.2-2 1.2z M6 6h4M6 8.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
           {{ task.business_results.length }} 份业务回执<span>{{ receiptTitles(task) }}</span>
+          <button type="button" class="receipt-split-btn" title="在右侧分屏查看业务回执" @click.prevent.stop="x.previewReceipt(task.business_results[0], task.id)">分屏查看</button>
         </summary>
         <BusinessResultCard v-for="(r, i) in task.business_results" :key="r.result_id || i" :result="r" @navigate="x.navigate" />
       </details>
@@ -92,6 +93,8 @@ ol.sub { padding-left: 18px; margin: 4px 0; }
 .receipts summary::-webkit-details-marker { display: none; }
 .receipts summary:hover { border-color: var(--jc-line); color: var(--jc-ink); }
 .receipts summary span { color: var(--jc-ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.receipt-split-btn { margin-left: 4px; padding: 1px 7px; border: 1px solid var(--jc-line); border-radius: 6px; background: var(--jc-surface-2); color: var(--jc-brand); font: inherit; font-size: 11px; cursor: pointer; flex-shrink: 0; }
+.receipt-split-btn:hover { background: var(--jc-brand-50); border-color: var(--jc-brand); }
 .receipts[open] summary { margin-bottom: 4px; }
 .err { color: var(--jc-down); font-size: 13px; line-height: 1.8; }
 </style>

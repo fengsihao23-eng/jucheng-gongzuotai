@@ -5,8 +5,9 @@ from urllib.parse import urlsplit
 from app.core.response import bad_request
 from app.services import kb_privacy, xiaoju_web, xiaoju_filework
 
-TOOLS = xiaoju_filework.NAMES | {"render_chart_artifact", "render_table_artifact",
-                                "create_office_document", "read_web_source"}
+TOOLS = xiaoju_filework.NAMES | {"render_chart_artifact", "render_table_artifact", "render_html_artifact",
+                                "create_office_document", "read_web_source", "inspect_uploaded_images",
+                                "read_my_memory", "save_my_memory"}
 WEB = re.compile(r"联网|上网|网上(?:搜|找|查)|搜(?:索|集)?(?:一下)?(?:网上|全网|公开|网络|网页)|查找公开资料|搜索引擎|全网搜|检索公开|公开检索|网络搜索|web search", re.I)
 OFFLINE = re.compile(r"(?:不(?:要|用|必|能|允许|可|需要|准)?|无需|禁止|别|关闭|不要再|勿)(?:再|去|进行)?(?:联网|上网|查网|外搜|外传|公开检索|搜索|查找公开资料)|仅(?:用|根据)附件|离线")
 PRIVATE = re.compile(r"知识库|公司内部|内部资料|我司|我们公司|我公司|本公司|工作台(?:里|内|中|上|数据)|通讯录|我的(?:运营|任务|客户|合同|项目|邮件|考勤|回款|待办)|运营项目|企微|业务台账|客户名单|微盘|合同编号|工资表|身份证|密码|密钥|凭证")

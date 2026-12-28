@@ -25,9 +25,19 @@ router = APIRouter(prefix="/assistant", tags=["小聚"], dependencies=[Depends(a
 @router.get("/voice/status")
 def voice_status():
     from app.services import xiaoju_voice as voice
-    return ok({"available": voice.available(), "max_seconds": voice.MAX_SECONDS,
-               "engine": "SenseVoiceSmall · FunAudioLLM / FunASR, Alibaba Group · sherpa-onnx"},
-              headers={"Cache-Control": "no-store"})
+    caps = voice.voice_capabilities()
+    return ok({
+        **caps,
+        "available": voice.available(),
+        "max_seconds": voice.MAX_SECONDS,
+        "engine": "SenseVoiceSmall · FunAudioLLM / FunASR, Alibaba Group · sherpa-onnx",
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/vision/status")
+def vision_status():
+    from app.services import xiaoju_vision as vision
+    return ok(vision.vision_status(), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/voice/transcribe")
@@ -96,6 +106,9 @@ class ChatBody(BaseModel):
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high"] | None = None
     action: Literal["prompt", "compact"] = "prompt"
+    persona_id: str | None = Field(default=None, max_length=48)
+    use_memory: bool = True
+    images: list[str] = Field(default_factory=list, max_length=8)
 
 
 class PingBody(BaseModel):
@@ -136,10 +149,12 @@ def create_task(body: ChatBody, request: Request, p: Principal = Depends(get_pri
         reference = excerpt(filename, content, page=ref.page, sheet=ref.sheet, row=ref.row, user_id=p.id, layout=ref.layout,
                             file_revision=ref.file_revision)
         reference.update(provenance)
+    merged_attachments = list(dict.fromkeys([*(body.attachment_ids or []), *(body.images or [])]))[:20]
     return ok(create(body.message, body.context, p.id, history=[turn.model_dump() for turn in body.history],
-                     attachment_ids=body.attachment_ids, resume_task_id=body.resume_task_id, current_page=body.current_page,
+                     attachment_ids=merged_attachments, resume_task_id=body.resume_task_id, current_page=body.current_page,
                      session_id=body.session_id, model=body.model, thinking=body.thinking, action=body.action, reference=reference, request_id=body.request_id,
-                     web_search=body.web_search, business_enabled=body.business_enabled))
+                     web_search=body.web_search, business_enabled=body.business_enabled,
+                     persona_id=body.persona_id, use_memory=body.use_memory, images=list(body.images or [])))
 
 
 @router.get("/sessions")
@@ -208,7 +223,7 @@ def download_workspace_file(session_id: str, path: str | None = None, p: Princip
 
 
 @router.get("/tasks/{task_id}/report")
-def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], request: Request,
+def export_assistant_report(task_id: str, format: Literal["docx", "xlsx", "pptx", "pdf"], request: Request,
                             p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     from fastapi.responses import Response
     from urllib.parse import quote
@@ -219,7 +234,14 @@ def export_assistant_report(task_id: str, format: Literal["docx", "xlsx"], reque
     if task["state"] not in {"succeeded", "partial"} or not task.get("session_id"):
         raise bad_request("本轮尚未生成可导出的回复")
     session = xiaoju_sessions.load(p.id, task["session_id"])
-    name, content = xiaoju_office.build(session["title"], format, task["message"], task.get("artifacts", []))
+    if format in {"docx", "xlsx"}:
+        name, content = xiaoju_office.build(session["title"], format, task["message"], task.get("artifacts", []), include_summary=True)
+    else:
+        unified = xiaoju_office.generate_unified_office(
+            format, session["title"], text=task["message"], artifacts=task.get("artifacts", []),
+            user_id=p.id, session_id=task["session_id"], include_summary=True,
+        )
+        name, content = unified["filename"], unified["content"]
     log_op(db, p.id, "xiaoju.report.export", "assistant_task", task_id, after={"format": format}, ip=client_ip(request))
     db.commit()
     return Response(content, media_type="application/octet-stream", headers={
@@ -231,17 +253,30 @@ async def stream_task(task_id: str, request: Request):
     import asyncio
     import json
     from fastapi.responses import StreamingResponse
-    from app.services.xiaoju_service import read, TERMINAL
+    from app.services.xiaoju_service import _load, _live_path, _path, read, read_live, task_root, TERMINAL
     from app.services import xiaoju_sessions as sessions
     from app.core.db import SessionLocal
     # StreamingResponse 生命周期内不占用数据库连接，避免排队任务耗尽连接池。
     with SessionLocal() as db:
         user_id = get_principal(request, db).id
     initial = await asyncio.to_thread(read, task_id, user_id)
+    root = task_root()
+    task_file = _path(root, task_id)
+    live_file = _live_path(root, task_id)
+
+    def _file_mtime_ns(path) -> int:
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return 0
 
     async def events():
         current = initial
         ticks = 0
+        task_mtime_ns = 0
+        live_mtime_ns = 0
+        mtime = 0.0
+        session_id = initial.get("session_id")
         while not await request.is_disconnected():
             try:
                 if current is not None:
@@ -249,18 +284,36 @@ async def stream_task(task_id: str, request: Request):
                     if current["state"] in TERMINAL:
                         return
                     mtime = current["updated_at"]
+                    session_id = current.get("session_id")
+                    task_mtime_ns = _file_mtime_ns(task_file)
+                    live_mtime_ns = _file_mtime_ns(live_file)
                     ticks = 0
                     current = None
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.25)
                 ticks += 1
-                # 不变时只看任务的更新时间，避免每秒重复查权限和所有历史回执。
-                from app.services.xiaoju_service import _load, task_root
-                raw = await asyncio.to_thread(_load, task_root(), task_id)
-                if raw["updated_at"] != mtime or raw["state"] in TERMINAL:
-                    current = await asyncio.to_thread(read, task_id, user_id)
-                elif ticks % 15 == 0:
-                    if raw.get("session_id"):
-                        await asyncio.to_thread(sessions.load, user_id, raw["session_id"])
+                # 先看 task.json 与 .live.json 的 mtime_ns：流式文本变化走极轻量 event: delta（零 DB 查询）。
+                cur_task_ns = _file_mtime_ns(task_file)
+                if cur_task_ns != task_mtime_ns:
+                    raw = await asyncio.to_thread(_load, root, task_id)
+                    task_mtime_ns = cur_task_ns
+                    if raw["updated_at"] != mtime or raw["state"] in TERMINAL:
+                        current = await asyncio.to_thread(read, task_id, user_id)
+                        continue
+                cur_live_ns = _file_mtime_ns(live_file)
+                if cur_live_ns and cur_live_ns != live_mtime_ns:
+                    live_mtime_ns = cur_live_ns
+                    live = await asyncio.to_thread(read_live, root, task_id)
+                    if live:
+                        yield "event: delta\ndata: " + json.dumps({
+                            "id": task_id,
+                            "partial_text": live.get("partial_text", ""),
+                            "partial_thinking": live.get("partial_thinking", ""),
+                            "updated_at": live.get("updated_at"),
+                        }, ensure_ascii=False) + "\n\n"
+                        continue
+                if ticks % 60 == 0:
+                    if session_id:
+                        await asyncio.to_thread(sessions.load, user_id, session_id)
                     yield ": keepalive\n\n"
             except BizError:
                 yield 'event: error\ndata: {"message":"当前任务已不可访问，请新建对话。"}\n\n'
@@ -372,6 +425,45 @@ def business_result(result_id: str, full: bool = False, p: Principal = Depends(g
 def business_action(action_id: str, p: Principal = Depends(get_principal)):
     from app.services.xiaoju_business import read_action
     return ok(read_action(action_id, p.id))
+
+
+@router.get("/confirm-link/verify")
+def verify_confirm_link(
+    session_id: str = Query(..., pattern="^[a-f0-9]{32}$"),
+    action_id: str = Query(..., min_length=1, max_length=64),
+    exp: int = Query(..., ge=0),
+    sig: str = Query(..., min_length=8, max_length=128),
+    p: Principal = Depends(get_principal),
+):
+    """核验企业微信确认卡跳转深链的 HMAC 签名、有效期与当前账号对目标执行单的访问权。"""
+    import time as _time
+    from app.services import xiaoju_wecom_chat
+    from app.services.xiaoju_business import read_action
+
+    if int(exp) < int(_time.time()):
+        return ok({"valid": False, "reason": "确认卡跳转链接已过期，但若执行单仍在有效期内，可在下方直接核对。"},
+                  headers={"Cache-Control": "private, no-store"})
+    sig_ok = xiaoju_wecom_chat.verify_confirmation_sig(
+        session_id=session_id,
+        action_id=action_id,
+        user_id=p.id,
+        exp=exp,
+        sig=sig,
+    )
+    if not sig_ok:
+        return ok({"valid": False, "reason": "链接签名无效或与当前登录账号不匹配。"},
+                  headers={"Cache-Control": "private, no-store"})
+    try:
+        action = read_action(action_id, p.id)
+    except BizError as exc:
+        return ok({"valid": False, "reason": exc.message}, headers={"Cache-Control": "private, no-store"})
+    return ok({
+        "valid": True,
+        "action_id": action["id"],
+        "task_id": action.get("task_id"),
+        "state": action.get("state"),
+        "title": action.get("title"),
+    }, headers={"Cache-Control": "private, no-store"})
 
 
 class FeedbackChoice(BaseModel):

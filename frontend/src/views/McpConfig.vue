@@ -9,8 +9,67 @@
       <Kpi label="服务端点" :value="srv.transport" hint="Streamable HTTP" />
       <Kpi label="可调用工具" :value="srv.tools_mine" :unit="`/ ${srv.tools_total}`" hint="按你的角色授权" />
       <Kpi label="频率上限" :value="srv.rate_limit_per_min" unit="次/分钟" hint="单用户" />
-      <Kpi label="近 14 天调用" :value="stats.total" unit="次" :hint="srv.is_admin ? '全公司' : '我的'" />
+      <Kpi
+        v-if="statsAvailable"
+        label="近 30 天调用"
+        :value="stats.total"
+        unit="次"
+        :hint="`${srv.is_admin ? '全公司' : '我的'} · 成功率 ${mcpSuccessRateText}`"
+      />
+      <Kpi v-else label="文件链接有效期" :value="srv.file_link_ttl ? Math.round(srv.file_link_ttl / 60) : '—'" unit="分钟" hint="临时签名链接" />
     </div>
+
+    <!-- U22 · 近 30 天 MCP 调用监控增强（老后端无 /mcp-config/stats 接口时静默隐藏不报错） -->
+    <Panel v-if="statsAvailable" class="mb-16" title="近 30 天 MCP 调用监控" :sub="srv.is_admin ? '全公司 MCP 工具调用健康与热点分布' : '我的 MCP 工具调用健康与热点分布'">
+      <template #extra>
+        <StatusPill :text="`成功率 ${mcpSuccessRateText}`" :tone="mcpSuccessRate >= 0.95 ? 'up' : mcpSuccessRate >= 0.8 ? 'warn' : 'down'" dot />
+      </template>
+      <div class="mcp-monitor-grid">
+        <div class="mcp-metrics">
+          <div class="mm-box">
+            <span>调用总量</span>
+            <strong class="jc-num">{{ stats.total || 0 }}</strong>
+          </div>
+          <div class="mm-box up">
+            <span>成功执行</span>
+            <strong class="jc-num">{{ outcomeCounts.ok }}</strong>
+          </div>
+          <div class="mm-box warn">
+            <span>频率限流</span>
+            <strong class="jc-num">{{ outcomeCounts.rateLimited }}</strong>
+          </div>
+          <div class="mm-box down">
+            <span>越权 / 拒绝</span>
+            <strong class="jc-num">{{ outcomeCounts.denied }}</strong>
+          </div>
+          <div class="mm-box err">
+            <span>执行异常</span>
+            <strong class="jc-num">{{ outcomeCounts.error }}</strong>
+          </div>
+        </div>
+
+        <div class="mcp-top-tools">
+          <div class="mt-hd">
+            <b>热门工具排行（近 30 天）</b>
+            <span class="jc-muted jc-small">{{ topTools.length ? `TOP ${topTools.length}` : '暂无调用' }}</span>
+          </div>
+          <div v-if="topTools.length" class="mt-list">
+            <div v-for="(item, idx) in topTools" :key="item.tool_code" class="mt-row">
+              <span class="mt-rank jc-num">{{ idx + 1 }}</span>
+              <div class="mt-info">
+                <span class="mt-name">{{ toolName(item.tool_code) }}</span>
+                <code class="jc-mono jc-muted">{{ item.tool_code }}</code>
+              </div>
+              <div class="mt-bar-wrap">
+                <div class="mt-bar"><i :style="{ width: Math.max(6, Math.round((item.calls / maxToolCalls) * 100)) + '%' }" /></div>
+                <small class="jc-num">{{ item.calls }} 次<template v-if="item.avg_ms"> · {{ item.avg_ms }}ms</template></small>
+              </div>
+            </div>
+          </div>
+          <p v-else class="jc-muted jc-small mt-empty">近 30 天内暂无 MCP 工具调用记录。</p>
+        </div>
+      </div>
+    </Panel>
 
     <el-tabs v-model="tab">
       <el-tab-pane label="接入配置" name="setup">
@@ -158,7 +217,8 @@ const srv = ref({})
 const cfg = ref({})
 const tools = ref([])
 const roleOpts = ref({ roles: [], departments: [] })
-const stats = ref({ total: 0, by_outcome: {}, trend: [] })
+const stats = ref({ total: 0, by_outcome: {}, by_tool: [], trend: [] })
+const statsAvailable = ref(false)
 const audit = ref({ items: [], total: 0 })
 const af = reactive({ tool: '', outcome: '', page: 1 })
 const plain = ref('')
@@ -174,10 +234,37 @@ const snippet = computed(() => {
 })
 const trendOpt = computed(() => ({
   grid: baseGrid({ top: 16 }), tooltip: { trigger: 'axis' },
-  xAxis: { type: 'category', data: stats.value.trend.map((d) => d.date.slice(5)) },
+  xAxis: { type: 'category', data: (stats.value.trend || []).map((d) => String(d.date || '').slice(5)) },
   yAxis: { type: 'value', minInterval: 1 },
-  series: [{ type: 'bar', data: stats.value.trend.map((d) => d.calls), barMaxWidth: 18 }],
+  series: [{ type: 'bar', data: (stats.value.trend || []).map((d) => d.calls), barMaxWidth: 18 }],
 }))
+
+const outcomeCounts = computed(() => {
+  const o = stats.value.by_outcome || {}
+  return {
+    ok: Number(o.ok ?? stats.value.ok_count ?? 0),
+    rateLimited: Number(o.rate_limited ?? stats.value.rate_limited ?? 0),
+    denied: Number(o.denied ?? 0) + Number(o.unauthorized ?? 0) + Number(stats.value.denied_count ?? 0),
+    error: Number(o.error ?? stats.value.error_count ?? 0),
+  }
+})
+const mcpSuccessRate = computed(() => {
+  if (typeof stats.value.success_rate === 'number') {
+    return stats.value.success_rate > 1 ? stats.value.success_rate / 100 : stats.value.success_rate
+  }
+  const total = Number(stats.value.total || 0)
+  return total ? outcomeCounts.value.ok / total : 1
+})
+const mcpSuccessRateText = computed(() => {
+  const total = Number(stats.value.total || 0)
+  return total || typeof stats.value.success_rate === 'number' ? (mcpSuccessRate.value * 100).toFixed(1) + '%' : '—'
+})
+const topTools = computed(() => {
+  const list = stats.value.by_tool || stats.value.top_tools || []
+  return Array.isArray(list) ? list.slice(0, 8) : []
+})
+const maxToolCalls = computed(() => Math.max(1, ...topTools.value.map(t => Number(t.calls || 0))))
+const toolName = (code) => tools.value.find(t => t.tool_code === code)?.name || code
 
 const fmtParams = (p) => {
   if (!p) return ''
@@ -187,10 +274,24 @@ const fmtParams = (p) => {
 const copy = async (t) => { await navigator.clipboard.writeText(t); ElMessage.success('已复制') }
 
 async function load() {
-  ;[srv.value, cfg.value, tools.value, roleOpts.value, stats.value] = await Promise.all([
-    api.get('/mcp-config/server'), api.get('/mcp-config/config'), api.get('/mcp-config/tools'),
-    api.get('/mcp-config/roles'), api.get('/mcp-config/stats'),
+  const [s, c, t, r, st] = await Promise.all([
+    api.get('/mcp-config/server'),
+    api.get('/mcp-config/config'),
+    api.get('/mcp-config/tools'),
+    api.get('/mcp-config/roles'),
+    api.get('/mcp-config/stats', { days: 30 }, { silent: true }).catch(() => null),
   ])
+  srv.value = s
+  cfg.value = c
+  tools.value = t
+  roleOpts.value = r
+  if (st && typeof st === 'object') {
+    stats.value = { total: 0, by_outcome: {}, by_tool: [], trend: [], ...st }
+    statsAvailable.value = true
+  } else {
+    stats.value = { total: 0, by_outcome: {}, by_tool: [], trend: [] }
+    statsAvailable.value = false
+  }
 }
 async function loadAudit(p = af.page) {
   af.page = p
@@ -237,4 +338,48 @@ onMounted(load)
 .ex .q { font-family: var(--jc-font-serif); font-size: 14px; margin-bottom: 4px; }
 .steps { margin: 16px 0 0; padding-left: 20px; line-height: 1.9; font-size: 13px; }
 .line { padding: 8px 0; border-bottom: 1px solid var(--jc-line-2); }
+.mcp-monitor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 16px;
+  align-items: start;
+}
+.mcp-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.mm-box {
+  padding: 10px 12px;
+  border: 1px solid var(--jc-line-2);
+  border-radius: 8px;
+  background: var(--jc-surface-2);
+}
+.mm-box:first-child { grid-column: 1 / -1; }
+.mm-box span { display: block; font-size: 11.5px; color: var(--jc-ink-3); }
+.mm-box strong { display: block; margin-top: 3px; font-size: 20px; color: var(--jc-brand); }
+.mm-box.up strong { color: var(--jc-up); }
+.mm-box.warn strong { color: var(--jc-warn); }
+.mm-box.down strong, .mm-box.err strong { color: var(--jc-down); }
+.mcp-top-tools {
+  border: 1px solid var(--jc-line-2);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--jc-surface-2);
+}
+.mt-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 13px; }
+.mt-list { display: flex; flex-direction: column; gap: 8px; }
+.mt-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 150px; align-items: center; gap: 10px; }
+.mt-rank { font-size: 12px; font-weight: 600; color: var(--jc-ink-3); text-align: center; }
+.mt-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mt-name { font-size: 12.5px; font-weight: 500; color: var(--jc-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-info code { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-bar-wrap { display: flex; flex-direction: column; gap: 3px; text-align: right; }
+.mt-bar { height: 6px; border-radius: 999px; background: var(--jc-line); overflow: hidden; }
+.mt-bar i { display: block; height: 100%; border-radius: 999px; background: var(--jc-brand); }
+.mt-bar-wrap small { font-size: 11px; color: var(--jc-ink-3); }
+.mt-empty { margin: 14px 0 4px; text-align: center; }
+@media (max-width: 820px) {
+  .mcp-monitor-grid { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

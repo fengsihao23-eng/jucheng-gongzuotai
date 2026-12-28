@@ -40,7 +40,28 @@ def log_op(db: Session, user_id: int | None, action: str, target_type: str | Non
     ctx = current.get()
     if ctx is not None:
         ctx.notes.append(mask(encode({"action":action,"target":target_type,"id":target_id,"before":before,"after":after})))
-    db.add(LogOperation(user_id=user_id, action=action, target_type=target_type,
-                        target_id=None if target_id is None else str(target_id),
-                        before=mask(encode(before)) if before else None,
-                        after=mask(encode(after)) if after else None, client_ip=ip, created_at=utcnow()))
+    op = LogOperation(user_id=user_id, action=action, target_type=target_type,
+                      target_id=None if target_id is None else str(target_id),
+                      before=mask(encode(before)) if before else None,
+                      after=mask(encode(after)) if after else None, client_ip=ip, created_at=utcnow())
+    db.add(op)
+    # U21：对小聚、AI 治理、MCP、权限与系统配置类操作自动追加 SHA-256 防篡改哈希链存证（savepoint 隔离绝不阻塞主业务）。
+    if action and (
+        action.startswith(("xiaoju.", "assistant.", "governance.", "mcp.", "admin.", "auth.", "kb."))
+        or target_type in {"assistant_session", "assistant_task", "xiaoju_user_memory", "xiaoju_prompt_template",
+                           "xiaoju_proactive", "xiaoju_proactive_subscription", "audit_hash_chain", "integration", "mcp_tool"}
+    ):
+        try:
+            from app.services import audit_chain
+            audit_chain.append_audit_hash(
+                db,
+                log_operation_id=op.id,
+                user_id=user_id,
+                action=action,
+                target_type=target_type,
+                target_id=None if target_id is None else str(target_id),
+                payload={"before": before, "after": after},
+                commit=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass

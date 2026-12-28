@@ -1,9 +1,11 @@
 """Pi 原生工具运行于无网络、无密钥的独立 Docker 容器。"""
 import json
+import logging
 import os
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
@@ -12,13 +14,107 @@ from app.core.config import settings
 from app.core.response import bad_request, forbidden, not_found
 from app.services import xiaoju_sessions as sessions
 
+log = logging.getLogger("xiaoju.workspace")
+
 TOOLS = {"read", "write", "edit", "bash", "grep", "find", "ls"}
 MAX_FILE = 50 * 1024 * 1024
 MAX_WORKSPACE = 200 * 1024 * 1024
+FALLBACK_SANDBOX_IMAGE = "jucheng-xiaoju-workspace:1.3.0"
+IMAGE_PROBE_TTL_SECONDS = 30.0
+
+_V2_PACKAGES = [
+    "python3", "pandas", "numpy", "matplotlib", "pypdf", "openpyxl",
+    "python-docx", "pillow", "chardet", "python-pptx", "PyMuPDF", "pdfplumber", "fonts-noto-cjk",
+]
+_V1_PACKAGES = ["python3", "openpyxl", "python-docx", "pillow"]
+
+_probe_lock = threading.Lock()
+_probe_cache: dict[str, tuple[float, str, dict]] = {}
+_task_containers_lock = threading.Lock()
+_task_containers: dict[str, tuple[str, int, str]] = {}  # task_id -> (container_name, user_id, session_id)
 
 
 class WorkspaceLimit(ValueError):
     pass
+
+
+def clear_image_cache() -> None:
+    """清除沙箱镜像能力探针缓存（便于测试或镜像升级后立即生效）。"""
+    with _probe_lock:
+        _probe_cache.clear()
+
+
+def _image_exists(image: str) -> bool:
+    if not image or not shutil.which("docker"):
+        return False
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, timeout=5,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _image_version(image: str) -> str:
+    _, _, tag = image.rpartition(":")
+    return tag if ":" in image and tag else "unknown"
+
+
+def _packages_for_image(image: str) -> list[str]:
+    version = _image_version(image)
+    if version.startswith("2.") or version == "latest":
+        return list(_V2_PACKAGES)
+    return list(_V1_PACKAGES)
+
+
+def resolve_sandbox_image(*, force_refresh: bool = False) -> tuple[str, dict]:
+    """探测宿主机沙箱镜像：优先使用配置镜像（默认 v2.0.0），未构建时优雅回退至 v1.3.0。"""
+    configured = (settings.assistant_sandbox_image or "jucheng-xiaoju-workspace:2.0.0").strip()
+    docker_ok = bool(shutil.which("docker"))
+    cache_key = f"{int(settings.assistant_sandbox_enabled)}:{int(docker_ok)}:{configured}"
+    now = time.monotonic()
+    if not force_refresh:
+        with _probe_lock:
+            cached = _probe_cache.get(cache_key)
+            if cached and now - cached[0] < IMAGE_PROBE_TTL_SECONDS:
+                return cached[1], dict(cached[2])
+
+    active = configured
+    fallback = False
+    image_present = False
+
+    if docker_ok:
+        if _image_exists(configured):
+            image_present = True
+        elif configured != FALLBACK_SANDBOX_IMAGE and _image_exists(FALLBACK_SANDBOX_IMAGE):
+            active = FALLBACK_SANDBOX_IMAGE
+            fallback = True
+            image_present = True
+            log.warning("沙箱镜像 %s 尚未构建，已自动降级使用兼容镜像 %s", configured, active)
+
+    version = _image_version(active)
+    info = {
+        "enabled": bool(settings.assistant_sandbox_enabled),
+        "docker_available": docker_ok,
+        "configured_image": configured,
+        "active_image": active,
+        "fallback": fallback,
+        "image_present": image_present,
+        "version": version,
+        "cjk_fonts": version.startswith("2.") or version == "latest",
+        "packages": _packages_for_image(active),
+    }
+    with _probe_lock:
+        _probe_cache[cache_key] = (now, active, info)
+    return active, dict(info)
+
+
+def capabilities(*, force_refresh: bool = False) -> dict:
+    """返回当前沙箱镜像与运行能力探针结果。"""
+    _, info = resolve_sandbox_image(force_refresh=force_refresh)
+    return info
 
 
 def over_limit(path):
@@ -79,11 +175,27 @@ def import_attachment(user_id, session_id, attachment_id):
     dest = target / name
     if dest.is_symlink() or target.is_symlink():
         raise forbidden("工作文件目录无效")
+    # 按附件大小与内容摘要幂等复用，避免长对话每轮重复全量拷贝大文件。
+    expected_size = int(record.get("size") or 0)
+    expected_sha = str(record.get("sha256") or "")
+    stamp = target / f".{attachment_id}.sha256"
+    if (dest.is_file() and not dest.is_symlink() and expected_size > 0
+            and dest.stat().st_size == expected_size and expected_sha
+            and stamp.is_file() and not stamp.is_symlink()):
+        try:
+            if stamp.read_text().strip() == expected_sha:
+                return "/workspace/uploads/" + name
+        except OSError:
+            pass
     from app.services.xiaoju_tools import private_bytes
     private_bytes(dest, source.read_bytes())
+    if expected_sha:
+        private_bytes(stamp, expected_sha.encode("utf-8"))
     if os.geteuid() == 0:
         os.chown(target, 10001, 10001)
         os.chown(dest, 10001, 10001)
+        if stamp.exists():
+            os.chown(stamp, 10001, 10001)
     return "/workspace/uploads/" + name
 
 
@@ -94,6 +206,55 @@ def _mount(user_id, session_id):
     return f"type=bind,src={folder(user_id, session_id).resolve()},dst=/workspace"
 
 
+def _base_docker_args(container: str, user_id: int, session_id: str, task_id: str, mem_limit: str) -> list[str]:
+    uid, gid = (10001, 10001) if os.geteuid() == 0 else (os.getuid(), os.getgid())
+    return [
+        "--name", container, "--network", "none", "--read-only",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
+        "--cpus", "1", "--memory", mem_limit, "--memory-swap", mem_limit, "--pids-limit", "64",
+        "--ulimit", f"fsize={MAX_FILE}:{MAX_FILE}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
+        "--mount", _mount(user_id, session_id), "--workdir", "/workspace", "--env", "HOME=/tmp",
+        "--env", "MPLCONFIGDIR=/tmp/.matplotlib", "--env", "FONTCONFIG_CACHE=/tmp/.fontconfig",
+        "--env", "PI_OFFLINE=1", "--label", "jucheng.xiaoju=true", "--label", f"jucheng.task={task_id}",
+    ]
+
+
+def _ensure_task_container(user_id: int, session_id: str, task_id: str, active_image: str, mem_limit: str) -> str | None:
+    """在单次任务生命周期内复用同一个无网受限容器，消除重复冷启动 1.94GB 镜像开销。"""
+    if not task_id or not getattr(settings, "assistant_sandbox_reuse", True):
+        return None
+    with _task_containers_lock:
+        existing = _task_containers.get(task_id)
+        if existing and existing[1] == int(user_id) and existing[2] == session_id:
+            return existing[0]
+    container = "xiaoju-pool-" + uuid.uuid4().hex[:16]
+    ttl = max(120, int(settings.assistant_task_timeout_seconds) + 60)
+    cmd = ["docker", "run", "-d", "--rm", *_base_docker_args(container, user_id, session_id, task_id, mem_limit),
+           active_image, "sleep", str(ttl)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if proc.returncode != 0:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    with _task_containers_lock:
+        _task_containers[task_id] = (container, int(user_id), session_id)
+    return container
+
+
+def release_task_container(task_id: str) -> None:
+    """任务结束、取消或异常退出时立即销毁复用的任务级沙箱容器。"""
+    if not task_id:
+        return
+    with _task_containers_lock:
+        entry = _task_containers.pop(task_id, None)
+    if entry:
+        try:
+            subprocess.run(["docker", "rm", "-f", entry[0]], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def execute(user_id, session_id, tool, args, task_id=""):
     sessions.load(user_id, session_id)  # 每次调用重新核对权限，含密码/连接变更。
     if not available():
@@ -101,19 +262,23 @@ def execute(user_id, session_id, tool, args, task_id=""):
     if tool not in TOOLS or not isinstance(args, dict):
         raise bad_request("未知的工作文件工具")
     prepare(user_id, session_id)
-    container = "xiaoju-" + uuid.uuid4().hex
-    uid, gid = (10001, 10001) if os.geteuid() == 0 else (os.getuid(), os.getgid())
-    command = ["docker", "run", "--rm", "--name", container, "--network", "none", "--read-only",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
-               "--cpus", "1", "--memory", "384m", "--memory-swap", "384m", "--pids-limit", "64",
-               "--ulimit", f"fsize={MAX_FILE}:{MAX_FILE}", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
-               "--mount", _mount(user_id, session_id), "--workdir", "/workspace", "--env", "HOME=/tmp",
-               "--env", "PI_OFFLINE=1", "--label", "jucheng.xiaoju=true", "--label", f"jucheng.task={task_id}",
-               "-i", settings.assistant_sandbox_image, "node", "/runtime/workspace.mjs"]
+    active_image, image_info = resolve_sandbox_image()
+    # v2.0 镜像内置 pandas/matplotlib，预留 512MB 内存上限避免图表渲染 OOM，仍严守无网络与只读根文件系统。
+    mem_limit = "512m" if image_info.get("cjk_fonts") else "384m"
+    reused_container = _ensure_task_container(user_id, session_id, task_id, active_image, mem_limit)
+    ephemeral_container = None
+    if reused_container:
+        command = ["docker", "exec", "-i", reused_container, "node", "/runtime/workspace.mjs"]
+    else:
+        ephemeral_container = "xiaoju-" + uuid.uuid4().hex
+        command = ["docker", "run", "--rm", *_base_docker_args(ephemeral_container, user_id, session_id, task_id, mem_limit),
+                   "-i", active_image, "node", "/runtime/workspace.mjs"]
     # 容器文件系统中没有 API 配置、数据库凭证、Docker socket 或其他员工工作文件。
+    aborted = False
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + settings.assistant_sandbox_timeout_seconds
+        last_limit_check = time.monotonic()
         initial = json.dumps({"tool": tool, "args": args})
         while True:
             try:
@@ -121,20 +286,30 @@ def execute(user_id, session_id, tool, args, task_id=""):
                 break
             except subprocess.TimeoutExpired:
                 initial = None
-                if over_limit(folder(user_id, session_id)):
-                    raise WorkspaceLimit()
+                now_t = time.monotonic()
+                if now_t - last_limit_check >= 2.0:
+                    last_limit_check = now_t
+                    if over_limit(folder(user_id, session_id)):
+                        aborted = True
+                        raise WorkspaceLimit()
                 if task_id:
                     from app.services.xiaoju_service import _load, task_root
                     if _load(task_root(), task_id).get("cancel_requested"):
+                        aborted = True
                         raise subprocess.TimeoutExpired(command, 0)
-                if time.monotonic() > deadline:
+                if now_t > deadline:
+                    aborted = True
                     raise subprocess.TimeoutExpired(command, settings.assistant_sandbox_timeout_seconds)
         if process.returncode:
+            if reused_container:
+                # 复用容器可能意外退出，清理缓存下次重建。
+                release_task_container(task_id)
             return {"content": [{"type": "text", "text": "工作文件工具未完成，请核对文件或脚本后重试。"}], "isError": True}
         if len(output) > 8 * 1024 * 1024:
             raise ValueError("tool response too large")
         value = json.loads(output)
         if over_limit(folder(user_id, session_id)):
+            aborted = True
             raise WorkspaceLimit()
         return value
     except WorkspaceLimit:
@@ -142,9 +317,18 @@ def execute(user_id, session_id, tool, args, task_id=""):
     except subprocess.TimeoutExpired:
         return {"content": [{"type": "text", "text": "脚本超过执行时限，已停止；已保存的工作文件仍在。"}], "isError": True}
     except (OSError, ValueError):
+        if reused_container:
+            release_task_container(task_id)
         return {"content": [{"type": "text", "text": "独立执行环境暂时不可用，请稍后重试。"}], "isError": True}
     finally:
-        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=10)
+        if aborted and reused_container:
+            # 超时、超配额或取消时立刻销毁复用容器，彻底杀掉容器内遗留子进程。
+            release_task_container(task_id)
+        if ephemeral_container and (aborted or ('process' in locals() and process.poll() is None)):
+            try:
+                subprocess.run(["docker", "rm", "-f", ephemeral_container], capture_output=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
         if 'process' in locals():
             try:
                 process.communicate(timeout=5)
