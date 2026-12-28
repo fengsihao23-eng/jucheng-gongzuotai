@@ -1347,6 +1347,17 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             "tools": visible_tools,
             "history": history or [],
         }
+        if file_context:
+            # Put the current attachment in the user-turn payload as well as
+            # the system context.  Long conversations can contain an older
+            # assistant message claiming that no file was uploaded.  The
+            # explicit current-turn instruction prevents that stale answer
+            # from suppressing the first real file-reading tool call.
+            base_init["message"] += (
+                "\n\n【本轮已上传附件】以下文件由服务端确认可读："
+                + json.dumps(file_context, ensure_ascii=False)
+                + "。请先调用 read_document_text 读取相关 file_id，再回答用户，不能凭历史回复说没有附件。"
+            )
         requested_format = work.requested_format(message) if tools.independent else None
         if tools.independent:
             base_init["system"] = work.SYSTEM + modes.PERSONAL_RULES + "\n今天是 " + str(today())
