@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const workbench = "https://juchengcc.com"
@@ -24,6 +25,15 @@ const cadence = 2 * time.Minute
 
 var tokenPattern = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
 var errUnauthorized = errors.New("巡检电脑接入授权无效，请在工作台重新生成接入码。")
+
+func normalizeToken(value string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '\u200b' || r == '\ufeff' {
+			return -1
+		}
+		return r
+	}, value)
+}
 
 type bootstrap struct {
 	PortalURL   string            `json:"portal_url"`

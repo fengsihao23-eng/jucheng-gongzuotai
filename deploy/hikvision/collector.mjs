@@ -87,7 +87,10 @@ async function readPage(client, spec, origin, number, size) {
       throw new WebError("网页查询结果无法解析。");
     }
     const code = scalar(result?.code);
-    if (code !== "0") throw new WebError("网页查询失败，请检查平台权限和视频网管服务。");
+    if (code !== "0") {
+      const detail = scalar(result?.msg) || scalar(result?.message) || scalar(result?.error);
+      throw new WebError(`网页查询失败${detail ? `：${detail}` : `（返回码 ${code}）`}，请检查平台权限和视频网管服务。`);
+    }
     const data = result.data;
     if (!data || !Number.isSafeInteger(data.total) || data.total < 0 || data.pageNo !== number
       || !Number.isSafeInteger(data.pageSize) || data.pageSize < 1 || !Array.isArray(data.list)) {
@@ -208,8 +211,15 @@ async function collect(settings, storage) {
   }
   const saved = await storage.read("session");
   if (saved?.origin === portal.origin && saved.state) {
-    const result = await withSession(portal, settings, storage, saved.state);
-    if (!Object.values(result).every(feed => feed.expired)) return result;
+    let result;
+    try {
+      result = await withSession(portal, settings, storage, saved.state);
+    } catch {
+      result = null;
+    }
+    if (result && (Object.values(result).some(feed => feed.records) || Object.values(result).some(feed => !feed.error))) return result;
+    await storage.write("session", null);
+    await storage.write("login-attention", null);
   }
 
   const attention = await storage.read("login-attention");
