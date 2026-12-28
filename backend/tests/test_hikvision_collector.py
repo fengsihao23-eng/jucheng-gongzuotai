@@ -15,7 +15,8 @@ def test_window_collector_pairing_upload_and_revocation(client, db, login, hikvi
     installation = secrets.token_urlsafe(32)
     headers = {"X-Hikvision-Collector": token}
     stamp = utcnow()
-    resource = {"code": "windows-fixture", "name": "测试点位", "region": "测试区域", "ip": "",
+    resource = {"code": "windows-fixture", "name": "测试点位", "region": "阳江市教育局一键报警平台/测试区域",
+                "ip": "192.0.2.30",
                 "online": "0", "recording": "", "collectedAt": stamp.isoformat()}
     report = {"sequence": 1, "captured_at": stamp.isoformat(), "camera": {"records": [resource]},
               "encoder": {"records": []}, "unrecorded": {"records": []}}

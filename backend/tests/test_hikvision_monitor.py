@@ -27,7 +27,8 @@ def auth(user):
 
 
 def item(code, state, recording="", name="巡检点位"):
-    return {"code": code, "online": state, "recording": recording, "name": name, "region": "测试区域",
+    return {"code": code, "online": state, "recording": recording,
+            "name": name, "region": "阳江市教育局一键报警平台/测试区域",
             "ip": "192.0.2.20", "collectedAt": "2026-12-25T09:15:00+08:00"}
 
 
@@ -91,6 +92,11 @@ def test_live_status_notifications_permissions_and_spreadsheet(client, db, login
     assert summary["history_count"] == 3
     unrecorded = client.get(BASE + "/records", headers=auth(member), params={"category": "unrecorded"}).json()["data"]
     assert unrecorded["total"] == 1 and unrecorded["items"][0]["asset_code"] == "nvr-feed"
+    combined = client.get(BASE + "/records", headers=auth(member), params={"category": "all", "size": 100}).json()["data"]
+    assert {row["category"] for row in combined["items"]} == {"current", "history", "unrecorded"}
+    unclaimed = client.get(BASE + "/records", headers=auth(member), params={
+        "category": "all", "claim": "unclaimed"}).json()["data"]
+    assert all(row["category"] != "unrecorded" for row in unclaimed["items"])
 
     assert client.delete(BASE + f"/participants/{member.id}", headers=admin).status_code == 200
     assert client.get(BASE + "/report.xlsx", headers=auth(member)).status_code == 403

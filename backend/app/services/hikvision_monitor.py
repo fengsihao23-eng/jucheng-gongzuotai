@@ -2,7 +2,7 @@
 from collections import Counter
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
@@ -16,6 +16,8 @@ from app.services.technical_orders import can_view_team, lead_userid
 
 LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在线未录制"}
 DISPLAY_LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "未录制"}
+TARGET_PLATFORM = "阳江市教育局一键报警平台"
+INVALID_IPS = frozenset(("", "--", "-", "无", "none", "#n/a"))
 OFFLINE_KINDS = ("camera", "encoder")
 NOTICE = "hikvision_offline"
 LINK = "/technical-orders/hikvision"
@@ -135,6 +137,11 @@ def clean_time(value):
         return None
 
 
+def in_target_platform(item):
+    return (TARGET_PLATFORM in item["region"]
+            and item["ip"].strip().casefold() not in INVALID_IPS)
+
+
 def _record_offline(db, kind, batch, seen_at, initial):
     incidents = {row.asset_code: row for row in db.scalars(select(HikvisionIncident).where(
         HikvisionIncident.kind == kind, HikvisionIncident.recovered_at.is_(None)))}
@@ -187,7 +194,8 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
             continue
         accepted = {
             code: item for code, item in batch.items()
-            if school_scope.allows(scope.identities, kind, code, item["name"], item["region"], item["ip"])
+            if in_target_platform(item)
+            and school_scope.allows(scope.identities, kind, code, item["name"], item["region"], item["ip"])
         }
         rejected = batch.keys() - accepted.keys()
         batch = accepted
@@ -234,7 +242,7 @@ def reconcile_school_scope(db, identities):
     feeds = feed_map(db)
     offline = Counter()
     for row in db.scalars(select(HikvisionIncident).execution_options(yield_per=1000)):
-        row.in_scope = school_scope.allows_row(identities, row)
+        row.in_scope = in_target_platform({"region": row.region, "ip": row.ip}) and school_scope.allows_row(identities, row)
         feed = feeds.get(row.kind)
         if row.in_scope and row.recovered_at is None and feed and row.last_offline_at == feed.succeeded_at:
             offline[row.kind] += 1
@@ -251,7 +259,11 @@ def reconcile_school_scope(db, identities):
 
 
 def visible_incidents():
-    return select(HikvisionIncident).where(HikvisionIncident.in_scope.is_(True))
+    return select(HikvisionIncident).where(
+        HikvisionIncident.in_scope.is_(True),
+        HikvisionIncident.region.icontains(TARGET_PLATFORM),
+        func.lower(HikvisionIncident.ip).not_in(INVALID_IPS),
+    )
 
 
 def _claim_permissions(db, p):
@@ -369,40 +381,94 @@ def overview(db, p):
     }
 
 
-def detail(db, p, tab, kind, keyword, page, size):
-    require_view(db, p)
-    if school_scope.current(db) is None:
-        return page_data([], 0, page, size)
-    feeds = feed_map(db)
-    if tab == "unrecorded":
-        feed = feeds.get("unrecorded")
-        items = feed.records if feed else []
-        if keyword:
-            items = [row for row in items if any(keyword.casefold() in row[key].casefold()
-                                                for key in ("name", "region", "asset_code", "ip"))]
-        items = sorted(items, key=lambda row: (row["region"], row["name"], row["asset_code"]))
-        return page_data(items[(page - 1) * size:page * size], len(items), page, size)
-    query = visible_incidents()
-    if tab == "current":
-        query = query.where(HikvisionIncident.recovered_at.is_(None))
-    if kind:
-        query = query.where(HikvisionIncident.kind == kind)
-    if keyword:
-        query = query.where(or_(*(field.icontains(keyword, autoescape=True) for field in (
-            HikvisionIncident.name, HikvisionIncident.region, HikvisionIncident.asset_code, HikvisionIncident.ip))))
-    total = db.scalar(select(func.count()).select_from(query.subquery()))
-    rows = db.scalars(query.order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
-                     .offset((page - 1) * size).limit(size)).all()
-    items = [{
+def _claim_matches(row, status):
+    if status == "claimed":
+        return row.claimed_at is not None and row.claim_withdrawn_at is None
+    if status == "unclaimed":
+        return row.claimed_at is None or row.claim_withdrawn_at is not None
+    return True
+
+
+def _incident_item(row, feeds, claim=None):
+    return {
         "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
         "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
         "status": incident_status(row, feeds.get(row.kind)),
-    } for row in rows]
-    if tab == "current" and rows:
-        manager, may_claim = _claim_permissions(db, p)
-        claimant_ids = {row.claimed_by_id for row in rows if row.claimed_by_id is not None}
-        names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(claimant_ids))).all()) if claimant_ids else {}
-        for item, row in zip(items, rows):
-            item["claim"] = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
-    return page_data(items, total, page, size)
+        "category": "current" if row.recovered_at is None else "history",
+        "category_label": "当前离线" if row.recovered_at is None else "离线历史",
+        "claim": claim,
+    }
+
+
+def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
+    require_view(db, p)
+    if school_scope.current(db) is None:
+        return page_data([], 0, page, size)
+    feeds = feed_map(db)
+    keyword = keyword.casefold()
+    manager, may_claim = _claim_permissions(db, p)
+
+    query = visible_incidents()
+    if tab == "current":
+        query = query.where(HikvisionIncident.recovered_at.is_(None))
+    elif tab == "history":
+        query = query.where(HikvisionIncident.recovered_at.is_not(None))
+    if kind:
+        query = query.where(HikvisionIncident.kind == kind)
+    rows = list(db.scalars(query.order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())))
+    claimant_ids = {row.claimed_by_id for row in rows if row.claimed_by_id is not None}
+    names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(claimant_ids))).all()) if claimant_ids else {}
+
+    incidents = []
+    for row in rows:
+        if keyword and not any(keyword in str(value or "").casefold()
+                               for value in (row.name, row.region, row.asset_code, row.ip)):
+            continue
+        if not _claim_matches(row, claim_status):
+            continue
+        claim = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
+        if row.recovered_at is not None:
+            claim["can_claim"] = claim["can_withdraw"] = False
+        incidents.append(_incident_item(row, feeds, claim))
+
+    if tab in ("current", "history"):
+        items = incidents
+    else:
+        items = incidents
+        if tab == "all":
+            feed = feeds.get("unrecorded")
+            if not claim_status and feed:
+                for row in feed.records:
+                    if keyword and not any(keyword in row[key].casefold()
+                                           for key in ("name", "region", "asset_code", "ip")):
+                        continue
+                    items.append({
+                        "id": f"unrecorded:{row['asset_code']}", "kind": "unrecorded",
+                        "asset_code": row["asset_code"], "name": row["name"], "region": row["region"],
+                        "ip": row["ip"], "found_at": None, "last_offline_at": None,
+                        "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
+                        "initial": False, "status": "unrecorded", "category": "unrecorded",
+                        "category_label": "未录制", "claim": None,
+                    })
+
+    if tab == "unrecorded":
+        feed = feeds.get("unrecorded")
+        items = []
+        if feed:
+            for row in feed.records:
+                if keyword and not any(keyword in row[key].casefold()
+                                       for key in ("name", "region", "asset_code", "ip")):
+                    continue
+                items.append({
+                    "id": f"unrecorded:{row['asset_code']}", "kind": "unrecorded",
+                    "asset_code": row["asset_code"], "name": row["name"], "region": row["region"],
+                    "ip": row["ip"], "found_at": None, "last_offline_at": None,
+                    "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
+                    "initial": False, "status": "unrecorded", "category": "unrecorded",
+                    "category_label": "未录制", "claim": None,
+                })
+
+    if tab in ("all", "unrecorded"):
+        items.sort(key=lambda item: str(item.get("platform_at") or item.get("found_at") or ""), reverse=True)
+    return page_data(items[(page - 1) * size:page * size], len(items), page, size)
