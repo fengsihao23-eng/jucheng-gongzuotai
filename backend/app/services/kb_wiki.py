@@ -454,14 +454,15 @@ def get_doc_wiki_links(db: Session, principal, doc_id: int | str) -> dict:
             }
         )
 
-    # 入链（backlinks）：仅扫描当前用户有权可见的已发布文档
+    # 入链（backlinks）：优先命中 kb_wiki_link_cache 缓存，仅对命中的可见已发布文档提取上下文片段
+    links_by_doc = _doc_links_cached(db, visible_docs)
     backlinks: list[dict] = []
     for other in visible_docs:
         if other.id == doc.id:
             continue
-        other_text = _doc_source_text(other)
-        other_links = extract_wiki_links(other_text)
+        other_links = links_by_doc.get(other.id, [])
         if any(_normalize_title(link) == doc_norm for link in other_links):
+            other_text = _doc_source_text(other)
             backlinks.append(
                 {
                     "doc_id": other.id,

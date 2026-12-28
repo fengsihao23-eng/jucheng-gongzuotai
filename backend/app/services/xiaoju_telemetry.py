@@ -61,11 +61,17 @@ def model_rate(model: str | None) -> tuple[float, float]:
     return DEFAULT_MODEL_RATE
 
 
-def estimate_cost_cny(model: str | None, input_tokens: int, output_tokens: int) -> float:
+def estimate_cost_cny(
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+) -> float:
     in_tok = max(0, int(input_tokens or 0))
     out_tok = max(0, int(output_tokens or 0))
+    cache_tok = max(0, int(cache_read_tokens or 0))
     in_rate, out_rate = model_rate(model)
-    cost = (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
+    cost = (in_tok * in_rate + cache_tok * in_rate * 0.1 + out_tok * out_rate) / 1_000_000.0
     return round(cost, 6)
 
 
@@ -202,7 +208,11 @@ def record_task_telemetry(
     tool_calls_count = max(0, int(metrics.get("tool_calls_count") or metrics.get("tool_count") or len(operations)))
     turns = max(0, int(metrics.get("turns") or task.get("turns") or (1 if fastpath else max(1, len(task.get("steps") or [])))))
     input_tokens, output_tokens = _extract_tokens(task)
-    est_cost = 0.0 if (fastpath and input_tokens == 0 and output_tokens == 0) else estimate_cost_cny(model, input_tokens, output_tokens)
+    cache_read_tokens = max(0, int(metrics.get("cache_read_tokens") or 0))
+    est_cost = (
+        0.0 if (fastpath and input_tokens == 0 and output_tokens == 0 and cache_read_tokens == 0)
+        else estimate_cost_cny(model, input_tokens, output_tokens, cache_read_tokens)
+    )
 
     resolved_dept = (dept_name or "").strip()
     if not resolved_dept:
@@ -258,6 +268,7 @@ def record_task_telemetry(
             "operations": operations,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "cache_read_tokens": cache_read_tokens,
             "est_cost_cny": est_cost,
             "confirm_outcome": final_confirm,
             "error_category": err_cat,

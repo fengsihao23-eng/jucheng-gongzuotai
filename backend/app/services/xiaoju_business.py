@@ -3,10 +3,11 @@ import asyncio
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 import copy
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlsplit
@@ -81,9 +82,40 @@ def digest(value):
     return hashlib.sha256(json.dumps(encode(value), sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+_ACTOR_SIG_TTL_SECONDS = 5.0
+_actor_sig_lock = threading.RLock()
+_actor_sig_cache: OrderedDict[tuple[int, str], tuple[float, str]] = OrderedDict()
+
+
+def invalidate_actor_cache(user_id: int | None = None) -> None:
+    with _actor_sig_lock:
+        if user_id is None:
+            _actor_sig_cache.clear()
+        else:
+            for k in [key for key in _actor_sig_cache if key[0] == int(user_id)]:
+                _actor_sig_cache.pop(k, None)
+
+
 def actor_signature(user_id):
     p = principal(user_id)
     with SessionLocal() as db:
+        if settings.environment != "test":
+            rev = catalog.permission_revision(db, p)
+            key = (int(user_id), rev)
+            now = time.monotonic()
+            with _actor_sig_lock:
+                cached = _actor_sig_cache.get(key)
+                if cached and now - cached[0] < _ACTOR_SIG_TTL_SECONDS:
+                    _actor_sig_cache.move_to_end(key)
+                    return cached[1]
+            sig = principal_signature(db, p)
+            with _actor_sig_lock:
+                for old in [k for k in _actor_sig_cache if k[0] == int(user_id) and k != key]:
+                    _actor_sig_cache.pop(old, None)
+                _actor_sig_cache[key] = (now, sig)
+                while len(_actor_sig_cache) > 256:
+                    _actor_sig_cache.popitem(last=False)
+            return sig
         return principal_signature(db, p)
 
 
@@ -916,19 +948,42 @@ def _draft(op):
         word in name for word in ("generate", "export", "preview", "risk_check", "brief", "suggestion", "doc_", "analysis_ppt", "recruit_jd", "cand_interview", "cand_offer", "remap", "bid_check", "start_check")) or op.module == "tender"
 
 
+def _params_hint(op) -> str:
+    schema = op.schema or {}
+    parts = []
+    for section in ("path", "query", "body"):
+        sec = schema.get(section)
+        if not isinstance(sec, dict):
+            continue
+        props = list((sec.get("properties") or {}).keys())
+        req = set(sec.get("required") or [])
+        if not props:
+            continue
+        labeled = [f"{k}*" if k in req else k for k in props[:6]]
+        if len(props) > 6:
+            labeled.append(f"+{len(props) - 6}")
+        parts.append(f"{section}:({','.join(labeled)})")
+    return " ".join(parts)
+
+
 class BusinessExecutor:
     def __init__(self, user_id, task_id="", workflow_id="", intent="", read_only=False, *, confirm_writes=False):
         self.user_id, self.task_id = user_id, task_id
         self.workflow_id = workflow_id or task_id or uuid.uuid4().hex
         self.intent, self.read_only = intent, read_only
         self.confirm_writes = confirm_writes
+        self._lock = threading.RLock()
         self.results, self.actions = [], []
         self.confirmation_pending = False
 
-    def brief(self, op):
+    def brief(self, op, *, include_params=False):
         info = op.brief()
         if self.confirm_writes and op.effect == "execute" and not _draft(op):
             info.update(effect="confirm", needs_confirmation=True)
+        if include_params:
+            hint = _params_hint(op)
+            if hint:
+                info["params_hint"] = hint
         return info
 
     def discover(self, query="", area="", *, limit=70, offset=0, browse=False):
@@ -946,19 +1001,24 @@ class BusinessExecutor:
                    "合同": ["business_workbook", "contracts", "board"], "签约": ["business_workbook", "board", "performance", "contracts"],
                    "回款": ["business_workbook", "board", "collections", "performance"], "预估回款": ["business_workbook", "board", "collections"],
                    "应收": ["business_workbook", "collections", "receivables"], "未收": ["business_workbook", "collections"],
+                   "欠费": ["collections", "operations", "cs_workbench", "business_workbook"],
                    "报销": ["expenses"], "报表": ["reports", "performance", "market"], "商机": ["business_workbook", "opportunities"],
                    "招标": ["business_workbook", "projects", "tender"], "在建": ["business_workbook", "projects"],
                    "发票": ["receivables"], "开票": ["receivables"], "收款": ["receivables"], "到账": ["receivables"], "核销": ["receivables"], "红冲": ["receivables"],
                    "业绩": ["business_workbook", "board", "performance"], "看板": ["board", "business_workbook", "performance"],
-                   "项目": ["projects", "market", "reports", "operations", "business_workbook"], "市场": ["market"], "复盘": ["market"], "竞品": ["market"],
+                   "项目": ["projects", "market", "reports", "operations", "business_workbook"], "市场": ["market"], "复盘": ["market"],
+                   "竞品": ["market", "competitor_projects"], "对手": ["competitor_projects", "operations", "market"],
                    "运营": ["operations", "performance"], "智慧校园": ["operations"], "重点任务": ["operations"], "产品库": ["operations"],
-                   "任务": ["operations"], "月度": ["operations"], "月计划": ["operations"], "自行安排": ["operations"],
-                   "审核任务": ["operations"], "设备": ["operations"], "进展反馈": ["operations", "market"],
-                   "车辆": ["vehicles"], "用车": ["vehicles"], "加油": ["vehicles"], "年检": ["vehicles"],
+                   "仓库": ["operations"], "出库": ["operations"], "入库": ["operations"], "库存": ["operations"], "报废": ["operations"], "采购": ["operations"],
+                   "任务": ["operations", "projects", "market"], "月度": ["operations"], "月计划": ["operations"], "自行安排": ["operations"],
+                   "审核任务": ["operations"], "设备": ["operations", "hikvision_monitor"], "进展反馈": ["operations", "market", "record_followups"],
+                   "跟进": ["collections", "business_workbook", "operations", "record_followups"], "催办": ["collections", "submissions", "operations"],
+                   "海康": ["hikvision_monitor"], "巡检": ["hikvision_monitor"], "监控": ["hikvision_monitor"], "离线": ["hikvision_monitor"], "录像": ["hikvision_monitor"],
+                   "车辆": ["vehicles"], "车队": ["vehicles"], "用车": ["vehicles"], "加油": ["vehicles"], "年检": ["vehicles"],
                    "车险": ["vehicles"], "车牌": ["vehicles"], "保养": ["vehicles"],
                    "人事": ["hr","vehicles"], "考勤": ["hr"], "员工": ["hr"], "招聘": ["hr"], "入职": ["hr"], "工单": ["service", "technical_orders"], "客服": ["service", "cs_workbench"],
                    "校付通": ["cs_workbench"], "咨询": ["cs_workbench"],
-                   "技术部": ["technical_orders"], "接单": ["technical_orders"], "售后": ["technical_orders"],
+                   "技术部": ["technical_orders", "hikvision_monitor"], "接单": ["technical_orders"], "售后": ["technical_orders"],
                    "标书": ["tender"], "投标": ["tender"], "方案": ["tender"], "知识": ["kb"], "制度": ["kb", "hr"], "清洗": ["clean"],
                    "附件": ["portal"], "上传文件预览": ["portal"], "attachments": ["portal"],
                    "企业微信": ["wecom_cli", "wecom_personal", "wecom_external", "wecom_approval", "wecom_console"],
@@ -966,10 +1026,12 @@ class BusinessExecutor:
                    "客户联系": ["wecom_external", "opportunities"], "发起审批": ["wecom_approval"], "接口中心": ["wecom_console"],
                    "知识库审核": ["kb"], "审批": ["wecom_approval", "notify", "portal", "admin"],
                    "通讯录": ["admin", "wecom_cli"], "公司人员": ["admin"], "员工账号": ["admin"], "组织架构": ["admin"], "人员导入": ["admin"],
-                   "日程": ["wecom_cli"], "微盘": ["wecom_cli"], "待办": ["wecom_cli", "operations"], "群聊": ["wecom_cli"],
+                   "日程": ["wecom_cli", "wecom_personal"], "微盘": ["wecom_cli"], "待办": ["wecom_cli", "wecom_personal", "operations", "portal"], "群聊": ["wecom_cli"],
                    "文档": ["wecom_cli", "kb", "tender"], "表格": ["wecom_cli"], "邮件": ["wecom_cli"], "会议": ["wecom_cli"],
                    "资料": ["imports", "kb"], "导入": ["imports", "clean", "flows", "hr", "finance_data", "receivables"],
-                   "汇报": ["submissions", "market"], "系统": ["admin"], "权限": ["admin", "mcp_config"]}
+                   "汇报": ["submissions", "market"], "周报": ["submissions", "market", "operations", "projects"], "月报": ["submissions", "operations"],
+                   "通知": ["notify", "record_followups"], "留言": ["record_followups"],
+                   "系统": ["admin"], "权限": ["admin", "mcp_config"]}
         exact_area = next((key for key, (label, _) in catalog.MODULES.items() if area in {key, label.lower()}), None)
         selected = {exact_area} if exact_area else {module for word, modules in aliases.items() if word in text for module in modules}
         if not exact_area:
@@ -989,14 +1051,45 @@ class BusinessExecutor:
             return (80 * bool(query and query in title) + 55 * bool(action and action in query) + 100 * (op.id.lower() in query)
                     + sum(len(word) ** 2 for word in fragments if word in action or word in op.id.lower())
                     + sum(1 for word in fragments if word in title and word not in action))
-        if browse and query:
-            alias_areas = {module for word, modules in aliases.items() if word == query for module in modules}
-            listed = [op for op in listed if score(op) or op.module in alias_areas]
+        matched = True
+        if query:
+            scored = [(score(op), op) for op in listed]
+            positive = [op for s, op in scored if s > 0]
+            if browse:
+                alias_areas = {module for word, modules in aliases.items() if word == query for module in modules}
+                listed = [op for s, op in scored if s > 0 or op.module in alias_areas]
+            elif positive:
+                listed = positive
+            elif not selected:
+                # 0 命中且未落在任何业务模块时直接返回空，避免把 70 条无关功能塞进模型上下文。
+                listed = []
+                matched = False
         listed.sort(key=lambda op: (-score(op), op.module, op.id))
-        return {"ok": True, "total_operations": len(ops), "total_matches": len(listed),
-                "areas": [{"area": catalog.MODULES[k][0], "key": k, "page": pages[k], "operations": n} for k, n in counts.items()],
-                "operations": [self.brief(op) for op in listed[offset:offset+limit]], "more": len(listed) > offset + limit,
-                "instruction": "先 describe_business_operation 读取字段，再执行。没有出现在目录中的权限不可绕过；可缩小 area 或 query 查询其他功能。"}
+        effective_limit = max(1, min(int(limit or 70), 100)) if browse else max(1, min(int(limit or 25), 50))
+        effective_offset = max(0, int(offset or 0))
+        areas_out = (
+            [{"area": catalog.MODULES[k][0], "key": k, "page": pages[k], "operations": n} for k, n in counts.items()]
+            if (browse or (not exact_area and effective_offset == 0))
+            else []
+        )
+        instruction = (
+            "先 describe_business_operation 读取字段（支持 operation_ids 批量读取），再执行。没有出现在目录中的权限不可绕过；可传 area/offset 缩小或翻页。"
+            if matched
+            else "未找到与该关键词直接匹配的已授权业务功能。请参考 areas 确认所属模块，或如实告知用户当前无对应业务入口，切勿反复盲搜或猜测不存在的 operation_id。"
+        )
+        result = {
+            "ok": True,
+            "matched": matched,
+            "total_operations": len(ops),
+            "total_matches": len(listed),
+            "offset": effective_offset,
+            "operations": [self.brief(op, include_params=not browse) for op in listed[effective_offset:effective_offset + effective_limit]],
+            "more": len(listed) > effective_offset + effective_limit,
+            "instruction": instruction,
+        }
+        if areas_out or browse:
+            result["areas"] = areas_out
+        return result
 
     def describe(self, operation_id):
         op = current_operation(operation_id, self.user_id)
@@ -1004,6 +1097,15 @@ class BusinessExecutor:
         schema = wecom_cli_service.describe(op, self.user_id) if op.source == "wecom_cli" else op.schema
         return {"ok": True, **self.brief(op), "request_schema": schema,
                 "description": inspect_doc(op), "instructions": "文件字段使用已上传附件 id；body 按接口结构传值，不能额外包一层 body。先查选项和记录，不能猜测人员/项目/记录编号。"}
+
+    def describe_many(self, operation_ids):
+        items, errors = [], []
+        for op_id in list(dict.fromkeys(str(x).strip() for x in (operation_ids or []) if str(x).strip()))[:8]:
+            try:
+                items.append(self.describe(op_id))
+            except BizError as exc:
+                errors.append({"operation_id": op_id, "ok": False, "code": exc.code, "message": redact(exc.message)})
+        return {"ok": bool(items), "operations": items, "errors": errors}
 
     def _replay(self, key):
         """同一流程重试只复用同一张卡或其真实回执，包括人工改动前的指令。"""
@@ -1021,8 +1123,9 @@ class BusinessExecutor:
                 if existing["source_signature"] != source_signature():
                     raise conflict("数据源环境已变化，请重新发起任务")
                 view = action_view(existing)
-                self.actions.append(view)
-                self.confirmation_pending = True
+                with self._lock:
+                    self.actions.append(view)
+                    self.confirmation_pending = True
                 return {"ok": True, "requires_confirmation": True, "action": view, "message": "已准备确认卡，等待本人确认，尚未写入"}
             if not result_id and existing["state"] not in {"executing", "failed"}:
                 raise conflict("这项业务步骤已取消或失效，请重新发起明确的业务任务")
@@ -1030,7 +1133,8 @@ class BusinessExecutor:
             raise conflict("上一轮写入状态尚未核实，请先查询业务记录，不能自动重复提交")
         result = read_result(result_id, self.user_id)
         result["reused"] = True
-        self.results.append(result)
+        with self._lock:
+            self.results.append(result)
         return result
 
     def execute(self, operation_id, request=None, *, next_action=""):
@@ -1045,6 +1149,17 @@ class BusinessExecutor:
             raise forbidden("用户尚未要求这项记录变更，请先说明目标和拟修改内容")
         if effect == "execute" and self.confirm_writes and not _draft(op):
             effect = "confirm"
+        # 纯只读查询无需持有 workflow 写文件锁，使 4 线程并发只读池真正并行提速。
+        if effect == "query":
+            data, message = invoke(op, request, self.user_id)
+            if op.id == "kb.organize" and (request.get("body") or {}).get("doc_id"):
+                data["doc_id"] = request["body"]["doc_id"]
+            receipt = save_result(op, self.user_id, self.task_id, self.workflow_id, data, message, None,
+                                  changed=False, request=request)
+            result = result_view(receipt)
+            with self._lock:
+                self.results.append(result)
+            return result
         with state.locked("workflow:" + str(self.user_id) + ":" + self.workflow_id):
             aliases = set()
             if op.id in drafts.FEEDBACK:
@@ -1075,24 +1190,26 @@ class BusinessExecutor:
                 state.write("actions", record)
                 for key in aliases | {fingerprint}:
                     state.write("receipts", {"id": key, "user_id": self.user_id, "action_id": record["id"]})
-                self.actions.append(action_view(record)); self.confirmation_pending = True
+                with self._lock:
+                    self.actions.append(action_view(record))
+                    self.confirmation_pending = True
                 return {"ok": True, "status": "awaiting_confirmation", "requires_confirmation": True, "action": action_view(record),
                         "message": "已准备具体执行单。尚未修改业务数据，须由当前用户点击确认后执行。"}
-            reserved_id = uuid.uuid4().hex if effect != "query" else None
-            if reserved_id:
-                state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": reserved_id, "state": "executing"})
+            reserved_id = uuid.uuid4().hex
+            state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": reserved_id, "state": "executing"})
             try:
                 data, message = invoke(op, request, self.user_id)
                 if op.id == "kb.organize" and request["body"].get("doc_id"):
                     data["doc_id"] = request["body"]["doc_id"]
             except BizError:
-                if reserved_id: state.path("receipts", fingerprint).unlink(missing_ok=True)
+                state.path("receipts", fingerprint).unlink(missing_ok=True)
                 raise
             receipt = save_result(op, self.user_id, self.task_id, self.workflow_id, data, message, reserved_id,
-                                  changed=effect != "query", request=request)
-            if effect != "query": state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": receipt["id"]})
+                                  changed=True, request=request)
+            state.write("receipts", {"id": fingerprint, "user_id": self.user_id, "result_id": receipt["id"]})
             result = result_view(receipt)
-            self.results.append(result)
+            with self._lock:
+                self.results.append(result)
             return result
 
 

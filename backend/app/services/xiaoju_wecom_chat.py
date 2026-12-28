@@ -499,15 +499,7 @@ def _wait_and_push_result(
         if inbound_id is not None:
             row = db.get(SysWecomInbound, inbound_id)
             _finish_inbound(db, row, status, err, task_id=task_id)
-        if task_view is not None:
-            _safe_record_telemetry(
-                db,
-                task=task_view,
-                user_id=user_id,
-                dept_name=dept_name,
-                fastpath=False,
-                fallback_used=False,
-            )
+    # 异步小聚任务已由 xiaoju_service._run() 在 finally 中统一记录遥测与审计哈希链，此处不再重复记账。
     return {"card": card, "dispatch": send_res, "task": task_view}
 
 

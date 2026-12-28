@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    llm_protocol: Literal["auto", "openai", "anthropic"] = "auto"  # auto 按网关地址自动识别；可显式指定协议
     llm_thinking_mode: Literal["", "enabled", "disabled"] = ""  # DeepSeek 可显式关闭思考；其他服务默认不传
     # 扫描件/图片由多模态模型逐页转录（不用传统 OCR）。留空沿用 LLM_MODEL，同一个网关与密钥。
     llm_vision_model: str = ""
@@ -106,7 +107,11 @@ class Settings(BaseSettings):
     assistant_thinking_level: str = "medium"
     assistant_models: str = ""  # 逗号分隔，空值只启用 LLM_MODEL
     assistant_fallback_model: str = "deepseek-v4.1-flash-1214"
+    assistant_fallback_models: str = ""  # 逗号分隔有序降级链；留空则自动从已启用模型中顺位兜底
+    assistant_prompt_cache: Literal["none", "short", "long"] = "short"  # Anthropic 兼容网关提示词缓存策略
+    assistant_tool_output_max_chars: int = 24000  # 单次工具返回注入上下文的软上限，防 Token 爆炸
     assistant_sandbox_enabled: bool = False
+    assistant_sandbox_reuse: bool = True  # 单次任务内复用沙箱容器，显著降低冷启动耗时
     assistant_office_image: str = "jucheng-office-preview:1.0.0"
     assistant_sandbox_image: str = "jucheng-xiaoju-workspace:2.0.0"
     assistant_workspace_root: Path | None = None

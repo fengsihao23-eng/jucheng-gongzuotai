@@ -28,6 +28,8 @@ export function useXiaoju() {
   const saving = ref(false)
   const executing = ref(false)
   const execution = ref(null)
+  const focusedActionId = ref('')
+  let focusActionTimer
   const pollError = ref(false)
   const manualMode = ref(false)
   const uploading = ref(false)
@@ -122,6 +124,7 @@ export function useXiaoju() {
   function detach() {
     streamController?.abort()
     clearTimeout(pollTimer)
+    clearTimeout(focusActionTimer)
     pollGeneration++
     executing.value = false
     cancelling.value = false
@@ -330,19 +333,37 @@ export function useXiaoju() {
     if (providers.length) await loadCatalog()
     return true
   }
-  async function streamExecution(id, generation) {
+  function applyDelta(delta, generation) {
+    if (generation !== pollGeneration || !execution.value) return
+    if (delta.id && execution.value.id !== delta.id) return
+    if (typeof delta.partial_text === 'string') execution.value.partial_text = delta.partial_text
+    if (typeof delta.partial_thinking === 'string') execution.value.partial_thinking = delta.partial_thinking
+    pollError.value = false
+  }
+  async function streamExecution(id, generation, retry = 0) {
     streamController?.abort()
     const controller = new AbortController()
     streamController = controller
     let watchdog
+    const fallbackOrReconnect = () => {
+      if (generation !== pollGeneration || !executing.value) return
+      if (retry < 3) {
+        const delay = 800 * (2 ** retry)
+        pollTimer = setTimeout(() => {
+          if (generation === pollGeneration && executing.value) streamExecution(id, generation, retry + 1)
+        }, delay)
+      } else {
+        pollError.value = true
+        pollExecution(id, generation)
+      }
+    }
     function heartbeat() {
       clearTimeout(watchdog)
       watchdog = setTimeout(() => {
         if (generation !== pollGeneration || !executing.value) return
         controller.abort()
-        pollError.value = true
-        pollExecution(id, generation)
-      }, 15000)
+        fallbackOrReconnect()
+      }, 22000)
     }
     heartbeat()
     try {
@@ -350,6 +371,7 @@ export function useXiaoju() {
       const response = await fetch(`/api/v1/assistant/tasks/${id}/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       if (!response.ok || !response.body) throw new Error('stream unavailable')
       if (generation !== pollGeneration) return
+      pollError.value = false
       const renewed = response.headers.get('x-refresh-token')
       renewSession(token, renewed)
       const reader = response.body.getReader(), decoder = new TextDecoder()
@@ -362,15 +384,30 @@ export function useXiaoju() {
         let boundary
         while ((boundary = buffer.indexOf('\n\n')) >= 0) {
           const block = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2)
-          const data = block.split('\n').find((line) => line.startsWith('data: '))
+          const lines = block.split('\n')
+          const eventLine = lines.find((line) => line.startsWith('event: '))
+          const eventName = eventLine ? eventLine.slice(7).trim() : 'task'
+          const data = lines.find((line) => line.startsWith('data: '))
           if (!data) continue
-          if (block.startsWith('event: error')) throw new Error('session unavailable')
-          if (await applyTask(JSON.parse(data.slice(6)), generation)) { await reader.cancel(); return }
+          if (eventName === 'error') throw new Error('session unavailable')
+          const parsed = JSON.parse(data.slice(6))
+          if (eventName === 'delta') {
+            applyDelta(parsed, generation)
+            continue
+          }
+          if (await applyTask(parsed, generation)) { await reader.cancel(); return }
         }
       }
-      if (generation === pollGeneration && executing.value) pollExecution(id, generation)
+      if (generation === pollGeneration && executing.value) fallbackOrReconnect()
     } catch (error) {
-      if (!controller.signal.aborted && generation === pollGeneration && executing.value) { pollError.value = true; pollExecution(id, generation) }
+      if (!controller.signal.aborted && generation === pollGeneration && executing.value) {
+        if (error?.message === 'session unavailable') {
+          pollError.value = true
+          pollExecution(id, generation)
+        } else {
+          fallbackOrReconnect()
+        }
+      }
     } finally { clearTimeout(watchdog) }
   }
   async function pollExecution(id, generation) {
@@ -699,28 +736,77 @@ export function useXiaoju() {
 
   // ---------------- 独立页面：初始化、路由同步、清理 ----------------
   const fromPage = ref('')  // 从哪个业务页面打开小聚，作为任务上下文
+  async function focusConfirmationFromQuery(targetSessionId, generation) {
+    const actionId = typeof route.query.action === 'string' ? route.query.action.trim() : ''
+    if (!actionId || !targetSessionId) return
+    const exp = typeof route.query.exp === 'string' ? Number(route.query.exp) : 0
+    const sig = typeof route.query.sig === 'string' ? route.query.sig.trim() : ''
+    let targetTaskId = ''
+    if (exp && sig) {
+      try {
+        const check = await api.get('/assistant/confirm-link/verify', {
+          session_id: targetSessionId,
+          action_id: actionId,
+          exp,
+          sig,
+        }, { silent: true })
+        if (generation !== initGeneration) return
+        if (!check?.valid) {
+          ElMessage.warning(check?.reason || '确认卡链接已过期或无效，请在当前对话中核对最新确认单。')
+        } else if (check.task_id) {
+          targetTaskId = check.task_id
+        }
+      } catch { /* 网络抖动时仍允许本账号在对话内手动核对 */ }
+    }
+    if (targetTaskId && targetTaskId !== execution.value?.id && !taskCache[targetTaskId]) {
+      await loadTask(targetTaskId, true)
+      if (generation !== initGeneration) return
+    }
+    focusedActionId.value = actionId
+    clearTimeout(focusActionTimer)
+    focusActionTimer = setTimeout(() => { focusedActionId.value = '' }, 8000)
+    await nextTick()
+    const cardEl = document.querySelector(`[data-action-id="${CSS.escape ? CSS.escape(actionId) : actionId.replace(/"/g, '')}"]`)
+    if (cardEl && typeof cardEl.scrollIntoView === 'function') {
+      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    if (route.query.action || route.query.exp || route.query.sig) {
+      const cleaned = { ...route.query }
+      delete cleaned.action
+      delete cleaned.exp
+      delete cleaned.sig
+      router.replace({ query: cleaned }).catch(() => {})
+    }
+  }
   async function init(routeSessionId, drawer = false) {
     const current = ++initGeneration
     const obsolete = () => current !== initGeneration || !auth.canUseXiaoju
     fromPage.value = drawer ? route.fullPath : typeof route.query.from === 'string' ? route.query.from.slice(0, 250) : ''
-    await loadCatalog()
+    await Promise.all([
+      loadCatalog(),
+      refreshConversations().catch(() => {}),
+    ])
     if (obsolete()) return
     if (automaticMode.value || rosterOnly.value || routeSessionId) {
       try {
-        await refreshConversations().catch(() => {})
-        if (obsolete()) return
         // 新建对话跳转时，路由守卫可能先刷新权限，导致本页在新地址生效前挂载。
         const activeId = drawer ? '' : String(route.params.id || '')
-        if (activeId) await loadConversation(activeId)
-        else {
-          selectedModel.value = catalog.value.runtime?.model || ''; selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
-          const tasks = await api.get('/assistant/tasks', null, { silent: true })
+        if (activeId) {
+          await loadConversation(activeId)
           if (obsolete()) return
-          const pending = tasks.find((task) => !task.session_id && (!TERMINAL.has(task.state) || task.state === 'awaiting_confirmation'))
-          if (pending) {
-            execution.value = pending
-            messages.value = [{ role: 'assistant', text: pending.message, task_id: pending.id }]
-            if (!TERMINAL.has(pending.state)) { executing.value = true; pollGeneration++; streamExecution(pending.id, pollGeneration) }
+          await focusConfirmationFromQuery(activeId, current)
+        } else {
+          selectedModel.value = catalog.value.runtime?.model || ''; selectedThinking.value = catalog.value.runtime?.thinking || 'medium'
+          // 仅在无历史会话时兼容检查遗留无 session 任务，避免每次开新对话全盘扫描 tasks 目录。
+          if (!conversations.value.length) {
+            const tasks = await api.get('/assistant/tasks', null, { silent: true })
+            if (obsolete()) return
+            const pending = tasks.find((task) => !task.session_id && (!TERMINAL.has(task.state) || task.state === 'awaiting_confirmation'))
+            if (pending) {
+              execution.value = pending
+              messages.value = [{ role: 'assistant', text: pending.message, task_id: pending.id }]
+              if (!TERMINAL.has(pending.state)) { executing.value = true; pollGeneration++; streamExecution(pending.id, pollGeneration) }
+            }
           }
         }
       } catch { /* 状态恢复失败不阻止用户发起新任务 */ }
@@ -729,6 +815,7 @@ export function useXiaoju() {
     if (route.params.id && route.params.id !== sessionId.value && route.params.id !== routeSessionId) {
       await loadConversation(String(route.params.id))
       if (obsolete()) return
+      await focusConfirmationFromQuery(String(route.params.id), current)
     }
     if (assistant.draftTransfer) {
       const draft = assistant.draftTransfer
@@ -806,6 +893,7 @@ export function useXiaoju() {
     saving,
     executing,
     execution,
+    focusedActionId,
     pollError,
     manualMode,
     uploading,

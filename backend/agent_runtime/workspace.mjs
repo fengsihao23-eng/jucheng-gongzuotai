@@ -1,7 +1,7 @@
 // Only this process executes native file/shell tools. Docker supplies /workspace and no credentials.
 import { createCodingTools, createGrepTool, createFindTool, createLsTool } from '@earendil-works/pi-coding-agent'
 
-const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
+const MAX_OUTPUT_CHARS = 128 * 1024
 const TIMEOUT_MS = 80000
 
 function safeTruncateResult(result) {
@@ -14,7 +14,7 @@ function safeTruncateResult(result) {
       remaining -= block.text.length
       return block
     }
-    const sliced = block.text.slice(0, remaining) + '\n[输出超过 4MB 限制，已截断]'
+    const sliced = block.text.slice(0, remaining) + '\n[输出超过 128KB 限制，已截断；如需大文件全量数据请写入文件并分片读取]'
     remaining = 0
     return { ...block, text: sliced }
   })

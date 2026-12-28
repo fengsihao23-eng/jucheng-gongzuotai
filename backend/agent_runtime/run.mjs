@@ -231,7 +231,9 @@ async function run(init) {
 
   const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, allowModelNetwork: false })
   const rawBaseUrl = String(init.baseUrl || '')
-  const useAnthropic = init.protocol === 'anthropic' || /\/messages\/?$/i.test(rawBaseUrl) || /ai\.ctaigw\.cn/i.test(rawBaseUrl)
+  const protocol = String(init.protocol || 'auto').toLowerCase()
+  const useAnthropic = protocol === 'anthropic'
+    || (protocol !== 'openai' && (/\/messages\/?$/i.test(rawBaseUrl) || /ai\.ctaigw\.cn/i.test(rawBaseUrl)))
   const providerId = useAnthropic ? 'anthropic' : 'deepseek'
   const cleanBaseUrl = useAnthropic
     ? rawBaseUrl.replace(/\/v1\/messages\/?$/i, '').replace(/\/v1\/?$/i, '').replace(/\/chat\/completions\/?$/i, '')
@@ -240,20 +242,47 @@ async function run(init) {
   const template = useAnthropic
     ? (modelRuntime.getModel('anthropic', init.model) || modelRuntime.getModel('anthropic', 'claude-sonnet-4-5') || modelRuntime.getModel('anthropic', 'claude-haiku-4-5'))
     : (modelRuntime.getModel('deepseek', init.model) || modelRuntime.getModel('deepseek', 'deepseek-flash'))
+  const modelMeta = init.modelMeta && typeof init.modelMeta === 'object' ? init.modelMeta : {}
+  const contextWindow = Number(modelMeta.contextWindow) || Number(template?.contextWindow) || 128000
+  const supportsReasoning = typeof modelMeta.reasoning === 'boolean' ? modelMeta.reasoning : true
   const model = {
     ...template,
     id: init.model,
     name: init.model,
     provider: providerId,
     baseUrl: cleanBaseUrl,
-    ...(useAnthropic ? { api: 'anthropic-messages', reasoning: true, contextWindow: 128000, maxTokens: init.maxOutputTokens || 8192 } : {}),
+    ...(useAnthropic ? {
+      api: 'anthropic-messages',
+      reasoning: supportsReasoning,
+      contextWindow,
+      maxTokens: init.maxOutputTokens || 8192,
+    } : {}),
+  }
+
+  const cacheRetention = ['none', 'short', 'long'].includes(String(init.cacheRetention || ''))
+    ? String(init.cacheRetention)
+    : 'short'
+  const maxToolOutputChars = Math.max(4000, Math.min(200000, Number(init.maxToolOutputChars) || 24000))
+
+  function capToolText(text) {
+    const str = String(text ?? '')
+    if (str.length <= maxToolOutputChars) return str
+    const headLen = Math.floor(maxToolOutputChars * 0.85)
+    const tailLen = Math.max(400, maxToolOutputChars - headLen - 200)
+    const omitted = str.length - headLen - tailLen
+    return `${str.slice(0, headLen)}\n\n[内容过长，中间已省略 ${omitted} 字符以保护上下文预算；如需完整数据请使用分页参数或缩小筛选条件]\n\n${str.slice(-tailLen)}`
   }
 
   const stream = modelRuntime.streamSimple.bind(modelRuntime)
   modelRuntime.streamSimple = (m, context, options) => lazyStream(m, async () => {
     const scope = await callHost('check_session_scope', {})
     if (!scope?.ok) throw new Error('Session access changed')
-    return stream(m, context, { ...options, maxTokens: init.maxOutputTokens || 8192, maxRetries: 1, ...(useAnthropic ? { cacheRetention: 'none' } : {}) })
+    return stream(m, context, {
+      ...options,
+      maxTokens: init.maxOutputTokens || 8192,
+      maxRetries: 1,
+      ...(useAnthropic ? { cacheRetention } : {}),
+    })
   })
 
   const intake = init.profile === 'intake'
@@ -268,6 +297,8 @@ async function run(init) {
 
   let waitingForConfirmation = false, turns = 0, budgetExceeded = false
   let orderFence = Promise.resolve()
+  let emptyDiscoveryStreak = 0
+  let lastDiscoverySig = ''
 
   async function resolveBusinessReadOnly(args) {
     const opId = typeof args?.operation_id === 'string' ? args.operation_id : ''
@@ -366,9 +397,24 @@ async function run(init) {
             session.setActiveToolsByName(result._active_tools.filter(name => init.tools.some(tool => tool.name === name)))
             delete result._active_tools
           }
+          if (spec.name === 'list_business_capabilities' && result && typeof result === 'object') {
+            const ops = Array.isArray(result.operations) ? result.operations : []
+            const sig = ops.map(o => o?.operation_id || '').join(',')
+            if (result.matched === false || ops.length === 0 || (sig && sig === lastDiscoverySig)) {
+              emptyDiscoveryStreak++
+            } else {
+              emptyDiscoveryStreak = 0
+            }
+            lastDiscoverySig = sig
+            if (emptyDiscoveryStreak >= 3) {
+              result.discovery_warning = '已连续多次目录检索无新命中。请停止重复搜索，基于已查到的可用模块直接执行或如实向用户说明当前缺少该业务入口。'
+            }
+          } else if (spec.name === 'execute_business_operation') {
+            emptyDiscoveryStreak = 0
+          }
           if (result?.requires_confirmation) waitingForConfirmation = true
           return {
-            content: [{ type: 'text', text: JSON.stringify(result) }],
+            content: [{ type: 'text', text: capToolText(JSON.stringify(result)) }],
             details: {},
             terminate: result?.requires_confirmation === true,
           }
@@ -403,6 +449,16 @@ async function run(init) {
             const durationMs = Math.max(1, Date.now() - startedAt)
             coordinator.totalDurationMs += durationMs
             send({ type: 'tool_timing', tool: 'workspace_tool', operationId: spec.name, mode: 'sequential', durationMs, ok: !result?.isError })
+            if (result && Array.isArray(result.content)) {
+              return {
+                ...result,
+                content: result.content.map(block => (
+                  block && block.type === 'text' && typeof block.text === 'string'
+                    ? { ...block, text: capToolText(block.text) }
+                    : block
+                )),
+              }
+            }
             return result
           } finally {
             release()

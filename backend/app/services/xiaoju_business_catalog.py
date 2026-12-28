@@ -1033,6 +1033,11 @@ def get(operation_id, p, db):
         if not op:
             raise not_found("业务功能")
         return op
+    # 优先复用按 (user_id, permission_revision) 校验的目录缓存，消除每次 describe/execute 的重复 DB 查询。
+    cached_ops = available(p, db)
+    hit = cached_ops.get(operation_id)
+    if hit is not None:
+        return hit
     access = _AccountCatalog(p, db)
     item = access.entry(op)
     if not item:

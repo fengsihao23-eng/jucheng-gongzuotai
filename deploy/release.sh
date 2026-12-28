@@ -24,7 +24,7 @@ JS
 "${SSH[@]}" "test -s '$RELEASE_DIR/database.contents' && test -s '$RELEASE_DIR/files.contents' && test -s '$RELEASE_DIR/previous-application.tar.gz' && test -s '$RELEASE_DIR/previous-image.txt' && test -s '$RELEASE_DIR/previous-revision.txt'"
 # Exclude local test data and credentials; installed production configuration remains authoritative.
 rsync -az -e 'ssh -o BatchMode=yes' --exclude '.venv' --exclude 'var' --exclude 'node_modules' --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '*.pyc' --exclude 'samples' "$ROOT/backend/" "$SERVER:/opt/jucheng/backend/"
-rsync -az -e 'ssh -o BatchMode=yes' --exclude '.env' --exclude 'app.env' --exclude 'certs' --exclude 'nginx.conf' --exclude 'backups' --exclude 'releases' "$ROOT/deploy/" "$SERVER:/opt/jucheng/deploy/"
+rsync -az -e 'ssh -o BatchMode=yes' --exclude '.env' --exclude 'app.env' --exclude 'docker-compose.override.yml' --exclude 'certs' --exclude 'nginx.conf' --exclude 'backups' --exclude 'releases' "$ROOT/deploy/" "$SERVER:/opt/jucheng/deploy/"
 chmod -R a+rX "$ROOT/frontend/dist"
 rsync -az -e 'ssh -o BatchMode=yes' --exclude 'index.html' --exclude 'build-info.json' "$ROOT/frontend/dist/" "$SERVER:/opt/jucheng/frontend/dist/"
 scp -q "$ROOT/frontend/dist/index.html" "$ROOT/frontend/dist/build-info.json" "$SERVER:$RELEASE_DIR/"
@@ -34,6 +34,7 @@ set -euo pipefail
 cd /opt/jucheng/deploy
 previous=$(docker compose exec -T api python -c 'from app.core.config import settings; print(settings.app_revision)' </dev/null)
 docker compose --profile build build office-preview
+docker compose --profile build build xiaoju-workspace
 docker compose build api
 bash switch-api.sh "$1" "$previous"
 REMOTE

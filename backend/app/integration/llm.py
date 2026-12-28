@@ -40,40 +40,95 @@ def vision_enabled() -> bool:
     return bool(settings.llm_api_key and settings.llm_base_url and vision_model())
 
 
+def _use_anthropic() -> bool:
+    proto = (getattr(settings, "llm_protocol", "auto") or "auto").strip().lower()
+    if proto == "anthropic":
+        return True
+    if proto == "openai":
+        return False
+    base = (settings.llm_base_url or "").strip().lower().rstrip("/")
+    return base.endswith("/messages") or "ai.ctaigw.cn" in base
+
+
 def _endpoint() -> str:
     base = settings.llm_base_url.rstrip("/")
+    if _use_anthropic():
+        if base.endswith("/chat/completions"):
+            base = base[:-len("/chat/completions")]
+        return base if base.endswith("/messages") else f"{base}/messages"
     if base.endswith("/messages"):
         base = base[:-len("/messages")]
     return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
 
 
+def _headers() -> dict[str, str]:
+    if _use_anthropic():
+        return {
+            "x-api-key": settings.llm_api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+    return {
+        "Authorization": f"Bearer {settings.llm_api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _extract_text_and_finish(body: dict) -> tuple[str | None, str | None]:
+    if _use_anthropic() or (isinstance(body.get("content"), list) and "choices" not in body):
+        blocks = body.get("content") or []
+        parts = [
+            b.get("text", "") for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        ]
+        joined = "\n".join(p for p in parts if p).strip()
+        stop_reason = body.get("stop_reason")
+        return (joined or None), ("length" if stop_reason == "max_tokens" else stop_reason)
+    choice = (body.get("choices") or [{}])[0]
+    text = (choice.get("message") or {}).get("content")
+    if isinstance(text, list):
+        text = "\n".join(b.get("text", "") for b in text if isinstance(b, dict) and b.get("type") == "text")
+    return (text.strip() if isinstance(text, str) and text.strip() else None), choice.get("finish_reason")
+
+
 def complete(system: str, user: str, temperature: float = 0.3, max_tokens: int | None = None,
              timeout_seconds: float = TIMEOUT_SECONDS, json_mode: bool = False) -> str | None:
-    """单轮补全。返回模型文本；未配置/超时/HTTP 错误/空响应 → None。"""
+    """单轮补全（自动兼容 OpenAI Chat Completions 与 Anthropic Messages）。返回模型文本；失败 → None。"""
     if not enabled():
         return None
-    payload: dict = {
-        "model": settings.llm_model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": temperature,
-        "stream": False,
-    }
-    if max_tokens:
-        payload["max_tokens"] = max_tokens
-    if settings.llm_thinking_mode:
-        payload["thinking"] = {"type": settings.llm_thinking_mode}
-    if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+    if _use_anthropic():
+        payload: dict = {
+            "model": settings.llm_model,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "max_tokens": max_tokens or 4096,
+            "temperature": temperature,
+            "stream": False,
+        }
+        if json_mode:
+            payload["system"] = (system or "") + "\n请严格仅输出合法 JSON 对象，不要包含 Markdown 代码围栏或额外说明。"
+    else:
+        payload = {
+            "model": settings.llm_model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "temperature": temperature,
+            "stream": False,
+        }
+        if max_tokens:
+            payload["max_tokens"] = max_tokens
+        if settings.llm_thinking_mode:
+            payload["thinking"] = {"type": settings.llm_thinking_mode}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
     t0 = time.perf_counter()
     try:
         with httpx.Client(timeout=timeout_seconds) as c:
-            r = c.post(_endpoint(), json=payload,
-                       headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"})
+            r = c.post(_endpoint(), json=payload, headers=_headers())
         r.raise_for_status()
-        body = r.json()
-        text = (body.get("choices") or [{}])[0].get("message", {}).get("content")
-        log.info("llm ok model=%s cost=%.0fms", settings.llm_model, (time.perf_counter() - t0) * 1000)
-        return text.strip() if isinstance(text, str) and text.strip() else None
+        text, _ = _extract_text_and_finish(r.json())
+        log.info("llm ok model=%s proto=%s cost=%.0fms",
+                 settings.llm_model, "anthropic" if _use_anthropic() else "openai", (time.perf_counter() - t0) * 1000)
+        return text
     except Exception as exc:  # noqa: BLE001  任何失败都交给规则兜底
         log.warning("llm failed: %s (%.0fms)", exc.__class__.__name__, (time.perf_counter() - t0) * 1000)
         return None
@@ -123,25 +178,24 @@ def _call_vision_endpoint(payload: dict, *, image_count: int, total_bytes: int, 
     model_name = payload.get("model", "")
     try:
         with httpx.Client(timeout=timeout_seconds) as c:
-            r = c.post(_endpoint(), json=payload,
-                       headers={"Authorization": f"Bearer {settings.llm_api_key}", "Content-Type": "application/json"})
+            r = c.post(_endpoint(), json=payload, headers=_headers())
         elapsed_ms = (time.perf_counter() - t0) * 1000
         if r.status_code >= 400:
             log.warning(
-                "llm vision http %s model=%s images=%d total_kb=%d cost=%.0fms",
-                r.status_code, model_name, image_count, total_bytes // 1024, elapsed_ms,
+                "llm vision http %s model=%s proto=%s images=%d total_kb=%d cost=%.0fms",
+                r.status_code, model_name, "anthropic" if _use_anthropic() else "openai",
+                image_count, total_bytes // 1024, elapsed_ms,
             )
             return None
-        body = r.json()
-        choice = (body.get("choices") or [{}])[0]
-        text = choice.get("message", {}).get("content")
+        text, finish_reason = _extract_text_and_finish(r.json())
         log.info(
-            "llm vision ok model=%s images=%d total_kb=%d cost=%.0fms",
-            model_name, image_count, total_bytes // 1024, elapsed_ms,
+            "llm vision ok model=%s proto=%s images=%d total_kb=%d cost=%.0fms",
+            model_name, "anthropic" if _use_anthropic() else "openai",
+            image_count, total_bytes // 1024, elapsed_ms,
         )
-        if choice.get("finish_reason") == "length":
+        if finish_reason == "length":
             log.warning("llm vision hit max_tokens model=%s images=%d", model_name, image_count)
-        return text.strip() if isinstance(text, str) and text.strip() else None
+        return text
     except httpx.TimeoutException:
         log.warning(
             "llm vision timeout model=%s images=%d total_kb=%d timeout=%ss cost=%.0fms",
@@ -156,6 +210,38 @@ def _call_vision_endpoint(payload: dict, *, image_count: int, total_bytes: int, 
         return None
 
 
+def _vision_image_block(data: bytes, mime: str) -> dict:
+    b64 = base64.b64encode(data).decode()
+    if _use_anthropic():
+        return {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}}
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
+
+
+def _build_vision_payload(system: str, user_content: list[dict], *, model: str, max_tokens: int, temperature: float) -> dict:
+    if _use_anthropic():
+        return {
+            "model": model,
+            "system": system,
+            "messages": [{"role": "user", "content": user_content}],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+    payload: dict = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if settings.llm_thinking_mode:
+        payload["thinking"] = {"type": settings.llm_thinking_mode}
+    return payload
+
+
 def vision(system: str, prompt: str, image: bytes, mime: str | None = None, model: str | None = None,
            max_tokens: int = 8192, timeout_seconds: float | None = None) -> str | None:
     """把一张图片交给多模态模型转录/理解。返回模型文本；未配置、超时、HTTP 错误、空响应 → None。
@@ -164,22 +250,14 @@ def vision(system: str, prompt: str, image: bytes, mime: str | None = None, mode
     """
     if not vision_enabled() or not image or len(image) > VISION_MAX_IMAGE_BYTES:
         return None
-    payload: dict = {
-        "model": model or vision_model(),
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:{mime or image_mime(image)};base64,"
-                                                           f"{base64.b64encode(image).decode()}"}},
-            ]},
-        ],
-        "temperature": 0.1,
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
-    if settings.llm_thinking_mode:
-        payload["thinking"] = {"type": settings.llm_thinking_mode}
+    resolved_mime = mime or image_mime(image)
+    user_content = [
+        {"type": "text", "text": prompt},
+        _vision_image_block(image, resolved_mime),
+    ]
+    payload = _build_vision_payload(
+        system, user_content, model=model or vision_model(), max_tokens=max_tokens, temperature=0.1,
+    )
     return _call_vision_endpoint(
         payload,
         image_count=1,
@@ -216,24 +294,11 @@ def vision_multi(
     user_content: list[dict] = [{"type": "text", "text": prompt}]
     for idx, (label, data, mime) in enumerate(normalized, 1):
         user_content.append({"type": "text", "text": f"[图 {idx}：{label}]"})
-        user_content.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"},
-        })
+        user_content.append(_vision_image_block(data, mime))
 
-    payload: dict = {
-        "model": model or vision_model(),
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
-    if settings.llm_thinking_mode:
-        payload["thinking"] = {"type": settings.llm_thinking_mode}
-
+    payload = _build_vision_payload(
+        system, user_content, model=model or vision_model(), max_tokens=max_tokens, temperature=temperature,
+    )
     return _call_vision_endpoint(
         payload,
         image_count=len(normalized),

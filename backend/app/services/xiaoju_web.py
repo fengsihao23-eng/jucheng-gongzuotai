@@ -19,6 +19,7 @@ import re
 import socket
 import ssl
 import time
+import zlib
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -103,16 +104,41 @@ def _post_json(url, payload, headers=None):
 
 
 def _html_get(url, params, headers=None):
-    # 免 Key 通用商业搜索页面流式获取：严格 4 秒超时、最大包体限制、零 Cookie、零环境代理、不跟重定向。
-    with httpx.stream("GET", url, params=params, timeout=4, trust_env=False, follow_redirects=False,
-                      headers={"User-Agent": _AGENT, "Accept": "text/html,application/xhtml+xml",
-                               "Accept-Language": "zh-CN,zh;q=0.9", **(headers or {})}) as response:
-        response.raise_for_status()
-        raw = _read_bounded_bytes(response)
-        charset = response.charset_encoding or "utf-8"
-        if charset.lower() not in ("utf-8", "utf8", "gbk", "gb2312", "gb18030", "big5", "iso-8859-1"):
-            charset = "utf-8"
-        return raw.decode(charset, "replace")
+    # 免 Key 通用商业搜索页面流式获取：严格 4 秒超时、最大包体限制、零 Cookie、零环境代理，仅允许最多 2 跳同域安全重定向。
+    current = url
+    current_params = params
+    origin_host = (urlsplit(url).hostname or "").lower()
+    base_domain = ".".join(origin_host.split(".")[-2:]) if "." in origin_host else origin_host
+    req_headers = {
+        "User-Agent": _AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        **(headers or {}),
+    }
+    for _ in range(3):
+        with httpx.stream("GET", current, params=current_params, timeout=4, trust_env=False,
+                          follow_redirects=False, headers=req_headers) as response:
+            if response.status_code in (301, 302, 303, 307, 308):
+                loc = response.headers.get("Location")
+                if not loc:
+                    response.raise_for_status()
+                nxt = _url(urljoin(str(response.url), loc))
+                nxt_parts = urlsplit(nxt)
+                nxt_host = (nxt_parts.hostname or "").lower()
+                if current.startswith("https:") and nxt.startswith("http:"):
+                    raise ValueError("refuse https downgrade")
+                if not (nxt_host == base_domain or nxt_host.endswith("." + base_domain)):
+                    raise ValueError("refuse cross-domain redirect")
+                current = nxt
+                current_params = None
+                continue
+            response.raise_for_status()
+            raw = _read_bounded_bytes(response)
+            charset = response.charset_encoding or "utf-8"
+            if charset.lower() not in ("utf-8", "utf8", "gbk", "gb2312", "gb18030", "big5", "iso-8859-1"):
+                charset = "utf-8"
+            return raw.decode(charset, "replace")
+    raise ValueError("too many redirects")
 
 
 _DEFAULT_JSON = _json
@@ -570,21 +596,53 @@ def _fetch_page(url, deadline):
             raise OSError()
         connection.sock.settimeout(_remaining(deadline))
         connection.request("GET", urlunsplit(("", "", parts.path, parts.query, "")), headers={
-            "Host": parts.hostname, "User-Agent": _AGENT, "Accept": "text/html, text/plain", "Connection": "close"})
+            "Host": parts.hostname, "User-Agent": _AGENT, "Accept": "text/html, text/plain",
+            "Accept-Encoding": "gzip, deflate, identity", "Connection": "close"})
         with connection.getresponse() as response:
             if response.status in (301, 302, 303, 307, 308):
                 return response.getheader("Location"), None
             if response.status != 200 or response.headers.get_content_type() not in ("text/html", "text/plain",
                                                                                   "application/xhtml+xml"):
                 raise ValueError()
-            if response.getheader("Content-Encoding", "identity").lower() != "identity":
+            encoding = (response.getheader("Content-Encoding", "identity") or "identity").strip().lower()
+            decompressor = None
+            if encoding in ("gzip", "x-gzip"):
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            elif encoding == "deflate":
+                decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
+            elif encoding != "identity":
                 raise ValueError()
             data = bytearray()
+            raw_bytes = 0
             while chunk := response.read1(65536):
                 _remaining(deadline)
-                if len(data) + len(chunk) > _MAX_BODY:
+                raw_bytes += len(chunk)
+                if raw_bytes > _MAX_BODY:
                     raise ValueError()
-                data.extend(chunk)
+                if decompressor is None:
+                    if len(data) + len(chunk) > _MAX_BODY:
+                        raise ValueError()
+                    data.extend(chunk)
+                else:
+                    remaining_budget = _MAX_BODY - len(data)
+                    if remaining_budget <= 0:
+                        raise ValueError()
+                    try:
+                        out = decompressor.decompress(chunk, remaining_budget + 1)
+                    except zlib.error as exc:
+                        raise ValueError() from exc
+                    if len(data) + len(out) > _MAX_BODY or decompressor.unconsumed_tail:
+                        raise ValueError()
+                    data.extend(out)
+            if decompressor is not None:
+                remaining_budget = _MAX_BODY - len(data)
+                try:
+                    tail = decompressor.flush(max(1, remaining_budget + 1))
+                except zlib.error as exc:
+                    raise ValueError() from exc
+                if len(data) + len(tail) > _MAX_BODY:
+                    raise ValueError()
+                data.extend(tail)
             charset = response.headers.get_content_charset()
             if not charset:
                 found = re.search(rb"charset\s*=\s*['\"]?([a-z0-9_-]+)", data[:4096], re.I)

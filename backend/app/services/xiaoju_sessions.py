@@ -198,6 +198,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "默认旗舰",
         "desc": "最新 1214 推理旗舰，极速响应 + 强工具调用 + 深度思维链",
         "reasoning": True,
+        "contextWindow": 128000,
     },
     {
         "id": "qwen3.8-max",
@@ -206,6 +207,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "综合旗舰",
         "desc": "中文公文、经营分析与复杂多步业务规划旗舰模型",
         "reasoning": True,
+        "contextWindow": 128000,
     },
     {
         "id": "kimi-k3.1-pro",
@@ -214,6 +216,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "长文推理",
         "desc": "超长上下文知识汇总、合同排雷与深度方案写作专家",
         "reasoning": True,
+        "contextWindow": 256000,
     },
     {
         "id": "minimax-m4",
@@ -222,6 +225,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "新一代主力",
         "desc": "均衡高效的多轮业务对话与多工具编排模型",
         "reasoning": True,
+        "contextWindow": 200000,
     },
     {
         "id": "glm-5.3-flashx",
@@ -230,6 +234,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "极速低延迟",
         "desc": "低延迟快速响应与高频日常业务查询执行模型",
         "reasoning": True,
+        "contextWindow": 128000,
     },
     {
         "id": "deepseek-v4.1-flash-1017",
@@ -238,6 +243,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "稳定长测",
         "desc": "DeepSeek v4.1 1017 稳定长测版本",
         "reasoning": True,
+        "contextWindow": 128000,
     },
     {
         "id": "kimi-k3",
@@ -246,6 +252,7 @@ AUTHORIZED_MODEL_CATALOG = [
         "badge": "经典均衡",
         "desc": "Kimi K3 经典长上下文对话与知识整理模型",
         "reasoning": True,
+        "contextWindow": 128000,
     },
 ]
 _MODEL_META_BY_ID = {item["id"]: item for item in AUTHORIZED_MODEL_CATALOG}
@@ -307,6 +314,34 @@ def view(value, full=False):
     return result
 
 
+def _visible_docs_and_batches(user_id, doc_ids, batch_ids):
+    """一次性批量校验候选会话引用的全部知识文档与导入批次可见性，消除 list_for_user N+1 查询。"""
+    valid_docs: set[int] = set()
+    valid_batches: set[int] = set()
+    if not doc_ids and not batch_ids:
+        return valid_docs, valid_batches
+    from sqlalchemy import select
+    from app.core.db import SessionLocal
+    from app.models import ImportBatch, KbDocument
+    from app.services import intake_access, kb_scope, kb_service
+    from app.services.xiaoju_business import principal
+    p = principal(user_id)
+    with SessionLocal() as db:
+        if doc_ids:
+            if kb_scope._enabled(p):
+                for doc in db.scalars(select(KbDocument).where(KbDocument.id.in_(doc_ids))):
+                    if kb_scope.can_access_doc(db, p, doc) and kb_service.can_view(db, p, doc):
+                        valid_docs.add(doc.id)
+        if batch_ids:
+            for batch in db.scalars(select(ImportBatch).where(ImportBatch.id.in_(batch_ids))):
+                try:
+                    intake_access.require_batch_access(db, p, batch)
+                    valid_batches.add(batch.id)
+                except BizError:
+                    continue
+    return valid_docs, valid_batches
+
+
 def list_for_user(user_id, active=None):
     path = root() / str(user_id)
     if not path.exists():
@@ -314,28 +349,58 @@ def list_for_user(user_id, active=None):
             raise not_found("对话")
         return []
     current = scope(user_id)
-    values = []
+    candidates = []
+    all_doc_ids: set[int] = set()
+    all_batch_ids: set[int] = set()
+    all_task_ids: set[int] = set()
     for target in path.glob("*/meta.json"):
         try:
             value = json.loads(target.read_text())
-            if value["user_id"] == user_id and _same_scope(value, current) and not value.get("archived"):
-                if value.get("active_task_id"):
-                    from app.services.xiaoju_service import _load, task_root, TERMINAL
-                    try:
-                        task = _load(task_root(), value["active_task_id"])
-                        if task["state"] in TERMINAL:
-                            index_status(value, task)
-                            value["active_task_id"] = None
-                    except BizError:
+            if value["user_id"] != user_id or not _same_scope(value, current) or value.get("archived"):
+                continue
+            if value.get("active_task_id"):
+                from app.services.xiaoju_service import _load, task_root, TERMINAL
+                try:
+                    task = _load(task_root(), value["active_task_id"])
+                    if task["state"] in TERMINAL:
+                        index_status(value, task)
                         value["active_task_id"] = None
-                if not value.get("unverified_receipt"):
-                    _verify_references(value)
-                    values.append((view(value), set(value.get("feedback_task_ids", []))))
+                except BizError:
+                    value["active_task_id"] = None
+            if not value.get("checked_references"):
+                from app.services.xiaoju_service import _load, task_root
+                for turn in value.get("messages", []):
+                    if turn.get("role") != "assistant" or not turn.get("task_id"):
+                        continue
+                    task = _load(task_root(), turn["task_id"])
+                    if task.get("user_id") != value["user_id"]:
+                        raise forbidden("对话资料已不可用")
+                    index_status(value, task)
+                value["checked_references"] = True
+            if value.get("unverified_receipt"):
+                continue
+            if value.get("shared_grants"):
+                from app.services import xiaoju_shared
+                xiaoju_shared.verify(value["user_id"], value["shared_grants"])
+            if value.get("vehicle_ids"):
+                from app.services.vehicle_chat import recheck
+                recheck(value["user_id"], value["vehicle_ids"])
+            doc_set = set(value.get("knowledge_ids", []))
+            batch_set = set(value.get("batch_ids", []))
+            task_set = set(value.get("feedback_task_ids", []))
+            all_doc_ids.update(doc_set)
+            all_batch_ids.update(batch_set)
+            all_task_ids.update(task_set)
+            candidates.append((view(value), doc_set, batch_set, task_set))
         except (OSError, ValueError, KeyError, BizError):
             continue
-    # 先批量核对会话指向的任务，再返回标题、待确认计数或任务编号。
-    visible = _visible_tasks(user_id, {ident for _, ids in values for ident in ids})
-    allowed = [row for row, ids in values if ids <= visible]
+    # 批量校验所有会话引用的知识文档、导入批次与运营任务，彻底消除 N+1 数据库查询。
+    visible_docs, visible_batches = _visible_docs_and_batches(user_id, all_doc_ids, all_batch_ids)
+    visible_tasks = _visible_tasks(user_id, all_task_ids)
+    allowed = [
+        row for row, doc_set, batch_set, task_set in candidates
+        if doc_set <= visible_docs and batch_set <= visible_batches and task_set <= visible_tasks
+    ]
     if active and all(row["id"] != active for row in allowed):
         raise forbidden("当前对话已不可用，请新建对话")
     return [s for i, s in enumerate(sorted(allowed, key=lambda s: s["updated_at"], reverse=True))
@@ -513,11 +578,24 @@ def fork(user_id, session_id):
         if target["scope"] != source["scope"]:
             (folder(user_id, target["id"]) / "meta.json").unlink(missing_ok=True)
             raise forbidden("账号权限或连接已变化，请新建对话")
-        source_file = folder(user_id, session_id) / "session.jsonl"
-        if source_file.exists():
+        source_dir = folder(user_id, session_id)
+        target_dir = folder(user_id, target["id"])
+        # 同时兼容根路径 session.jsonl 与显式来源模式目录 sources/<mode>/session.jsonl。
+        session_files: list[tuple[Path, Path]] = []
+        root_session = source_dir / "session.jsonl"
+        if root_session.exists():
+            session_files.append((root_session, target_dir))
+        sources_dir = source_dir / "sources"
+        if sources_dir.is_dir():
+            for sub_file in sorted(sources_dir.glob("*/session.jsonl")):
+                mode_name = sub_file.parent.name
+                dest_sub = target_dir / "sources" / mode_name
+                dest_sub.mkdir(parents=True, exist_ok=True, mode=0o700)
+                session_files.append((sub_file, dest_sub))
+        for src_file, dest_dir in session_files:
             result = subprocess.run([settings.assistant_node_bin, str(BASE_DIR / "agent_runtime/run.mjs")],
-                                    input=json.dumps({"action": "fork", "sourceFile": str(source_file),
-                                                      "sessionDir": str(folder(user_id, target["id"]))}),
+                                    input=json.dumps({"action": "fork", "sourceFile": str(src_file),
+                                                      "sessionDir": str(dest_dir)}),
                                     text=True, capture_output=True, timeout=30,
                                     env={"PATH": os.environ.get("PATH", ""), "PI_OFFLINE": "1"})
             if result.returncode:

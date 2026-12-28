@@ -1,5 +1,5 @@
 <template>
-  <article class="business-action" :class="action.state" aria-label="业务操作确认单">
+  <article class="business-action" :class="[action.state, { focused: isFocused }]" :data-action-id="action.id" aria-label="业务操作确认单">
     <button type="button" class="action-toggle" :aria-expanded="expanded" :aria-controls="detailsId" @click="expanded = !expanded">
       <el-icon class="symbol"><component :is="action.state === 'executed' ? CircleCheck : pending ? EditPen : Tickets" /></el-icon>
       <b>{{ feedback ? '运营任务反馈' : action.title }}</b>
@@ -83,6 +83,8 @@ const deciding = ref(false), error = ref(''), expanded = ref(false), detailsId =
 const form = ref({}), initial = ref({})
 const labels = { pending: '等待你确认', executing: '提交中', executed: '已执行', cancelled: '已取消', expired: '已过期', stale: '记录已变化', failed: '未完成', denied: '权限已变化' }
 const pending = computed(() => props.action.state === 'pending')
+const isFocused = computed(() => !!props.action.id && x?.focusedActionId === props.action.id)
+watch(isFocused, (v) => { if (v) expanded.value = true }, { immediate: true })
 const locked = computed(() => deciding.value || props.disabled)
 const feedback = computed(() => ['operations.operation_feedback', 'mcp.ops.task_feedback'].includes(props.action.operation_id))
 const targets = computed(() => props.action.targets || {})
@@ -171,7 +173,8 @@ async function decide(approve) {
 </script>
 
 <style scoped>
-.business-action { overflow: hidden; border: 1px solid #dce3ed; border-radius: 15px; margin: 12px 0; background: #fff; font-size: 13px; color: #253248; }
+.business-action { overflow: hidden; border: 1px solid #dce3ed; border-radius: 15px; margin: 12px 0; background: #fff; font-size: 13px; color: #253248; transition: box-shadow .25s ease, border-color .25s ease; }
+.business-action.focused { border-color: var(--jc-brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--jc-brand) 22%, transparent), 0 6px 18px #1b327514; }
 .pending { border-color: #b7c6e2; box-shadow: 0 3px 12px #1b327509; }
 button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
