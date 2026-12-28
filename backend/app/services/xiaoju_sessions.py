@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -139,6 +140,42 @@ def load(user_id, session_id, check=True):
 def save(value):
     value["updated_at"] = time.time()
     private_write(folder(value["user_id"], value["id"]) / "meta.json", value)
+
+
+_ATTACHMENT_REFERENCE = re.compile(
+    r"附件|文件|原件|截图|图片|这份|这张|这些|该文件|上述|上面|第\s*\d+\s*页",
+    re.I,
+)
+_CONTINUATION_REFERENCE = re.compile(r"继续|接着|刚才|上一轮|上面|上述|这个|这项|这份|这张|这些|同一份|同一个", re.I)
+_EXPLICITLY_IGNORE_FILES = re.compile(r"不要(?:看|用|分析)?(?:附件|文件)|不(?:看|用|分析)(?:附件|文件)|忽略(?:附件|文件)|仅(?:按|根据)文字", re.I)
+
+
+def inherited_attachment_ids(value, message: str) -> list[str]:
+    """Return recent attachments when a follow-up clearly refers to them.
+
+    The browser clears the composer after every turn, so a follow-up in the
+    same conversation does not resend the old file ids.  The conversation is
+    already permission-checked by ``load``.  Reusing only the latest attached
+    turn keeps unrelated questions from silently receiving stale files while
+    making phrases such as “继续看该文件” work as users expect.
+    """
+    text = str(message or "").strip()
+    if not text or _EXPLICITLY_IGNORE_FILES.search(text):
+        return []
+    if not (_ATTACHMENT_REFERENCE.search(text) or _CONTINUATION_REFERENCE.search(text)):
+        return []
+    for turn in reversed(value.get("messages", [])):
+        attachments = turn.get("attachments") if isinstance(turn, dict) else None
+        if not isinstance(attachments, list) or not attachments:
+            continue
+        result: list[str] = []
+        for item in attachments:
+            aid = item.get("id") if isinstance(item, dict) else item
+            if isinstance(aid, str) and re.fullmatch(r"[a-f0-9]{32}", aid) and aid not in result:
+                result.append(aid)
+        if result:
+            return result[:20]
+    return []
 
 
 def archive(user_id, session_id):

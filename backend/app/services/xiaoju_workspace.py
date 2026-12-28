@@ -255,6 +255,13 @@ def release_task_container(task_id: str) -> None:
             pass
 
 
+def _decode_workspace_output(output: bytes | str):
+    """Decode one JSON response without letting malformed bytes kill a task."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    return json.loads(output)
+
+
 def execute(user_id, session_id, tool, args, task_id=""):
     sessions.load(user_id, session_id)  # 每次调用重新核对权限，含密码/连接变更。
     if not available():
@@ -276,13 +283,19 @@ def execute(user_id, session_id, tool, args, task_id=""):
     # 容器文件系统中没有 API 配置、数据库凭证、Docker socket 或其他员工工作文件。
     aborted = False
     try:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # Keep the protocol on bytes until the JSON frame is decoded below.  A
+        # workspace command may accidentally emit a non-UTF-8 byte sequence
+        # while inspecting a binary attachment.  ``text=True`` makes
+        # ``subprocess`` decode stdout before we can contain that bad output,
+        # which used to abort the whole Xiaoju task with UnicodeDecodeError.
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.monotonic() + settings.assistant_sandbox_timeout_seconds
         last_limit_check = time.monotonic()
         initial = json.dumps({"tool": tool, "args": args})
         while True:
             try:
-                output, _ = process.communicate(input=initial, timeout=0.5)
+                payload = initial.encode("utf-8") if initial is not None else None
+                output, _ = process.communicate(input=payload, timeout=0.5)
                 break
             except subprocess.TimeoutExpired:
                 initial = None
@@ -307,7 +320,10 @@ def execute(user_id, session_id, tool, args, task_id=""):
             return {"content": [{"type": "text", "text": "工作文件工具未完成，请核对文件或脚本后重试。"}], "isError": True}
         if len(output) > 8 * 1024 * 1024:
             raise ValueError("tool response too large")
-        value = json.loads(output)
+        # Replacement keeps the JSON frame parseable and marks only the
+        # malformed characters in the returned text.  The workspace tool
+        # result remains bounded by the Node-side truncation above.
+        value = _decode_workspace_output(output)
         if over_limit(folder(user_id, session_id)):
             aborted = True
             raise WorkspaceLimit()

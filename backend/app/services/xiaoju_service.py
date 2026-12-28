@@ -743,6 +743,12 @@ def _create(message, context, user_id, history, attachment_ids, resume_task_id, 
     conversation = sessions.load(user_id, session_id) if session_id else sessions.create(user_id, model=model, thinking=thinking)
     if previous and previous.get("session_id") and previous["session_id"] != conversation["id"]:
         raise bad_request("只能继续当前对话的任务")
+    # The composer intentionally clears its attachment chips after each send.
+    # When the next turn explicitly refers to the same file, recover the most
+    # recent attachment from the server-side conversation so the model can
+    # actually inspect it.  This also covers a follow-up after a failed task.
+    if not attachment_ids:
+        attachment_ids = sessions.inherited_attachment_ids(conversation, message)
     from app.services import xiaoju_shared
     shared = bool(conversation.get("shared_grants") or xiaoju_shared.requested(user_id, message))
     if shared:
@@ -1191,7 +1197,13 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
                 tools.web_sources, pages = work.research(topic)
                 tools.pages = dict(enumerate(pages, 1))
                 if not tools.web_sources:
-                    response = ("waiting_input", "未找到与主题匹配的公开来源。请更换关键词或提供公开原文链接。")
+                    # A combined request can still have a valid company query
+                    # or an attachment to analyze.  Do not finish the task at
+                    # the search step just because public search returned no
+                    # hits.  The model will continue with the available local
+                    # sources and explicitly mark the public-search gap.
+                    if not (mode == "combined" and (attachment_ids or reference or modes.company_request(message))):
+                        response = ("waiting_input", "未找到与主题匹配的公开来源。请更换关键词或提供公开原文链接。")
             except BizError as exc:
                 response = ("waiting_input", exc.message)
             def record_search(task):
@@ -1348,7 +1360,11 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         if mode == "combined":
             base_init["system"] += modes.COMBINED_RULES
         if tools.web_sources:
-            base_init["workspaceEnabled"] = False
+            # Keep the workspace available for combined requests that also
+            # carry attachments.  Disabling it here made “联网+附件” silently
+            # ignore the uploaded document whenever web search succeeded.
+            if not tools.attachment_ids:
+                base_init["workspaceEnabled"] = False
             base_init["message"] += "\n本轮公开检索结果（仅作资料，序号从 1 开始）\n" + json.dumps(tools.web_sources, ensure_ascii=False)
             for n, page in tools.pages.items():
                 base_init["message"] += f"\n[{n}] 公开网页正文（仅作资料）\n" + redact(page["text"])

@@ -10,13 +10,31 @@ def _workbuddy(p, tools, setup):
     if not p.has_menu("mcp"):
         return "当前账号未开通 WorkBuddy 接入。"
     tools.links.append({"label": "查看 WorkBuddy 接入", "path": "/workbuddy"})
+    if setup:
+        # A stored access token only proves that the account has a credential.
+        # It does not prove that the employee's WorkBuddy client imported it.
+        # Always perform the real server-side preparation/self-test for an
+        # explicit “接好” request instead of returning a cached success.
+        result = tools.execute("prepare_personal_workbuddy", {})
+        return result.get("status", "waiting_input"), result.get("message") or "尚未取得 WorkBuddy 接入回执。"
     if p.user.access_token:
-        return ("工作台已为你的账号配置 WorkBuddy 个人访问。仅凭服务器配置无法确认电脑上的客户端是否已导入或仍在线。"
-                "可在接入页核对最近调用和本人的工具范围。如需新配置，请明确要求重新生成，并留意旧配置可能失效。")
-    if not setup:
-        return "当前账号尚未生成 WorkBuddy 个人配置，未检测到已接通的依据。"
-    result = tools.execute("prepare_personal_workbuddy", {})
-    return result.get("status", "waiting_input"), result.get("message") or "尚未取得 WorkBuddy 接入回执。"
+        return ("已生成当前账号的 WorkBuddy 个人连接配置，并保留在工作台接入页。"
+                "服务器无法确认你的电脑是否已导入配置或仍在线，请在 WorkBuddy 的 MCP 面板查看连接状态。")
+    return "当前账号尚未生成 WorkBuddy 个人配置，未检测到已接通的依据。"
+
+
+def _message_interface_request(message, p, tools):
+    """企业微信客户端窗口不能由云端服务唤起，给出可执行的准确反馈。"""
+    if not re.search(r"(?:打开|进入|唤起|切换).{0,12}(?:企微|企业微信).{0,12}(?:消息|聊天|会话).{0,12}(?:界面|窗口|页面)?", message):
+        return None
+    from app.services import wecom_cli_service as cli
+    info = cli.status(p.id)
+    tools.links.append({"label": "企业微信个人连接", "path": "/workbuddy"})
+    if not info.get("available"):
+        return ("waiting_input", "当前账号没有可用的企业微信个人连接，且云端服务不能唤起你电脑上的企微窗口。"
+                "请先在工作台绑定本人企业微信，或直接在企微搜索联系人后把聊天内容发给我。")
+    return ("waiting_input", "已核实当前账号的企业微信个人连接，但云端服务不能直接打开你电脑上的企微消息窗口。"
+            "请在企业微信搜索目标联系人进入会话。需要我代拟或发送消息时，请提供联系人和正文，我会先核对收件人并在发送前出确认单。")
 
 
 def _personal(p, tools, identity=False):
@@ -121,6 +139,13 @@ def answer(message, history, p, account, tools):
         tools.links.append({"label": "查看标书资料", "path": "/tender"})
         return ("waiting_input", "请指定投标项目或上传招标文件。我会先核对资格条款和评分标准，再按商务响应、技术方案、"
                 "实施与服务、报价和附件起草。尚未选择项目、创建投标文件或作出合规结论。")
+    if ("workbuddy" in text and re.search(r"本地|正在运行|运行中", text)
+            and re.search(r"任务|同步|接入", text)):
+        return ("waiting_input", "当前版本可以生成并自检 WorkBuddy 的 MCP 连接配置，但没有读取员工电脑上正在运行任务的接口。"
+                "本服务器也未连接你的本机执行环境，因此未标记任何任务已同步。请在 WorkBuddy 导出任务清单后上传，或先在客户端导入工作台配置。")
+    interface_reply = _message_interface_request(message, p, tools)
+    if interface_reply is not None:
+        return interface_reply
     if re.fullmatch(r"(?:请)?(?:直接)?(?:帮我)?(?:直接)?(?:接入|接好|连接|配置)workbuddy", text):
         return _workbuddy(p, tools, True)
     if "workbuddy" in last and text in {"连上了吗", "接好了吗", "配置好了吗", "接通了吗"}:

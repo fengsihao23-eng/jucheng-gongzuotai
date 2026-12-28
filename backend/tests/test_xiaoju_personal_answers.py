@@ -52,6 +52,32 @@ def test_credentials_not_regenerated_for_status_or_missing_menu(tools, monkeypat
     assert "未开通" in answers.answer("帮我接入 WorkBuddy", [], p, {}, tools)
 
 
+def test_explicit_workbuddy_setup_always_runs_real_prepare(tools, monkeypatch):
+    p = business.principal(tools.user_id)
+    p.user.access_token = "already-has-a-token"
+    calls = []
+    monkeypatch.setattr(tools, "execute", lambda name, args: calls.append((name, args)) or {
+        "status": "partial", "message": "已自检并生成配置"
+    })
+    state, reply = answers.answer("直接帮我接好 WorkBuddy", [], p, {}, tools)
+    assert state == "partial" and "自检" in reply
+    assert calls == [("prepare_personal_workbuddy", {})]
+
+
+def test_open_wecom_chat_window_reports_client_boundary(tools, monkeypatch):
+    p = business.principal(tools.user_id)
+    monkeypatch.setattr(cli, "status", lambda _: {"available": True})
+    state, reply = answers.answer("打开和谢斌揆的企微消息界面", [], p, {}, tools)
+    assert state == "waiting_input" and "不能直接打开" in reply
+    assert not tools.business.actions
+
+
+def test_local_workbuddy_task_sync_is_not_falsely_reported(tools):
+    p = business.principal(tools.user_id)
+    state, reply = answers.answer("接入并同步本地workbuddy正在运行的任务", [], p, {}, tools)
+    assert state == "waiting_input" and "未标记" in reply
+
+
 def test_document_is_blank_real_and_local_only(tools):
     result = answers.answer("在企业微信创建一个空的word文档", [], business.principal(tools.user_id), {}, tools)
     assert result[0] == "partial" and "未向企微上传" in result[1]

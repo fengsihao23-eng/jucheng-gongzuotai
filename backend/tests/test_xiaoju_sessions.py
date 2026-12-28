@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.response import BizError
 from app.models import SysUser
+from app.services import xiaoju_business_state as uploads
 from app.services import xiaoju_sessions as sessions, xiaoju_service as service, xiaoju_workspace as workspace
 from tests.conftest import data
 
@@ -37,6 +38,24 @@ def test_same_session_rejects_concurrent_tasks(client, login, idle):
     sessions.finish(first['user_id'], first['session_id'], first['id'], '已完成')
     next_task = data(client.post('/api/v1/assistant/tasks', headers=login('admin'), json={'message':'继续', 'session_id':first['session_id']}))
     assert next_task['session_id'] == first['session_id']
+
+
+def test_followup_reuses_latest_attachment_when_user_refers_to_it(db, idle, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'storage_dir', tmp_path / 'files')
+    uid = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == 'admin'))
+    uploaded = uploads.upload(uid, '标书.docx', b'fake document')
+    conversation = sessions.create(uid)
+    first = service.create('请分析这个附件', [], uid, attachment_ids=[uploaded['id']], session_id=conversation['id'])
+    service._change(service.task_root(), first['id'], lambda t: t.update(state='succeeded', message='已完成'))
+    sessions.finish(uid, conversation['id'], first['id'], '已完成')
+
+    follow = service.create('继续看该文件并列出问题', [], uid, session_id=conversation['id'])
+    assert follow['attachment_ids'] == [uploaded['id']]
+    service._change(service.task_root(), follow['id'], lambda t: t.update(state='succeeded', message='已完成'))
+    sessions.finish(uid, conversation['id'], follow['id'], '已完成')
+
+    unrelated = service.create('查询本月回款', [], uid, session_id=conversation['id'])
+    assert unrelated['attachment_ids'] == []
 
 def test_changed_permissions_invalidate_model_history(account, db):
     conversation = sessions.create(account)

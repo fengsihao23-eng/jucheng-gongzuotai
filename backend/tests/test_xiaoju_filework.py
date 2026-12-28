@@ -39,6 +39,12 @@ def read(tools, filename):
     return workspace.read_file(tools.user_id, tools.session_id, filename)[0]
 
 
+def test_workspace_protocol_replaces_malformed_utf8_without_crashing():
+    raw = b'{"content":[{"type":"text","text":"ok' + bytes([0xE6]) + b'"}]}'
+    decoded = workspace._decode_workspace_output(raw)
+    assert decoded["content"][0]["text"].startswith("ok")
+
+
 def test_only_current_attachments(tools):
     other = uploads.upload(tools.user_id + 1, "其他账号.csv", b"x\n2")
     own = uploads.upload(tools.user_id, "上个对话.csv", b"x\n1")

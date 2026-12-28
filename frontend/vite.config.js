@@ -13,6 +13,7 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: Number(process.env.PORT) || 5180,
+    allowedHosts: ['.trycloudflare.com', 'localhost'],
     proxy: { '/api': API, '/mcp': API, '/health': API },
   },
   build: {
