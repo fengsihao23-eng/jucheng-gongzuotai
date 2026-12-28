@@ -48,7 +48,18 @@ func manager(root string) error {
 	if !installed && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if !installed {
+	if installed {
+		// A generic or refreshed installer clears routing headers from an older package.
+		// The current site does not require them, and stale values can make every NMS
+		// request fail while the workbench upload still succeeds.
+		cfg.WebHeaders = defaults.WebHeaders
+		if defaults.PortalURL != "" {
+			cfg.PortalURL = defaults.PortalURL
+		}
+		if !cfg.Paired && defaults.PairingCode != "" {
+			cfg.PairingCode = normalizeToken(defaults.PairingCode)
+		}
+	} else {
 		cfg = configuration{
 			PortalURL: defaults.PortalURL, PairingCode: defaults.PairingCode, WebHeaders: defaults.WebHeaders,
 			Enabled: true, Popup: true,
@@ -76,14 +87,14 @@ func manager(root string) error {
 		}
 		desired := cfg
 		desired.PortalURL, desired.Account, desired.Password = portal, strings.TrimSpace(account.Text()), password.Text()
-		desired.PairingCode = strings.TrimSpace(pairing.Text())
+		desired.PairingCode = normalizeToken(pairing.Text())
 		desired.Enabled, desired.Popup = enabled.Checked(), popup.Checked()
 		if desired.Account == "" || (desired.Password == "" && cfg.Password == "") {
 			walk.MsgBox(window, "请填写平台账号", "请输入海康平台的账号和密码。", walk.MsgBoxIconWarning)
 			return
 		}
 		if desired.PairingCode != "" && !tokenPattern.MatchString(desired.PairingCode) {
-			walk.MsgBox(window, "接入码", "接入码格式有误，请检查复制的内容。", walk.MsgBoxIconWarning)
+			walk.MsgBox(window, "接入码", fmt.Sprintf("接入码应为 43 位字母、数字或符号。当前输入 %d 位，请重新复制工作台生成的接入码。", len(desired.PairingCode)), walk.MsgBoxIconWarning)
 			return
 		}
 		if !cfg.Paired && desired.PairingCode == "" && cfg.PairingCode == "" {

@@ -5,7 +5,7 @@
         <router-link class="parent-link" to="/technical-orders">技术部工单</router-link>
         <h1>一键报警无人值守</h1>
         <p>教育安全督导平台<span v-if="latest"> · 最近成功 {{ time(latest) }}</span><span v-if="summary?.collector?.paired"> · {{ summary.collector.connected ? '采集电脑已连接' : '采集电脑等待连接' }}</span></p>
-        <p v-if="summary?.school_scope" class="school-scope" :title="summary.school_scope.file_name">仅统计台账中判定为“已安装”的学校点位 · {{ formatCount(summary.school_scope.installed) }} 行</p>
+        <p v-if="summary?.school_scope" class="school-scope" :title="summary.school_scope.file_name">仅统计一键报警平台中台账判定为“已安装”且有有效 IP 的点位 · {{ formatCount(summary.school_scope.installed) }} 行</p>
       </div>
       <div class="actions">
         <el-button v-if="summary?.can_manage" :icon="Monitor" @click="collectorOpen = true">采集端</el-button>
@@ -60,16 +60,26 @@
 
       <section ref="detailsPanel" class="jc-card details" aria-labelledby="patrol-detail-title">
         <div class="details-header">
-          <h2 id="patrol-detail-title">巡检明细</h2>
-          <span>{{ formatCount(records.total) }} 条<span v-if="summary.pending && tab === 'current'"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+          <div class="details-heading">
+            <h2 id="patrol-detail-title">巡检明细</h2>
+            <span>{{ formatCount(records.total) }} 条<span v-if="summary.pending"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+          </div>
+          <el-popover placement="bottom-end" :width="390" trigger="click" popper-class="patrol-rules-popover">
+            <template #reference>
+              <el-button class="rules-button" link aria-label="查看巡检口径说明">口径说明</el-button>
+            </template>
+            <div class="rules-content">
+              <strong>巡检口径</strong>
+              <p>只统计「阳江市教育局一键报警平台」返回的设备，并要求台账“结果判定”为“已安装”且设备有有效 IP。撤校、未安装、欠费拆机、重复、无 IP 的设备不纳入。</p>
+              <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
+              <p>“未录制”要求在线状态为 1 且录制状态为 0。当前离线页保留未恢复事件，待复核表示本轮没有得到可确认状态。</p>
+              <p>接单状态由人员手动操作。撤回后保留接单人和接单时间，并同步到 Excel 下载。</p>
+            </div>
+          </el-popover>
         </div>
         <div class="detail-controls">
-          <div class="detail-tabs" role="group" aria-label="巡检明细类别">
-            <button v-for="option in categories" :key="option.key" type="button" :aria-pressed="tab === option.key"
-                    @click="setDetail(option.key, '')">{{ option.label }}</button>
-          </div>
-          <el-select v-if="tab !== 'unrecorded'" v-model="kind" aria-label="设备类型" @change="resetPage">
-            <el-option label="全部设备" value="" /><el-option label="视频监控点" value="camera" /><el-option label="录像机设备" value="encoder" />
+          <el-select v-model="claimFilter" aria-label="接单状态" @change="resetPage">
+            <el-option label="全部接单状态" value="" /><el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
           </el-select>
           <el-input v-model.trim="keyword" clearable maxlength="100" placeholder="搜索名称、区域或编号"
                     aria-label="搜索巡检明细" @keyup.enter="resetPage" @clear="resetPage">
@@ -80,30 +90,31 @@
         <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'">
           <el-table-column prop="name" label="设备名称" min-width="175" show-overflow-tooltip />
           <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
-          <el-table-column v-if="tab !== 'unrecorded'" label="设备类型" width="115">
+          <el-table-column prop="category_label" label="巡检类型" width="112" />
+          <el-table-column label="设备类型" width="115">
             <template #default="{ row }">{{ titles[row.kind] }}</template>
           </el-table-column>
           <el-table-column label="状态" width="113">
             <template #default="{ row }">
-              <span :class="['status', tab === 'unrecorded' ? 'unrecorded' : row.status]">
-                {{ tab === 'unrecorded' ? '未录制' : statusLabels[row.status] }}
+              <span :class="['status', row.status === 'unrecorded' ? 'unrecorded' : row.status]">
+                {{ row.status === 'unrecorded' ? '未录制' : statusLabels[row.status] }}
               </span>
             </template>
           </el-table-column>
           <el-table-column prop="asset_code" label="资源编码" min-width="172" show-overflow-tooltip />
           <el-table-column prop="ip" label="IP 地址" min-width="125" show-overflow-tooltip />
-          <el-table-column v-if="tab !== 'unrecorded'" label="首次发现" min-width="142">
+          <el-table-column label="首次发现" min-width="142">
             <template #default="{ row }">{{ time(row.found_at) }}</template>
           </el-table-column>
-          <el-table-column v-if="tab === 'history'" label="确认恢复" min-width="142">
+          <el-table-column label="确认恢复" min-width="142">
             <template #default="{ row }">{{ time(row.recovered_at) }}</template>
           </el-table-column>
           <el-table-column label="平台巡检时间" min-width="142">
             <template #default="{ row }">{{ time(row.platform_at) }}</template>
           </el-table-column>
-          <el-table-column v-if="tab === 'current'" label="接单状态" width="144" fixed="right">
+          <el-table-column label="接单状态" width="144" fixed="right">
             <template #default="{ row }">
-              <div class="claim-cell" :title="row.claim?.claimed_by ? row.claim.claimed_by + ' · ' + time(row.claim.claimed_at) : ''">
+              <div v-if="row.claim" class="claim-cell" :title="row.claim.claimed_by ? row.claim.claimed_by + ' · ' + time(row.claim.claimed_at) : ''">
                 <el-checkbox v-if="row.claim?.can_claim || row.claim?.can_withdraw" :model-value="row.claim.claimed"
                              :disabled="claimRequests.has(row.id)"
                              :aria-label="(row.claim.claimed ? '撤回接单 ' : '接单 ') + row.name"
@@ -116,6 +127,7 @@
                 <el-button v-if="row.claim?.can_withdraw" link type="primary" :disabled="claimRequests.has(row.id)"
                            :aria-label="'撤回 ' + row.name" @click="changeClaim(row, false)">撤回</el-button>
               </div>
+              <span v-else class="claim-readonly">—</span>
             </template>
           </el-table-column>
         </el-table>
@@ -187,9 +199,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/client'
 
 const url = '/technical-orders/hikvision'
-const titles = { camera: '视频监控点', encoder: '录像机设备' }
+const titles = { camera: '视频监控点', encoder: '录像机设备', unrecorded: '视频监控点' }
 const statusLabels = { offline: '离线', unverified: '待复核', recovered: '已恢复' }
-const categories = [{ key: 'current', label: '当前离线' }, { key: 'unrecorded', label: '未录制' }, { key: 'history', label: '离线历史' }]
 const pageSize = 20
 const format = new Intl.NumberFormat('zh-CN')
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -199,8 +210,8 @@ const width = (value, total) => (total ? 100 * (value || 0) / total : 0) + '%'
 
 const summary = ref(null)
 const records = ref({ items: [], total: 0 })
-const tab = ref('current')
-const kind = ref('')
+const tab = ref('all')
+const claimFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
 const detailsPanel = ref(null)
@@ -230,10 +241,10 @@ const metricCards = computed(() => {
   const f = feeds.value
   const source = feed => feed?.total == null ? '巡检总数待更新' : '巡检范围 ' + formatCount(feed.total) + ' 个'
   return [
-    { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个', tab: 'current', filter: 'camera' },
-    { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个', tab: 'current', filter: 'encoder' },
-    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '硬盘未录制', icon: Bell, unit: '个', tab: 'unrecorded', filter: '' },
-    { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次', tab: 'history', filter: '' },
+    { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个' },
+    { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个' },
+    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '硬盘未录制', icon: Bell, unit: '个' },
+    { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
   ]
 })
 const deviceRows = computed(() => Object.entries(titles).map(([kind, label]) => {
@@ -249,7 +260,7 @@ async function loadRecords() {
   recordsLoading.value = true
   detailError.value = ''
   try {
-    const data = await api.get(url + '/records', { category: tab.value, kind: kind.value || undefined, keyword: keyword.value,
+    const data = await api.get(url + '/records', { category: 'all', claim: claimFilter.value || undefined, keyword: keyword.value,
       page: page.value, size: pageSize }, { signal: task.signal, silent: true })
     if (task.signal.aborted) return
     if (!data.items.length && page.value > 1) {
@@ -273,7 +284,7 @@ async function changeClaim(row, claimed) {
     })
   } catch { /* API reports the error */ }
   finally {
-    if (tab.value === 'current') await loadRecords()
+    if (tab.value === 'all') await loadRecords()
     claimRequests.delete(row.id)
   }
 }
@@ -281,18 +292,11 @@ function resetPage() {
   page.value = 1
   return loadRecords()
 }
-function setDetail(category, filter, search = '') {
-  tab.value = category
-  kind.value = filter
-  keyword.value = search
-  records.value = { items: [], total: 0 }
-  resetPage()
-}
 function selectRegion(region) {
-  browseDetails(region.camera || region.encoder ? 'current' : 'unrecorded', '', region.name === '未分配区域' ? '' : region.name)
 }
-function browseDetails(category, filter, search) {
-  setDetail(category, filter, search)
+function browseDetails(_category, _filter, search = '') {
+  keyword.value = search
+  resetPage()
   detailsPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 async function refresh() {
@@ -452,8 +456,10 @@ onUnmounted(() => {
 .region b { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .empty-content { color: var(--jc-ink-3); padding: 16px 0; }
 .details { overflow: hidden; min-width: 0; scroll-margin-top: 86px; }
-.details-header { display: flex; align-items: center; gap: 12px; padding: 18px 20px 12px; }
-.details-header > span { font-size: 13px; color: var(--jc-ink-3); }
+.details-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 12px; }
+.details-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.details-heading > span { font-size: 13px; color: var(--jc-ink-3); }
+.rules-button { flex: none; color: var(--jc-brand, #29477f); }
 .detail-controls { align-items: center; padding: 0 20px 14px; }
 .detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
 .detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
@@ -481,6 +487,10 @@ onUnmounted(() => {
 .collector-settings { display: grid; gap: 14px; }.collector-settings p { margin: 0; color: var(--jc-ink-3); line-height: 1.6; }
 .collector-state { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }.collector-state small { color: var(--jc-ink-3); }
 .pairing { display: flex; gap: 8px; }.pairing > .el-input { min-width: 0; flex: 1; }
+:global(.patrol-rules-popover) { padding: 15px 17px; }
+.rules-content { color: var(--jc-ink-2, #45536a); font-size: 13px; line-height: 1.65; }
+.rules-content strong { color: var(--jc-ink, #1f2937); font-size: 14px; }
+.rules-content p { margin: 8px 0 0; }
 @media (max-width: 1080px) { .metric { padding: 15px; } .metrics { gap: 10px; } }
 @media (max-width: 800px) {
   .charts { grid-template-columns: 1fr; }.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

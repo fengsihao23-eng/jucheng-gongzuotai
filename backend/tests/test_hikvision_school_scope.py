@@ -37,7 +37,8 @@ def ledger():
 
 
 def item(code, state, name="", ip="", region="", recording=""):
-    return {"code": code, "name": name, "ip": ip, "region": region, "online": state, "recording": recording}
+    return {"code": code, "name": name, "ip": ip,
+            "region": region or "阳江市教育局一键报警平台/江城区", "online": state, "recording": recording}
 
 
 def test_only_i_column_allows_school_and_exact_device_matches():
@@ -62,13 +63,14 @@ def test_scope_filters_existing_exports_and_new_uploads(db):
                                 item("scoped-closed", "0", ip="192.0.2.1"), item("missing", "0")]},
         "encoder": {"records": [item("scoped-encoder", "0", ip="192.0.2.22"),
                                  item("scoped-not-installed", "0", ip="192.0.2.23")]},
-        "unrecorded": {"records": [item("ok-bridge", "1", recording="0"),
+        "unrecorded": {"records": [item("ok-bridge", "1", ip="192.0.2.2", recording="0"),
                                     item("other-unrecorded", "1", ip="192.0.2.3", recording="0")]},
     }
     with pytest.raises(BizError, match="学校台账"):
         monitor.apply_poll(db, result, seen_at=now)
     db.add(HikvisionIncident(kind="camera", asset_code="legacy-closed", name="江城区金龙学校",
-                             region="江城区", ip="192.0.2.1", found_at=now, last_offline_at=now, initial=True))
+                             region="阳江市教育局一键报警平台/江城区", ip="192.0.2.1",
+                             found_at=now, last_offline_at=now, initial=True))
     db.flush()
     school_scope, updated = scope.publish(db, ledger(), "学校台账.xlsx", "school-test")
     assert updated and school_scope.installed == 1

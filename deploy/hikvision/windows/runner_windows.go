@@ -204,6 +204,7 @@ func install(root string, previous, desired configuration) (configuration, error
 		}
 		previous = current
 	}
+	desired.PairingCode = normalizeToken(desired.PairingCode)
 	desired.Token, desired.InstallationID = previous.Token, previous.InstallationID
 	desired.Paired = previous.Paired
 	if !tokenPattern.MatchString(desired.Token) || !tokenPattern.MatchString(desired.InstallationID) {
