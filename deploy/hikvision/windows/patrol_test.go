@@ -57,6 +57,13 @@ func TestPortalURLAndFeedValidation(t *testing.T) {
 	}
 }
 
+func TestNormalizeTokenRemovesClipboardWhitespace(t *testing.T) {
+	token, _ := randomToken()
+	if normalizeToken(" \u200b"+token[:14]+"\n"+token[14:]+"\ufeff ") != token {
+		t.Fatal("clipboard whitespace should be ignored")
+	}
+}
+
 func TestWorkbenchProtocol(t *testing.T) {
 	token, _ := randomToken()
 	id, _ := randomToken()
