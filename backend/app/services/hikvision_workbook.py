@@ -11,7 +11,10 @@ from sqlalchemy import select
 from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionIncident, SysUser
 from app.services import hikvision_school_scope
-from app.services.hikvision_monitor import DISPLAY_LABELS, LABELS, clean_time, feed_map, incident_status, read_status, visible_incidents
+from app.services.hikvision_monitor import (
+    DISPLAY_LABELS, ENCODER_SUBTYPE_LABELS, LABELS, clean_time, encoder_subtype,
+    feed_map, incident_status, read_status, visible_incidents,
+)
 
 STATUS = {"offline": "离线", "unverified": "待复核", "recovered": "已恢复"}
 FEED_STATUS = {"ok": "采集成功", "archive": "历史快照", "waiting": "等待接入",
@@ -91,7 +94,8 @@ def build_workbook(db):
     query = visible_incidents().order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
     for row in db.scalars(query.execution_options(yield_per=1000)):
         claim_active = row.claimed_at is not None and row.claim_withdrawn_at is None
-        data = [DISPLAY_LABELS[row.kind], STATUS[incident_status(row, feeds.get(row.kind))], row.name, row.region,
+        kind_label = ENCODER_SUBTYPE_LABELS[encoder_subtype(row.name)] if row.kind == "encoder" else DISPLAY_LABELS[row.kind]
+        data = [kind_label, STATUS[incident_status(row, feeds.get(row.kind))], row.name, row.region,
                 row.asset_code, row.ip, row.found_at, row.last_offline_at, row.platform_at,
                 "首次巡检" if row.initial else "后续巡检",
                 "已接单" if claim_active else "未接单", claimant_names.get(row.claimed_by_id, ""),

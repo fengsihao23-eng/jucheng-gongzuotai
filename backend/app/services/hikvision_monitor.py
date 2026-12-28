@@ -18,6 +18,7 @@ LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在�
 DISPLAY_LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "未录制"}
 TARGET_PLATFORM = "阳江市教育局一键报警平台"
 INVALID_IPS = frozenset(("", "--", "-", "无", "none", "#n/a"))
+ENCODER_SUBTYPE_LABELS = {"recorder": "录像机", "alarm_box": "报警盒"}
 OFFLINE_KINDS = ("camera", "encoder")
 NOTICE = "hikvision_offline"
 LINK = "/technical-orders/hikvision"
@@ -142,6 +143,24 @@ def in_target_platform(item):
             and item["ip"].strip().casefold() not in INVALID_IPS)
 
 
+def encoder_subtype(name):
+    return "alarm_box" if any(word in (name or "") for word in ("报警盒", "报警主机")) else "recorder"
+
+
+def encoder_subtypes(feed):
+    counts = {key: {"total": 0, "offline": 0, "unknown": 0} for key in ENCODER_SUBTYPE_LABELS}
+    for row in (feed.records if feed else []):
+        subtype = row.get("subtype") or encoder_subtype(row.get("name", ""))
+        if subtype not in counts:
+            continue
+        counts[subtype]["total"] += 1
+        if row.get("online") == "0":
+            counts[subtype]["offline"] += 1
+        elif row.get("online") != "1":
+            counts[subtype]["unknown"] += 1
+    return counts
+
+
 def _record_offline(db, kind, batch, seen_at, initial):
     incidents = {row.asset_code: row for row in db.scalars(select(HikvisionIncident).where(
         HikvisionIncident.kind == kind, HikvisionIncident.recovered_at.is_(None)))}
@@ -210,6 +229,12 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
             continue
         feed.offline, feed.unknown = count["0"], len(batch) - count["0"] - count["1"]
         totals[kind] = feed.offline
+        if kind == "encoder":
+            feed.records = [{
+                **{key: row[key] for key in ("asset_code", "name", "region", "ip", "online")},
+                "subtype": encoder_subtype(row["name"]),
+                "platform_at": row["platform_at"].isoformat() if row["platform_at"] else None,
+            } for row in batch.values()]
         if rejected:
             db.execute(update(HikvisionIncident).where(
                 HikvisionIncident.kind == kind, HikvisionIncident.asset_code.in_(rejected),
@@ -374,6 +399,7 @@ def overview(db, p):
     may_manage = can_manage(db, p)
     return {
         "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
+        "encoder_subtypes": encoder_subtypes(feeds.get("encoder")),
         "regions": regions, "pending": pending, "history_count": history_count,
         "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
         "school_scope": {"file_name": scope.file_name, "installed": scope.installed, "synced_at": scope.synced_at} if scope else None,
@@ -395,6 +421,8 @@ def _incident_item(row, feeds, claim=None):
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
         "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
         "status": incident_status(row, feeds.get(row.kind)),
+        "subtype": encoder_subtype(row.name) if row.kind == "encoder" else "camera",
+        "subtype_label": ENCODER_SUBTYPE_LABELS.get(encoder_subtype(row.name), "摄像头") if row.kind == "encoder" else "摄像头",
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
         "claim": claim,
@@ -449,7 +477,7 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
                         "ip": row["ip"], "found_at": None, "last_offline_at": None,
                         "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                         "initial": False, "status": "unrecorded", "category": "unrecorded",
-                        "category_label": "未录制", "claim": None,
+                        "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头", "claim": None,
                     })
 
     if tab == "unrecorded":
@@ -466,7 +494,7 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
                     "ip": row["ip"], "found_at": None, "last_offline_at": None,
                     "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                     "initial": False, "status": "unrecorded", "category": "unrecorded",
-                    "category_label": "未录制", "claim": None,
+                    "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头", "claim": None,
                 })
 
     if tab in ("all", "unrecorded"):

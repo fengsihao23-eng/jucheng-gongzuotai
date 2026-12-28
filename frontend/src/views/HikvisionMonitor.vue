@@ -71,6 +71,7 @@
             <div class="rules-content">
               <strong>巡检口径</strong>
               <p>只统计「阳江市教育局一键报警平台」返回的设备，并要求台账“结果判定”为“已安装”且设备有有效 IP。撤校、未安装、欠费拆机、重复、无 IP 的设备不纳入。</p>
+              <p>视频监控点离线 = 摄像头离线 + 录像机离线。录像机设备离线 = 录像机离线 + 报警盒离线。明细表会显示三种设备类型。</p>
               <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
               <p>“未录制”要求在线状态为 1 且录制状态为 0。当前离线页保留未恢复事件，待复核表示本轮没有得到可确认状态。</p>
               <p>接单状态由人员手动操作。撤回后保留接单人和接单时间，并同步到 Excel 下载。</p>
@@ -92,7 +93,7 @@
           <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
           <el-table-column prop="category_label" label="巡检类型" width="112" />
           <el-table-column label="设备类型" width="115">
-            <template #default="{ row }">{{ titles[row.kind] }}</template>
+            <template #default="{ row }">{{ row.subtype_label || titles[row.kind] }}</template>
           </el-table-column>
           <el-table-column label="状态" width="113">
             <template #default="{ row }">
@@ -237,12 +238,19 @@ const healthMessage = computed(() => {
   if (states.some(feed => feed.state !== 'ok')) return '部分巡检结果等待更新，数字以上次成功时间为准。'
   return ''
 })
+const encoderParts = computed(() => summary.value?.encoder_subtypes || {})
 const metricCards = computed(() => {
   const f = feeds.value
-  const source = feed => feed?.total == null ? '巡检总数待更新' : '巡检范围 ' + formatCount(feed.total) + ' 个'
+  const camera = f.camera || {}
+  const recorder = encoderParts.value.recorder || {}
+  const alarmBox = encoderParts.value.alarm_box || {}
+  const videoOffline = (camera.offline || 0) + (recorder.offline || 0)
+  const deviceOffline = (recorder.offline || 0) + (alarmBox.offline || 0)
+  const videoTotal = camera.total == null || recorder.total == null ? null : camera.total + recorder.total
+  const deviceTotal = recorder.total == null || alarmBox.total == null ? null : recorder.total + alarmBox.total
   return [
-    { kind: 'camera', title: '视频监控点离线', value: f.camera?.offline, note: source(f.camera), icon: VideoCamera, unit: '个' },
-    { kind: 'encoder', title: '录像机设备离线', value: f.encoder?.offline, note: source(f.encoder), icon: Camera, unit: '个' },
+    { kind: 'camera', title: '视频监控点离线', value: videoOffline, note: `摄像头 ${formatCount(camera.offline)} · 录像机 ${formatCount(recorder.offline)} · 巡检范围 ${formatCount(videoTotal)} 个`, icon: VideoCamera, unit: '个' },
+    { kind: 'encoder', title: '录像机设备离线', value: deviceOffline, note: `录像机 ${formatCount(recorder.offline)} · 报警盒 ${formatCount(alarmBox.offline)} · 巡检范围 ${formatCount(deviceTotal)} 个`, icon: Camera, unit: '个' },
     { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '硬盘未录制', icon: Bell, unit: '个' },
     { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
   ]
