@@ -1307,6 +1307,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             scope_prompt += ("\n本轮服务端已确认附件存在，当前 uploaded_files 是权威输入。"
                              "如果历史对话曾说没有附件，那条结论已经过时，不能继续沿用。"
                              "请按 schema 调用 attachments.preview，request 应为含 body.file_id 的对象。")
+            if any(int(item.get("size") or 0) >= 10 * 1024 * 1024 for item in file_context):
+                scope_prompt += ("\n这是大文件审查任务。优先用一次 bash/python 批量提取正文、目录和表格摘要，"
+                                 "再回读必要页，不要逐页重复读取同一内容；先形成结论，再生成交付文件。")
         resume_context = {"actions": [{key: action.get(key) for key in ("id", "state", "operation_id", "result_id")} for action in previous.get("business_actions", [])],
                           "results": [{key: receipt.get(key) for key in ("result_id", "operation_id", "title", "status")} for receipt in previous.get("business_results", [])]} if previous else {}
         if previous:
@@ -1323,6 +1326,9 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
         if mode in modes.BUSINESS:
             extra["wecom_cli"] = cli_status(user_id)
         action_kind = _load(root, task_id).get("action", "prompt")
+        max_turns = int(settings.assistant_max_turns)
+        if any(int(item.get("size") or 0) >= 10 * 1024 * 1024 for item in file_context):
+            max_turns = max(max_turns, 140)
         base_init = {
             "model": conversation["model"],
             "modelMeta": sessions.model_meta(conversation["model"]),
@@ -1334,7 +1340,7 @@ def _run(root, task_id, message, context, user_id, history=None, attachment_ids=
             "apiKey": settings.llm_api_key,
             "sessionDir": str(session_dir),
             "workspaceEnabled": workspace_enabled,
-            "maxTurns": settings.assistant_max_turns,
+            "maxTurns": max_turns,
             "maxOutputTokens": settings.assistant_max_output_tokens,
             "action": action_kind,
             "toolExecution": "parallel",
