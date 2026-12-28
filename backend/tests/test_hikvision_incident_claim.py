@@ -19,7 +19,8 @@ def test_manual_claim_withdrawal_and_concurrent_updates(client, db, login, hikvi
     db.get(SysUserPermission, observer.id).buttons = ["technical_orders:team"]
     code = "manual-claim-camera"
     stamp = utcnow()
-    db.add(HikvisionIncident(kind="camera", asset_code=code, name="接单测试设备", region="测试区域", ip="192.0.2.20",
+    db.add(HikvisionIncident(kind="camera", asset_code=code, name="接单测试设备",
+                             region="阳江市教育局一键报警平台/测试区域", ip="192.0.2.20",
                              found_at=stamp, last_offline_at=stamp, initial=False, in_scope=True))
     db.commit()
     incident_id = db.scalar(select(HikvisionIncident.id).where(HikvisionIncident.asset_code == code))

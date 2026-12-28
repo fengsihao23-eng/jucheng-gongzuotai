@@ -151,14 +151,15 @@ async def receive_patrol(request: Request, background: BackgroundTasks):
 
 @router.get("/records")
 def records(
-    category: Literal["current", "history", "unrecorded"] = "current",
+    category: Literal["all", "current", "history", "unrecorded"] = "all",
     kind: Literal["camera", "encoder"] | None = None,
+    claim: Literal["claimed", "unclaimed"] | None = None,
     keyword: str = Query(default="", max_length=100),
     page: int = Query(default=1, ge=1, le=50_000),
     size: int = Query(default=20, ge=1, le=100),
     p: Principal = Access, db: Session = Depends(get_db),
 ):
-    return ok(monitor.detail(db, p, category, kind, keyword.strip(), page, size), headers=PRIVATE)
+    return ok(monitor.detail(db, p, category, kind, keyword.strip(), page, size, claim or ""), headers=PRIVATE)
 
 
 @router.patch("/records/{incident_id}/claim")
