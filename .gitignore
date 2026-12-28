@@ -8,6 +8,7 @@ backend/.env
 frontend/node_modules/
 frontend/dist/
 frontend/dist_bak*/
+frontend/dist_*/
 .DS_Store
 acceptance/node_modules/
 backend/agent_runtime/node_modules/
@@ -26,3 +27,19 @@ deploy/backups/
 /acceptance/evidence/import-verification-20261030/
 /acceptance/evidence/smart-intake-20261030/*
 !/acceptance/evidence/smart-intake-20261030/README.md
+
+# ---- 跨平台协作：平台相关目录与本地文件不入库 ----
+# 虚拟环境 / 依赖目录结构在 macOS(.venv/bin) 与 Windows(.venv\Scripts) 下不同，一律忽略
+.venv/
+venv/
+node_modules/
+# 本地环境变量；示例文件仍要入库
+.env
+.env.*
+!.env.example
+# Windows 系统生成文件
+Thumbs.db
+ehthumbs.db
+desktop.ini
+# Python 散落字节码
+*.py[cod]

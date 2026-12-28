@@ -14,11 +14,10 @@ from app.core.response import BizError
 from app.core.timeutil import TZ
 from app.models import CsConsultRecord, CsConsultSource, CsPerformanceMonthly, CsXftConsult, OpsProject, SysUser
 from app.services import cs_xft_source
-from app.services.cs_consult_source import (EXCEL_EPOCH, SOURCE_KEY, channel_prefix, default_config,
+from app.services.cs_consult_source import (DEFAULT_URL, EXCEL_EPOCH, SOURCE_KEY, channel_prefix, default_config,
                                             parse_fill_time, parse_sheet, pick_sheet)
 
 BASE = "/api/v1/cs-workbench"
-TEST_SOURCE_URL = "https://doc.weixin.qq.com/sheet/example_cs_test_source"
 HEADERS = ["客户昵称", "咨询来源", "所属项目", "问题类型", "填写时间", "问题描述", "负责人", "进度情况"]
 
 
@@ -53,7 +52,7 @@ def cs_refresh(db):
 
 
 @pytest.fixture
-def fake_sync(monkeypatch, db):
+def fake_sync(monkeypatch):
     """把同步的企微读取与授权替换为可控 mock。设置 revision/sheets 后再调用 refresh。"""
     from app.services import cs_consult_source as svc
     from app.services import wecom_authorization
@@ -68,7 +67,6 @@ def fake_sync(monkeypatch, db):
     monkeypatch.setattr(svc, "fetch_workbook", fake_fetch)
     monkeypatch.setattr(wecom_authorization, "global_binding",
                         lambda db: {"reader_id": 1, "binding_id": "b" * 32, "configured": True})
-    svc.configure(db, {"url": TEST_SOURCE_URL})
     return state
 
 
@@ -198,7 +196,7 @@ def test_large_workbook_reads_consult_columns_through_the_last_row(db, monkeypat
 
     from app.services import contract_workbook_source as workbook, cs_consult_source as svc, wecom_authorization
 
-    svc.configure(db, {"url": TEST_SOURCE_URL})
+    svc.configure(db, {"url": "https://doc.weixin.qq.com/sheet/example_cs_test_source"})
     monkeypatch.setattr(wecom_authorization, "global_binding", lambda db: {"reader_id": 1, "binding_id": "bound"})
     monkeypatch.setattr(workbook.cli, "_owned", lambda reader_id, binding_id: {"binding_id": binding_id})
     monkeypatch.setattr(workbook.cli, "home", lambda reader_id: tmp_path)
@@ -534,13 +532,13 @@ def test_t14_permissions(client, login):
     assert client.get(f"{BASE}/performance", headers=staff).status_code == 200
     # 数据来源配置仅系统管理员（咨询记录与校付通都是）
     assert client.get(f"{BASE}/consult/source", headers=staff).status_code == 403
-    assert client.put(f"{BASE}/consult/source", headers=staff, json={"url": TEST_SOURCE_URL}).status_code == 403
+    assert client.put(f"{BASE}/consult/source", headers=staff, json={"url": DEFAULT_URL}).status_code == 403
     assert client.get(f"{BASE}/xft/source", headers=staff).status_code == 403
-    assert client.put(f"{BASE}/xft/source", headers=staff, json={"url": TEST_SOURCE_URL}).status_code == 403
+    assert client.put(f"{BASE}/xft/source", headers=staff, json={"url": DEFAULT_URL}).status_code == 403
     admin = login("admin")
     assert client.get(f"{BASE}/consult/source", headers=admin).status_code == 200
-    saved = data(client.put(f"{BASE}/consult/source", headers=admin, json={"url": TEST_SOURCE_URL, "enabled": True}))
-    assert saved["config"]["url"] == TEST_SOURCE_URL and saved["config"]["enabled"] is True
+    saved = data(client.put(f"{BASE}/consult/source", headers=admin, json={"url": DEFAULT_URL, "enabled": True}))
+    assert saved["config"]["url"] == DEFAULT_URL and saved["config"]["enabled"] is True
     assert client.put(f"{BASE}/consult/source", headers=admin,
                       json={"url": "wedrive:not_a_sheet"}).status_code == 400  # 只接受在线表格链接
     assert client.put(f"{BASE}/consult/source", headers=admin, json={"url": "不合法地址"}).status_code == 400
@@ -630,8 +628,8 @@ def test_t16_xft_source_sync(client, login, db, fake_xft_sync):
     skipped = cs_xft_source.refresh(db)
     assert skipped["skipped"] is True and skipped["changed"] is False
     # 管理员配置共享 Excel 链接后开始同步：只读当年工作表，整体替换当年数据
-    saved = data(client.put(f"{BASE}/xft/source", headers=admin, json={"url": TEST_SOURCE_URL}))
-    assert saved["configured"] is True and saved["config"]["url"] == TEST_SOURCE_URL
+    saved = data(client.put(f"{BASE}/xft/source", headers=admin, json={"url": DEFAULT_URL}))
+    assert saved["configured"] is True and saved["config"]["url"] == DEFAULT_URL
     old = _xft_count(db)
     fake_xft_sync["sheets"] = [
         make_xft_sheet([["投诉", "", "", "", "往年行不读", "", "", "", "2025-05-10", "", "", "已解决"]], name="2025年"),

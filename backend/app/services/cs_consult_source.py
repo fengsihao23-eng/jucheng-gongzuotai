@@ -1,11 +1,11 @@
-"""客服咨询记录同步服务：按配置链接读取企业微信共享盘在线表格的「当年」工作表。
+"""客服咨询记录同步服务：按固定链接读取企业微信共享盘在线表格的「当年」工作表。
 
 读取方式与欠款维护里「催收任务」任务卡相同：给定在线表格链接，按链接直接读取
 （``contract_workbook_source.fetch_workbook`` / ``read_online`` / ``cell_value``），
 不走关键词搜索；读取授权借用 ``wecom_authorization.global_binding``。
 
 同步流程（PRD 5.2 / 技术方案 5.3）：
-1. 读取 ``cs_consult_source`` 配置；尚未配置表格链接时跳过同步；
+1. 读取 ``cs_consult_source`` 配置；还没有配置时自动写入固定的在线表格链接；
 2. 加锁并取得企业微信读取授权；
 3. 按链接读取在线表格（版本号没变时返回「没有变化」）；
 4. 找到名字为当年的工作表（优先「2026年」，其次「2026」）；
@@ -35,6 +35,8 @@ from app.services.arrears_tasks import normalize_source_url
 from app.services.contract_workbook_source import cell_value, fetch_workbook
 
 SOURCE_KEY = "cs_consult_workbook"
+# 客服部登记咨询记录的在线表格，链接固定（PRD 5.2）
+DEFAULT_URL = "https://doc.weixin.qq.com/sheet/e3_Af0ANQYiAMgCNxN01vFWASBWJ2nuN"
 MAX_CONSULT_ROWS = 100_000
 MAX_CONSULT_CELLS = 1_000_000
 
@@ -61,7 +63,8 @@ DASHES = ("-", "－", "—")
 
 
 def default_config() -> dict[str, Any]:
-    return {"url": "", "docid": "", "enabled": True}
+    url, _, docid = normalize_source_url(DEFAULT_URL)
+    return {"url": url, "docid": docid, "enabled": True}
 
 
 def _norm_header(value: Any) -> str:
@@ -243,7 +246,7 @@ def refresh(db: Session, force: bool = False, actor_id: int | None = None) -> di
     """执行完整同步。出错时保留旧数据、记录错误原因并向上抛出（定时任务据此记失败）。"""
     checked_at = utcnow()
     _get_source(db)
-    db.commit()  # 先落库来源行，失败路径才有行可记录错误原因
+    db.commit()  # 先落库来源行（首次同步自动写入固定链接），失败路径才有行可记录错误原因
     try:
         return _refresh(db, checked_at, force, actor_id)
     except Exception as exc:  # noqa: BLE001
@@ -316,7 +319,7 @@ def status(db: Session) -> dict[str, Any]:
         return {"configured": False, "config": default_config(), "summary": {}}
     config = row.config if isinstance(row.config, dict) else {}
     return {
-        "configured": bool(config.get("docid")),
+        "configured": True,
         "config": {"url": config.get("url"), "docid": config.get("docid"), "enabled": config.get("enabled", True)},
         "revision": row.revision,
         "sheet_name": row.sheet_name,

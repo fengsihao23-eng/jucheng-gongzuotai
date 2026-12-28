@@ -1,0 +1,29 @@
+# 换行符规则：仓库内一律存 LF，检出也一律 LF。
+# 本文件优先级高于各人本地的 core.autocrlf，提交后 macOS 与 Windows 自动一致，
+# 避免 CRLF / LF 差异造成整文件级别的假 diff 与合并冲突。
+* text=auto eol=lf
+
+# Windows 批处理必须保留 CRLF，否则 cmd.exe 无法解析
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件：禁止换行符转换与文本 diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.xlsx binary
+*.xls binary
+*.docx binary
+*.pptx binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.mp4 binary
+*.pyc binary

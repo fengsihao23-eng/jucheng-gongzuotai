@@ -28,7 +28,7 @@
 
 ### 3.1 日常咨询记录（`cs_consult_sync`，每 2 小时的第 52 分钟）
 
-- 数据来源由系统管理员在当前环境配置。首次配置前，定时任务跳过同步。
+- 数据来源：`https://doc.weixin.qq.com/sheet/e3_Af0ANQYiAMgCNxN01vFWASBWJ2nuN`（PRD 5.2 固定链接）。
 - 只读取名字为当年的工作表，优先「2026年」，其次「2026」；找不到时同步失败并提示，
   页面继续显示上一次同步成功的数据。
 - 按列标题找 8 列（客户昵称、咨询来源、所属项目、问题类型、填写时间、问题描述、负责人、进度情况），
@@ -57,7 +57,7 @@
 
 ## 4. 配置项
 
-- 咨询记录在线表格链接：系统管理员可通过 `PUT /api/v1/cs-workbench/consult/source` 配置
+- 咨询记录在线表格链接：系统管理员可通过 `PUT /api/v1/cs-workbench/consult/source` 修改
   （`url` + `enabled`；必须是企微在线表格链接）。链接变更后清空版本号，下一次同步全量重读。
 - 校付通共享 Excel 链接：系统管理员可通过 `PUT /api/v1/cs-workbench/xft/source` 修改
   （`url` + `enabled`；必须是企微在线表格/共享 Excel 链接）。没有默认链接，首次使用必须先配置。
@@ -73,6 +73,7 @@
 - 负责人为空的记录不归入任何坐席；上月遗留工单不计入本月解决率。
 - 固化只影响客服绩效页面；日常咨询记录页面始终按最新同步数据统计。
 
-## 6. 测试
+## 6. 测试与演示
 
-在独立测试库运行 `TEST_DB=jucheng_test_cs_workbench python -m pytest tests/test_cs_workbench.py -q`。测试使用合成记录和模拟的企微读表响应。
+- 自动化测试：`cd backend && TEST_DB=jucheng_test_cs_workbench .venv/Scripts/python.exe -m pytest tests/test_cs_workbench.py -q`
+- 演示数据：`scripts/seed_cs_workbook.py` 的 `seed(db)`（不加入 seed.py 的 DOMAINS，正式环境不运行）。
