@@ -124,21 +124,21 @@
           <el-table-column label="持续时间" min-width="130">
             <template #default="{ row }">{{ formatDuration(row.duration_seconds) }}</template>
           </el-table-column>
-          <el-table-column label="处理状态" width="250" fixed="right">
+          <el-table-column label="处理状态" width="430" fixed="right">
             <template #default="{ row }">
               <div v-if="row.workflow" class="workflow-cell">
                 <el-checkbox :model-value="row.workflow.ordered" :disabled="!row.workflow.can_order || workflowRequests.has(row.id)"
-                             @change="checked => changeWorkflow(row, 'ordered', checked)">
-                  {{ row.workflow.ordered ? '已下单' : '未下单' }}
-                </el-checkbox>
+                             @change="chooseWorkflow(row, 'ordered', true)">已下单</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.ordered" :disabled="!row.workflow.can_order || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'ordered', false)">未下单</el-checkbox>
                 <el-checkbox :model-value="row.workflow.claimed" :disabled="!row.workflow.can_claim || workflowRequests.has(row.id)"
-                             @change="checked => changeWorkflow(row, 'claimed', checked)">
-                  {{ row.workflow.claimed ? '已接单' : '未接单' }}
-                </el-checkbox>
-                <el-checkbox :model-value="row.workflow.recovered" :disabled="(!row.workflow.can_recover && !row.workflow.can_unrecover) || workflowRequests.has(row.id)"
-                             @change="checked => changeWorkflow(row, 'recovered', checked)">
-                  {{ row.workflow.recovered ? '已恢复' : '未恢复' }}
-                </el-checkbox>
+                             @change="chooseWorkflow(row, 'claimed', true)">已接单</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.claimed" :disabled="!row.workflow.can_withdraw || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'claimed', false)">未接单</el-checkbox>
+                <el-checkbox :model-value="row.workflow.recovered" :disabled="!row.workflow.can_recover || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'recovered', true)">已恢复</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.recovered" :disabled="(!row.workflow.can_unrecover && row.workflow.recovered) || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'recovered', false)">未恢复</el-checkbox>
               </div>
               <span v-else class="claim-readonly">—</span>
             </template>
@@ -331,6 +331,14 @@ async function changeWorkflow(row, field, value) {
     if (tab.value === 'all') await loadRecords()
     workflowRequests.delete(row.id)
   }
+}
+function chooseWorkflow(row, field, value) {
+  if (!row.workflow) return
+  const previous = !!row.workflow[field]
+  // The six checkboxes are three mutually exclusive pairs. Clicking the
+  // already selected option keeps that option selected instead of clearing it.
+  row.workflow[field] = value
+  if (previous !== value) changeWorkflow(row, field, value)
 }
 function canSelectRow(row) {
   return Number.isInteger(row.id)
