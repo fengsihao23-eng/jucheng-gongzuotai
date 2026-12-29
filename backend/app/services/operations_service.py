@@ -383,7 +383,7 @@ def reusable_product_project_ids(db, p, project_id=None):
     return visible
 
 
-def save_equipment(db, p, project_id, school_id, body, equipment_id=None):
+def save_equipment(db, p, project_id, school_id, body, equipment_id=None, *, sync_assets=True):
     project = get_project(db, p, project_id, lock=True)
     manage(db, p, project)
     content_scope.require(db, p, project, "procurement")
@@ -399,8 +399,9 @@ def save_equipment(db, p, project_id, school_id, body, equipment_id=None):
     if body.unit_price is not None and body.unit_price * body.quantity >= Decimal("1000000000000"):
         raise bad_request("设备总金额超出支持范围")
     row = _write(db, p, row, body.model_dump(), ["product_id", "quantity", "unit_price", "recorded_amount", "review_note", "note"])
-    from app.services.operations_assets import sync_equipment
-    sync_equipment(db, p, project, row)
+    if sync_assets:
+        from app.services.operations_assets import sync_equipment
+        sync_equipment(db, p, project, row)
     return row
 
 
@@ -444,10 +445,12 @@ def school_data(db, project):
     for s in rows:
         cost = sum((e["amount"] for e in equipment[s.id] if e["amount"] is not None), ZERO)
         income = sum((Decimal(i["amount"]) for i in incomes[s.id]), ZERO)
+        equipment_quantity = sum((int(e["quantity"]) for e in equipment[s.id]), 0)
         result.append({"id": s.id, **snapshot(s, SCHOOL_FIELDS), "equipment": equipment[s.id], "incomes": incomes[s.id],
                        "region": regions.get(s.id, "待定"),
                        "latest_visit": visits.get(s.id),
-                       "equipment_cost": cost, "total_investment": cost + s.labor_cost + s.other_cost, "total_income": income,
+                       "equipment_cost": cost, "equipment_quantity": equipment_quantity,
+                       "total_investment": cost + s.labor_cost + s.other_cost, "total_income": income,
                        "unpriced_count": sum(e["amount"] is None for e in equipment[s.id]),
                        "review_count": sum(bool(e["review_note"]) for e in equipment[s.id])})
     return result
@@ -840,6 +843,11 @@ def project_detail(db, p, project_id):
     batches = [{"id": b.id, "source_name": b.source_name, "created_at": b.created_at, "result": {k: v for k, v in b.result.items() if k != "created_ids"}} for b in db.scalars(
         select(OpsImportBatch).where(OpsImportBatch.project_id == project.id, OpsImportBatch.kind.in_(
             (["income"] if can_income else []) + (["equipment"] if can_procurement else []))).order_by(OpsImportBatch.id.desc()))] if shared else []
+    quantity_batch = next((batch for batch in batches if batch["result"].get("metric") == "quantity"), None)
+    procurement_mode = "quantity" if quantity_batch else "money"
+    quantity_unit = (quantity_batch or {}).get("result", {}).get("unit", "根")
+    quantity_total = sum((int(s.get("equipment_quantity") or 0) for s in schools), 0)
+    procurement_source = (quantity_batch or {}).get("result", {}).get("source", {})
     return {**project_dict(db, p, project),
             "can_delete": can_delete_project(p),
             "can_configure": role(db, p, project) == "manager" and (can_manage_all(p) or p.has_section("operations", "settings")),
@@ -858,6 +866,10 @@ def project_detail(db, p, project_id):
                            "income_note": "按已登记的实际收款日汇总；未登记不代表零收入，最近收款日不代表已完整对账。",
                            "unpriced_count": sum(s["unpriced_count"] for s in schools) if can_procurement else None,
                            "review_count": sum(s["review_count"] for s in schools) if can_procurement else None,
+                           "procurement_mode": procurement_mode if can_procurement else None,
+                           "quantity_total": quantity_total if can_procurement else None,
+                           "quantity_unit": quantity_unit if can_procurement else None,
+                           "procurement_source": procurement_source if can_procurement else None,
                            "daily": [{"date": k, "amount": v} for k, v in sorted(daily.items())],
                            "note": "已登记投入按清单金额（有填写时）或数量 × 单价汇总，加人工及其他投入；未标价不计入已知金额。利旧、拆回、调拨及折扣请结合备注核对。收入按实际收款日期登记，不等同于财务利润。"}}
 

@@ -214,7 +214,7 @@ def redact_schools(rows, sections):
     if "outreach" in sections:
         allowed |= {"stage", "potential", "next_action", "next_contact_date", "note", "latest_visit"}
     if "procurement" in sections:
-        allowed |= {"equipment", "equipment_cost", "labor_cost", "other_cost", "total_investment", "unpriced_count", "review_count"}
+        allowed |= {"equipment", "equipment_cost", "equipment_quantity", "labor_cost", "other_cost", "total_investment", "unpriced_count", "review_count"}
     if "income" in sections:
         allowed |= {"incomes", "total_income"}
     return [{k: v for k, v in r.items() if k in allowed} for r in rows]

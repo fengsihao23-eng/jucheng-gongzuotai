@@ -5,7 +5,11 @@
     <IncomeOverview v-if="mode === 'income'" :project="project" @open-school="id => selectedId=id" @saved="emit('saved')" />
     <div class="jc-grid c3">
       <Kpi label="项目学校" :value="project.schools.length" unit="所" :hint="can('outreach') ? `高意向 ${project.schools.filter(s => s.potential === 'high' && !['lost', 'operating', 'won'].includes(s.stage)).length} 所` : ''" />
-      <Kpi v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')" label="已登记投入" :value="money(project.financials.total_investment)" unit="元" :hint="`建设清单 + 人工 + 其他 · ${project.financials.unpriced_count || 0} 条未标价`" />
+      <Kpi v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')"
+        :label="quantityMode ? '已登记数量' : '已登记投入'"
+        :value="quantityMode ? project.financials.quantity_total : money(project.financials.total_investment)"
+        :unit="quantityMode ? (project.financials.quantity_unit || '根') : '元'"
+        :hint="quantityMode ? '按年级与学校用绳拆分 · 原表未提供单价和金额' : `建设清单 + 人工 + 其他 · ${project.financials.unpriced_count || 0} 条未标价`" />
       <Kpi v-if="can('income') && (mode === 'directory' || mode === 'income')" label="全历史累计登记收入" :value="money(project.financials.total_income)" unit="元" hint="学校收入及未分摊的项目公共收入" />
     </div>
     <div class="toolbar"><el-input v-model="search" placeholder="搜索学校" clearable style="width: 220px" /><el-select v-if="can('outreach')" v-model="stage" placeholder="全部阶段" clearable style="width: 150px"><el-option v-for="(v, k) in STAGES" :key="k" :value="k" :label="v" /></el-select><el-checkbox v-if="can('outreach')" v-model="highOnly">仅高意向</el-checkbox><el-button v-if="project.can_manage" type="primary" @click="editSchool()">新增学校</el-button></div>
@@ -31,7 +35,10 @@
       <el-table-column v-if="mode !== 'procurement'" prop="region" label="区域" width="100" />
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="阶段 / 意向" width="150"><template #default="{ row }">{{ STAGES[row.stage] }}<div class="jc-small jc-muted">意向 · {{ POTENTIAL[row.potential] }}</div></template></el-table-column>
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="下一步 / 跟进日期" min-width="200"><template #default="{ row }">{{ row.next_action || '待补充' }}<div class="jc-small" :class="row.next_contact_date && row.next_contact_date < project.today && !['lost', 'operating', 'won'].includes(row.stage) ? 'jc-down' : 'jc-muted'">{{ row.next_contact_date || '' }}</div></template></el-table-column>
-      <el-table-column v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')" label="合计投入（元）" width="160" align="right"><template #default="{ row }">{{ money(row.total_investment) }}</template></el-table-column>
+      <el-table-column v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')"
+        :label="quantityMode ? `合计数量（${project.financials.quantity_unit || '根'}）` : '合计投入（元）'" width="160" align="right">
+        <template #default="{ row }">{{ quantityMode ? row.equipment_quantity : money(row.total_investment) }}</template>
+      </el-table-column>
       <el-table-column v-if="can('income') && (mode === 'directory' || mode === 'income')" label="累计收入（元）" width="150" align="right"><template #default="{ row }">{{ money(row.total_income) }}</template></el-table-column>
       <el-table-column v-if="mode === 'outreach'" label="市场任务 / 负责人" min-width="180">
         <template #default="{ row }">
@@ -43,7 +50,21 @@
       <el-table-column width="105"><template #default="{ row }"><el-button link type="primary" @click.stop="openSchool(row)">{{ labels[mode] }}</el-button></template></el-table-column>
     </el-table>
     <p v-if="mode !== 'outreach'" class="jc-muted jc-small">{{ project.financials.note }}</p>
-    <el-alert v-if="mode === 'procurement' && (project.financials.unpriced_count || project.financials.review_count)" :title="`${project.financials.unpriced_count || 0} 条未标价，${project.financials.review_count || 0} 条需核对金额或设备去向，请打开学校清单查看说明。`" type="warning" :closable="false" />
+    <el-alert v-if="mode === 'procurement' && !quantityMode && (project.financials.unpriced_count || project.financials.review_count)" :title="`${project.financials.unpriced_count || 0} 条未标价，${project.financials.review_count || 0} 条需核对金额或设备去向，请打开学校清单查看说明。`" type="warning" :closable="false" />
+    <div v-if="mode === 'procurement' && procurementSource" class="procurement-source">
+      <div class="procurement-source-main">
+        <span class="source-mark">↗</span>
+        <div>
+          <strong>学校采购数据源</strong>
+          <p>{{ procurementSource.title || project.import_batches?.[0]?.source_name }} · {{ procurementSource.period || '当前导入批次' }}</p>
+        </div>
+      </div>
+      <div class="procurement-source-side">
+        <el-tag :type="procurementSource.wecom_url ? 'success' : 'info'">{{ procurementSource.wecom_url ? '企业微信在线文档已绑定' : '等待企业微信链接' }}</el-tag>
+        <el-button v-if="procurementSource.wecom_url" link type="primary" tag="a" :href="procurementSource.wecom_url" target="_blank" rel="noopener noreferrer">打开原文档</el-button>
+        <span v-else class="jc-muted jc-small">把在线文档链接发我后接入定时同步</span>
+      </div>
+    </div>
     <el-collapse v-if="mode === 'directory' && project.import_batches?.length" class="mt-16"><el-collapse-item title="已导入资料与核对说明" name="sources"><div v-for="b in project.import_batches" :key="b.id"><b>{{ b.source_name }}</b><p class="jc-small">{{ b.result.rows }} 条记录 · 已登记金额 {{ money(b.result.amount) }}</p><p v-for="(n, i) in b.result.notes" :key="i" class="jc-muted jc-small">{{ n }}</p></div></el-collapse-item></el-collapse>
     <Panel v-if="mode === 'income' && project.financials.daily.length" title="每日收入" class="mt-16"><Chart :option="incomeChart" height="240px" /></Panel>
     <Panel v-if="mode === 'income' && project.unassigned_incomes?.length" title="项目公共收入（未分摊学校）" :sub="`合计 ${money(project.financials.unassigned_income)}，已计入累计登记收入`" class="mt-16"><el-table :data="project.unassigned_incomes" max-height="300" @row-contextmenu="projectIncomeMenu"><el-table-column prop="income_date" label="收款日期" width="130" /><el-table-column label="金额（元）" width="130"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="note" label="来源与说明" min-width="300" show-overflow-tooltip /></el-table></Panel>
@@ -81,12 +102,12 @@
             </el-timeline-item></el-timeline>
           </el-tab-pane>
           <el-tab-pane v-if="can('procurement')" label="设备建设清单" name="equipment">
-            <div class="jc-row between section-head"><span class="jc-muted jc-small">设备 {{ money(selected.equipment_cost) }} 元 · 人工 {{ money(selected.labor_cost) }} 元 · 其他 {{ money(selected.other_cost) }} 元</span><el-button v-if="project.can_manage" type="primary" @click="editEquipment()">添加设备</el-button></div>
+            <div class="jc-row between section-head"><span class="jc-muted jc-small">{{ quantityMode ? `学校数量 ${selected.equipment_quantity || 0} ${project.financials.quantity_unit || '根'} · 原表为数量口径` : `设备 ${money(selected.equipment_cost)} 元 · 人工 ${money(selected.labor_cost)} 元 · 其他 ${money(selected.other_cost)} 元` }}</span><el-button v-if="project.can_manage" type="primary" @click="editEquipment()">添加设备</el-button></div>
             <el-table :data="selected.equipment" @row-contextmenu="equipmentMenu">
               <el-table-column label="设备 / 品牌型号" min-width="210"><template #default="{ row }">{{ row.product_name }}<div class="jc-small jc-muted">{{ row.brand }} {{ row.model }}</div></template></el-table-column>
-              <el-table-column prop="quantity" label="数量" width="80" />
-              <el-table-column label="单价" width="130"><template #default="{ row }">{{ unitPrice(row.unit_price) }}</template></el-table-column>
-              <el-table-column label="清单金额" width="140"><template #default="{ row }">{{ row.amount == null ? '未标价' : money(row.amount) }}<div v-if="row.recorded_amount != null" class="jc-small jc-muted">按原表金额</div></template></el-table-column>
+              <el-table-column prop="quantity" :label="`数量（${project.financials.quantity_unit || '根'}）`" width="110" />
+              <el-table-column v-if="!quantityMode" label="单价" width="130"><template #default="{ row }">{{ unitPrice(row.unit_price) }}</template></el-table-column>
+              <el-table-column v-if="!quantityMode" label="清单金额" width="140"><template #default="{ row }">{{ row.amount == null ? '未标价' : money(row.amount) }}<div v-if="row.recorded_amount != null" class="jc-small jc-muted">按原表金额</div></template></el-table-column>
               <el-table-column label="备注 / 待核对" min-width="250"><template #default="{ row }"><p v-if="row.review_note" class="jc-down plain">{{ row.review_note }}</p><p class="jc-small plain">{{ row.note }}</p></template></el-table-column>
               <el-table-column v-if="project.can_manage" width="80"><template #default="{ row }"><el-button link type="primary" @click="editEquipment(row)">编辑</el-button></template></el-table-column>
             </el-table>
@@ -148,6 +169,8 @@ const removalAuth = useAuth()
 const props = defineProps({ project: Object, mode: { type: String, default: 'directory' } }), emit = defineEmits(['saved', 'open-task', 'assign-school'])
 const labels = { directory: '查看档案', procurement: '查看采购', income: '查看收入', outreach: '查看跟进' }
 const can = section => (props.project.visible_sections || []).includes(section)
+const quantityMode = computed(() => props.project.financials?.procurement_mode === 'quantity')
+const procurementSource = computed(() => props.project.financials?.procurement_source || null)
 const localMenu = (kind, title, name) => rowDeletion(row => (props.project.can_manage || removalAuth.hasDeleteGrant) &&
   recordRemoval(kind, row.id, name(row), () => emit('saved'), { title }))
 const equipmentMenu = localMenu('operation-equipment', '删除设备登记', row => row.product_name)
@@ -235,6 +258,11 @@ async function save() {
 .school-details { padding: 16px clamp(14px, 4vw, 23px) 22px; min-width: 0; }
 .school-details > .jc-row { flex-wrap: wrap; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 22px 0 16px; }.section-head { margin: 12px 0 20px; gap: 16px; flex-wrap: wrap; }.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.plain { white-space: pre-wrap; line-height: 1.8; }
+.procurement-source { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--jc-line); border-radius: var(--jc-radius); background: linear-gradient(135deg, rgba(27, 50, 117, .045), rgba(255, 255, 255, .72)); }
+.procurement-source-main, .procurement-source-side { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.procurement-source-main p { margin: 4px 0 0; color: var(--jc-ink-3); font-size: 12px; }
+.procurement-source-side { flex-wrap: wrap; justify-content: flex-end; }
+.source-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--jc-brand); color: #fff; font-size: 16px; }
 .follow-task { border: 1px solid var(--jc-line); padding: 12px 16px; margin: 12px 0; cursor: pointer; border-radius: var(--jc-radius); }
 .prospect-cards { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,270px),1fr)); gap: 14px; }
 .prospect-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px; text-align: left; background: var(--jc-surface); border: 1px solid var(--jc-line); border-radius: var(--jc-radius); color: var(--jc-ink); font: inherit; cursor: pointer; overflow-wrap: anywhere; }
@@ -247,4 +275,5 @@ async function save() {
 .ctx-item:hover { background: var(--jc-surface-2); }
 .ctx-item.danger { color: var(--el-color-danger, #d9534f); }
 @media(max-width: 500px) { .two { grid-template-columns: 1fr; gap: 0; } }
+@media(max-width: 700px) { .procurement-source { align-items: flex-start; flex-direction: column; } .procurement-source-side { justify-content: flex-start; } }
 </style>

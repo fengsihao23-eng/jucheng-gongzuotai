@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.core.deps import build_principal
 from app.core.response import BizError
-from app.models import OpsEquipment, OpsImportBatch, OpsIncome, OpsProjectIncome, SysUser
+from app.models import OpsAssetMovement, OpsEquipment, OpsImportBatch, OpsIncome, OpsProjectIncome, SysUser
 from app.services import operations_service as ops
 from app.services.operations_import import Snapshot, apply_snapshot
 from tests.test_operations import project, uid
@@ -107,3 +107,22 @@ def test_amount_controls_and_null_edit(client, login, db, project):
     d = data(client.get(f"/api/v1/operations/{project['id']}", headers=login("admin")))
     assert d["financials"]["unpriced_count"] == 0
     assert Decimal(d["schools"][0]["equipment"][1]["amount"]) == Decimal("6.25")
+
+
+def test_quantity_import_keeps_source_context_and_does_not_create_inventory(client, db, project):
+    payload = snapshot()
+    payload.update({"metric": "quantity", "unit": "根", "period": "2026-01-01 至 2026-12-15",
+                    "source": {"type": "xlsx", "title": "体育跳绳.xlsx", "wecom_url": ""},
+                    "metadata": {"grade_totals": {"七年级": 430}}})
+    payload["equipment"] = [payload["equipment"][0]]
+    payload["equipment"][0]["values"].update({"unit_price": None, "recorded_amount": None})
+    payload["expected_rows"] = 1
+    payload["expected_total"] = "0"
+    apply_snapshot(db, principal(db), project["id"], Snapshot.model_validate(payload))
+    db.commit()
+    detail = ops.project_detail(db, principal(db), project["id"])
+    assert detail["financials"]["procurement_mode"] == "quantity"
+    assert detail["financials"]["quantity_total"] == 430
+    assert detail["financials"]["procurement_source"]["title"] == "体育跳绳.xlsx"
+    assert detail["schools"][0]["equipment_quantity"] == 430
+    assert db.scalar(select(func.count()).select_from(OpsAssetMovement).where(OpsAssetMovement.project_id == project["id"])) == 0

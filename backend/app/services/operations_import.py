@@ -30,6 +30,11 @@ class Snapshot(Input):
     source_name: str = Field(min_length=1, max_length=255)
     source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     kind: str = Field(pattern=r"^(equipment|income)$")
+    metric: str = Field(default="money", pattern=r"^(money|quantity)$")
+    unit: str = Field(default="元", max_length=16)
+    period: str = Field(default="", max_length=64)
+    source: dict = Field(default_factory=dict)
+    metadata: dict = Field(default_factory=dict)
     schools: list[SchoolIn] = Field(default_factory=list)
     products: list[ProductRow] = Field(default_factory=list)
     equipment: list[EquipmentRow] = Field(default_factory=list)
@@ -89,7 +94,8 @@ def apply_snapshot(db, p, project_id, snapshot: Snapshot):
     for row in snapshot.equipment:
         values = row.values.model_dump()
         values["product_id"] = products[row.product_key].id
-        equipment_ids.append(ops.save_equipment(db, p, project_id, schools[row.school].id, EquipmentIn(**values)).id)
+        equipment_ids.append(ops.save_equipment(db, p, project_id, schools[row.school].id,
+                                                EquipmentIn(**values), sync_assets=snapshot.metric != "quantity").id)
     for row in snapshot.incomes:
         values = row.model_dump(exclude={"school"})
         if row.school is not None:
@@ -110,6 +116,8 @@ def apply_snapshot(db, p, project_id, snapshot: Snapshot):
               "amount": str(known_total), "schools_created": len(created_schools), "products_created": len(created_products),
               "equipment_created": len(equipment_ids), "school_days_created": len(income_ids),
               "project_days_created": len(project_income_ids), "notes": snapshot.notes,
+              "metric": snapshot.metric, "unit": snapshot.unit, "period": snapshot.period,
+              "source": snapshot.source, "metadata": snapshot.metadata,
               "created_ids": {"schools": created_schools, "products": created_products, "equipment": equipment_ids,
                               "incomes": income_ids, "project_incomes": project_income_ids}}
     batch = OpsImportBatch(project_id=project_id, source_sha256=snapshot.source_sha256, source_name=snapshot.source_name,
