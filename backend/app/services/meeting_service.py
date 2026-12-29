@@ -1,12 +1,46 @@
 """Shared meeting library with company, department and selected-member visibility."""
 from pathlib import Path
 import json
+import subprocess
 
 from sqlalchemy import select
 
 from app.core.response import bad_request, forbidden, not_found
 from app.core.storage import file_brief, save_bytes
 from app.models import MeetingRecord, SysFile
+
+
+def _transcribe_audio(payload: bytes) -> tuple[str, str]:
+    """Convert common browser recordings to PCM and transcribe in bounded chunks."""
+    from app.services import xiaoju_voice as voice
+    if not voice.available():
+        return "", "本机语音模型不可用"
+    try:
+        proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                                 "-f", "s16le", "-ac", "1", "-ar", str(voice.SAMPLE_RATE), "pipe:1"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        raw, err = proc.communicate(payload, timeout=1800)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return "", "录音转码超时或 ffmpeg 不可用"
+    if proc.returncode != 0 or not raw:
+        return "", (err or b"audio conversion failed").decode("utf-8", errors="replace")[:300]
+    chunk_bytes = voice.SAMPLE_RATE * 2 * 60
+    parts = []
+    for offset in range(0, len(raw), chunk_bytes):
+        chunk = raw[offset:offset + chunk_bytes]
+        if len(chunk) < voice.SAMPLE_RATE * 2 // 5:
+            continue
+        try:
+            text = voice._speech(chunk).strip()
+        except Exception:
+            text = ""
+        if text:
+            parts.append(text)
+    return voice._join_segments(parts), ""
 
 
 def can_read(p, row):
@@ -97,7 +131,14 @@ def attach_audio(db, p, meeting_id, payload, filename, content_type):
     audio = save_bytes(db, data=payload, filename=filename, category="meeting",
                        key=f"meeting/{row.id}/{filename}", uploader_id=p.id, content_type=content_type)
     row.audio_file_id = audio.id
-    row.status = "uploaded"
+    transcript, error = _transcribe_audio(payload)
+    if transcript:
+        row.transcript = transcript[:500000]
+        row.status = "transcribed"
+        row.metadata_json = {**(row.metadata_json or {}), "transcription": {"status": "ready"}}
+    else:
+        row.status = "uploaded"
+        row.metadata_json = {**(row.metadata_json or {}), "transcription": {"status": "pending", "message": error}}
     row.revision += 1
     db.flush()
     return row

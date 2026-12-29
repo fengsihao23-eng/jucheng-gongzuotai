@@ -17,7 +17,7 @@ ARG APT_MIRROR=
 ARG PIP_INDEX_URL=https://pypi.org/simple
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Asia/Shanghai
 RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org/debian|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; fi \
-    && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk tzdata libstdc++6 && rm -rf /var/lib/apt/lists/*
+    && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk tzdata libstdc++6 ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -i "$PIP_INDEX_URL" -r requirements.txt
