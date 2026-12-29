@@ -51,7 +51,7 @@ def test_catalog_never_returns_credentials(client, login, monkeypatch):
 
 @pytest.mark.parametrize("message,expected", [("帮我接入workbuddyy", ["workbuddy"]), ("配置企微", ["wecom"]),
                                             ("柠檬云怎么授权", ["lemoncloud"]),
-                                            ("检查所有连接", ["workbuddy", "wecom", "lemoncloud"])])
+                                            ("检查所有连接", ["workbuddy", "wecom", "lemoncloud", "anarlog"])])
 def test_natural_language_tools(client, login, message, expected):
     r = data(client.post("/api/v1/assistant/chat", headers=login("admin"), json={"message": message}))
     assert r["providers"] == expected
