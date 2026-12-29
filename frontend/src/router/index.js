@@ -58,6 +58,7 @@ const pages = [
   { path: 'admin/wecom-api', name: 'wecom-api', component: () => import('@/views/WecomApi.vue'), meta: { menu: 'admin', title: '企业微信接口', permissionGroup: '公共' } },
   { path: 'wecom-sync/:module?', name: 'wecom-sync', component: () => import('@/views/WecomSync.vue'), meta: { title: '企业微信同步' } },
   { path: 'notifications', name: 'notifications', component: () => import('@/views/Notifications.vue'), meta: { title: '消息通知', permissionGroup: '公共' } },
+  { path: 'meetings', name: 'meetings', component: () => import('@/views/Meetings.vue'), meta: { title: '共享会议库', permissionGroup: '公共' } },
   { path: 'record-followups/:id', name: 'linked-record', component: { render: () => null }, meta: { title: '业务跟进', feedbackOverlay: true, permissionGroup: '报表与记录' } },
   { path: 'account', name: 'account', component: () => import('@/views/Account.vue'), meta: { title: '个人中心', permissionGroup: '公共' } },
 ]

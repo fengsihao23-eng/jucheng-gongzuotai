@@ -44,3 +44,4 @@ from app.models.hikvision import HikvisionCollector, HikvisionFeed, HikvisionInc
 from app.models.ext_xiaoju_wiki_memory import KbWikiLinkCache, XiaoJuUserMemory  # noqa: F401
 from app.models.ext_xiaoju_personas_proactive import XiaojuPromptTemplate, XiaojuProactiveSubscription  # noqa: F401
 from app.models.ext_xiaoju_governance import AuditHashChain, XiaojuTelemetryEvent  # noqa: F401
+from app.models.ext_meetings import MeetingRecord  # noqa: F401
