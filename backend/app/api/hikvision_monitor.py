@@ -31,7 +31,7 @@ class IncidentClaimIn(BaseModel):
 
 class IncidentWorkflowIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    field: Literal["ordered", "recovered"]
+    field: Literal["ordered", "claimed", "recovered"]
     value: StrictBool
 
 

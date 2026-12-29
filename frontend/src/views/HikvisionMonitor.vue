@@ -325,11 +325,7 @@ async function changeWorkflow(row, field, value) {
   if (workflowRequests.has(row.id)) return
   workflowRequests.add(row.id)
   try {
-    if (field === 'claimed') {
-      await api.patch(url + '/records/' + row.id + '/claim', { claimed: value, expected_claimed_at: row.claim.claimed_at })
-    } else {
-      await api.patch(url + '/records/' + row.id + '/workflow', { field, value })
-    }
+    await api.patch(url + '/records/' + row.id + '/workflow', { field, value })
   } catch { /* API reports the error */ }
   finally {
     if (tab.value === 'all') await loadRecords()

@@ -309,6 +309,13 @@ def _claim_permissions(db, p):
     return manager, manager or db.get(HikvisionParticipant, p.id) is not None
 
 
+def _workflow_permissions(db, p):
+    manager = can_manage(db, p)
+    may_change = manager or can_view_team(p) or p.can("technical_orders:department") \
+        or db.get(HikvisionParticipant, p.id) is not None
+    return manager, may_change
+
+
 def _claim_state(row, p, manager, may_claim, claimant_name):
     claimed = row.claimed_at is not None and row.claim_withdrawn_at is None
     return {
@@ -322,9 +329,9 @@ def _claim_state(row, p, manager, may_claim, claimant_name):
     }
 
 
-def _workflow_state(row, p, manager, may_claim, claimant_name):
+def _workflow_state(row, p, manager, may_change, claimant_name):
     recovered = row.recovered_at is not None or row.recovery_confirmed_at is not None
-    can_change = may_claim and row.recovered_at is None
+    can_change = may_change and row.recovered_at is None
     return {
         "ordered": row.ordered_at is not None,
         "ordered_at": row.ordered_at.astimezone(TZ) if row.ordered_at else None,
@@ -405,7 +412,7 @@ def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
 
 def change_incident_workflow(db, p, incident_id, field, value, ip):
     require_view(db, p)
-    manager, may_change = _claim_permissions(db, p)
+    manager, may_change = _workflow_permissions(db, p)
     if not may_change:
         raise forbidden("仅巡检参与人和巡检管理员可修改巡检状态")
     row = db.scalar(visible_incidents().where(HikvisionIncident.id == incident_id).with_for_update())
@@ -415,6 +422,19 @@ def change_incident_workflow(db, p, incident_id, field, value, ip):
         row.ordered_by_id = p.id if value else None
         row.ordered_at = utcnow() if value else None
         action = "hikvision_incident_order" if value else "hikvision_incident_unorder"
+    elif field == "claimed":
+        active = row.claimed_at is not None and row.claim_withdrawn_at is None
+        if value:
+            if active and row.claimed_by_id != p.id:
+                raise conflict("该记录已被其他人接单")
+            row.claimed_by_id, row.claimed_at, row.claim_withdrawn_at = p.id, utcnow(), None
+            action = "hikvision_incident_claim"
+        else:
+            if active and not (manager or row.claimed_by_id == p.id):
+                raise forbidden("仅接单人或巡检管理员可撤回接单")
+            if active:
+                row.claim_withdrawn_at = utcnow()
+            action = "hikvision_incident_withdraw"
     elif field == "recovered":
         if row.recovered_at is not None:
             raise bad_request("平台已确认恢复，不能撤销恢复状态")
@@ -430,7 +450,7 @@ def change_incident_workflow(db, p, incident_id, field, value, ip):
 
 def change_incident_workflow_batch(db, p, incident_ids, status, ip):
     require_view(db, p)
-    manager, may_change = _claim_permissions(db, p)
+    manager, may_change = _workflow_permissions(db, p)
     if not may_change:
         raise forbidden("仅巡检参与人和巡检管理员可修改巡检状态")
     ids = list(dict.fromkeys(incident_ids))
