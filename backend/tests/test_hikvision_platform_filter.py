@@ -23,4 +23,5 @@ def test_only_target_platform_records_with_ip_enter_scope(db, hikvision_test_sco
     db.commit()
     feeds = monitor.feed_map(db)
     assert (feeds["camera"].total, feeds["camera"].offline) == (1, 1)
+    assert monitor.encoder_subtypes(feeds["encoder"])["recorder"]["offline"] == 1
     assert {row.asset_code for row in db.scalars(monitor.visible_incidents())} == {"target-valid", "encoder-valid"}
