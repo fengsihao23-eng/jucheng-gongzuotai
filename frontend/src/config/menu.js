@@ -71,7 +71,7 @@ export const MENU_GROUPS = [
     title: '公共',
     items: [
       { key: 'xiaoju', label: '小聚', permissionOnly: true },
-      { key: 'xiaoju', path: '/meetings', label: '共享会议库' },
+      { key: 'xiaoju', path: '/meetings', label: '共享会议库', alwaysVisible: true },
       { key: 'xiaoju_governance', path: '/xiaoju-governance', label: '小聚治理与早报', anyMenu: ['xiaoju'], alwaysVisible: true },
       { key: 'kb', path: '/kb', label: '知识库' },
       { key: 'imports', path: '/imports', label: '资料导入' },
