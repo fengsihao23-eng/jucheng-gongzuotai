@@ -41,20 +41,15 @@
             <div class="distribution-detail"><span>在线 {{ formatCount(row.online) }}</span><span>离线 {{ formatCount(row.offline) }}</span><span>未检测 {{ formatCount(row.unknown) }}</span></div>
           </div>
         </section>
-        <section class="jc-card graphic" aria-labelledby="patrol-regions-title">
-          <h2 id="patrol-regions-title">异常集中区域</h2>
-          <div class="legend"><span><i class="red" />监控点离线</span><span><i class="indigo" />录像机离线</span><span><i class="amber" />未录制</span></div>
-          <div v-if="!summary.regions.length" class="empty-content">{{ latest ? '当前无区域异常数据' : '等待巡检数据' }}</div>
-          <button v-for="region in regions" :key="region.name" type="button" class="region" :title="region.name"
-                  @click="selectRegion(region)">
-            <span class="region-name">{{ region.name }}</span>
-            <span class="stack small" aria-hidden="true">
-              <i class="red" :style="{ width: width(region.camera, peak) }" />
-              <i class="indigo" :style="{ width: width(region.encoder, peak) }" />
-              <i class="amber" :style="{ width: width(region.unrecorded, peak) }" />
-            </span>
-            <b>{{ formatCount(region.total) }}</b>
-          </button>
+        <section class="jc-card graphic" aria-labelledby="patrol-workflow-title">
+          <h2 id="patrol-workflow-title">处理状态统计</h2>
+          <div v-if="!workflowStats.length" class="empty-content">等待巡检数据</div>
+          <div v-for="row in workflowStats" :key="row.key" class="workflow-stat">
+            <div class="workflow-stat-head"><span>{{ row.label }}</span><b>{{ formatCount(row.value) }}</b></div>
+            <div class="stack workflow-stat-bar" role="img" :aria-label="row.label + ' ' + formatCount(row.value) + ' 条'">
+              <i :class="row.color" :style="{ width: width(row.value, workflowPeak) }" />
+            </div>
+          </div>
         </section>
       </div>
 
@@ -257,6 +252,18 @@ const healthMessage = computed(() => {
 })
 const cameraParts = computed(() => summary.value?.camera_subtypes || {})
 const encoderParts = computed(() => summary.value?.encoder_subtypes || {})
+const workflowStats = computed(() => {
+  const counts = summary.value?.workflow_status_counts || {}
+  return [
+    { key: 'ordered', label: '已下单', value: counts.ordered || 0, color: 'indigo' },
+    { key: 'un_ordered', label: '未下单', value: counts.un_ordered || 0, color: 'unknown' },
+    { key: 'claimed', label: '已接单', value: counts.claimed || 0, color: 'ok' },
+    { key: 'unclaimed', label: '未接单', value: counts.unclaimed || 0, color: 'red' },
+    { key: 'recovered', label: '已恢复', value: counts.recovered || 0, color: 'ok' },
+    { key: 'unrecovered', label: '未恢复', value: counts.unrecovered || 0, color: 'amber' },
+  ]
+})
+const workflowPeak = computed(() => Math.max(1, ...workflowStats.value.map(row => row.value)))
 const metricCards = computed(() => {
   const f = feeds.value
   const camera = cameraParts.value.camera || {}
@@ -474,6 +481,10 @@ onUnmounted(() => {
 .distribution > div:first-child { margin-bottom: 8px; font-size: 13px; }
 .stack { display: flex; height: 13px; background: #eef1f5; border-radius: 20px; overflow: hidden; }
 .distribution-detail { margin-top: 6px; color: var(--jc-ink-3); font-size: 12px; }
+.workflow-stat + .workflow-stat { margin-top: 14px; }
+.workflow-stat-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; font-size: 13px; }
+.workflow-stat-head b { font-variant-numeric: tabular-nums; }
+.workflow-stat-bar { height: 10px; }
 .region { display: grid; grid-template-columns: minmax(80px, 1.1fr) minmax(58px, 1fr) 35px; gap: 10px; align-items: center;
   width: 100%; border: 0; border-radius: 5px; background: transparent; color: inherit; padding: 5px 0; cursor: pointer; font: inherit; text-align: left; }
 .region:hover { background: #f5f7fb; }
