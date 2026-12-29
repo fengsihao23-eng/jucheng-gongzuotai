@@ -19,6 +19,7 @@ DISPLAY_LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded"
 TARGET_PLATFORM = "阳江市教育局一键报警平台"
 INVALID_IPS = frozenset(("", "--", "-", "无", "none", "#n/a"))
 DEVICE_SUBTYPE_LABELS = {"camera": "摄像头", "recorder": "录像机", "alarm_box": "报警盒"}
+SOURCE_LABELS = {"camera": "视频监控点", "encoder": "录像机设备", "unrecorded": "视频监控点"}
 OFFLINE_KINDS = ("camera", "encoder")
 NOTICE = "hikvision_offline"
 LINK = "/technical-orders/hikvision"
@@ -436,6 +437,7 @@ def _incident_item(row, feeds, claim=None):
         "status": incident_status(row, feeds.get(row.kind)),
         "subtype": device_subtype(row.kind, row.name),
         "subtype_label": DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)],
+        "source_label": SOURCE_LABELS[row.kind],
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
         "claim": claim,
@@ -490,7 +492,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
                         "ip": row["ip"], "found_at": None, "last_offline_at": None,
                         "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                         "initial": False, "status": "unrecorded", "category": "unrecorded",
-                        "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头", "claim": None,
+                        "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头",
+                        "source_label": SOURCE_LABELS["unrecorded"], "claim": None,
                     })
 
     if tab == "unrecorded":
@@ -507,7 +510,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
                     "ip": row["ip"], "found_at": None, "last_offline_at": None,
                     "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                     "initial": False, "status": "unrecorded", "category": "unrecorded",
-                    "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头", "claim": None,
+                    "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头",
+                    "source_label": SOURCE_LABELS["unrecorded"], "claim": None,
                 })
 
     if tab in ("all", "unrecorded"):
