@@ -12,7 +12,7 @@ from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionIncident, SysUser
 from app.services import hikvision_school_scope
 from app.services.hikvision_monitor import (
-    DISPLAY_LABELS, ENCODER_SUBTYPE_LABELS, LABELS, clean_time, encoder_subtype,
+    DEVICE_SUBTYPE_LABELS, DISPLAY_LABELS, LABELS, clean_time, device_subtype,
     feed_map, incident_status, read_status, visible_incidents,
 )
 
@@ -94,7 +94,7 @@ def build_workbook(db):
     query = visible_incidents().order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())
     for row in db.scalars(query.execution_options(yield_per=1000)):
         claim_active = row.claimed_at is not None and row.claim_withdrawn_at is None
-        kind_label = ENCODER_SUBTYPE_LABELS[encoder_subtype(row.name)] if row.kind == "encoder" else DISPLAY_LABELS[row.kind]
+        kind_label = DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)]
         data = [kind_label, STATUS[incident_status(row, feeds.get(row.kind))], row.name, row.region,
                 row.asset_code, row.ip, row.found_at, row.last_offline_at, row.platform_at,
                 "首次巡检" if row.initial else "后续巡检",

@@ -18,7 +18,7 @@ LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "在�
 DISPLAY_LABELS = {"camera": "监控点", "encoder": "编码设备", "unrecorded": "未录制"}
 TARGET_PLATFORM = "阳江市教育局一键报警平台"
 INVALID_IPS = frozenset(("", "--", "-", "无", "none", "#n/a"))
-ENCODER_SUBTYPE_LABELS = {"recorder": "录像机", "alarm_box": "报警盒"}
+DEVICE_SUBTYPE_LABELS = {"camera": "摄像头", "recorder": "录像机", "alarm_box": "报警盒"}
 OFFLINE_KINDS = ("camera", "encoder")
 NOTICE = "hikvision_offline"
 LINK = "/technical-orders/hikvision"
@@ -143,14 +143,22 @@ def in_target_platform(item):
             and item["ip"].strip().casefold() not in INVALID_IPS)
 
 
+def device_subtype(kind, name):
+    name = (name or "").casefold()
+    if kind == "camera":
+        return "recorder" if any(word in name for word in ("录像机", "录相机", "nvr")) else "camera"
+    return "alarm_box" if any(word in name for word in ("报警盒", "报警主机")) else "recorder"
+
+
 def encoder_subtype(name):
-    return "alarm_box" if any(word in (name or "") for word in ("报警盒", "报警主机")) else "recorder"
+    return device_subtype("encoder", name)
 
 
-def encoder_subtypes(feed):
-    counts = {key: {"total": 0, "offline": 0, "unknown": 0} for key in ENCODER_SUBTYPE_LABELS}
+def feed_subtypes(feed, kind):
+    keys = ("camera", "recorder") if kind == "camera" else ("recorder", "alarm_box")
+    counts = {key: {"total": 0, "offline": 0, "unknown": 0} for key in keys}
     for row in (feed.records if feed else []):
-        subtype = row.get("subtype") or encoder_subtype(row.get("name", ""))
+        subtype = row.get("subtype") or device_subtype(kind, row.get("name", ""))
         if subtype not in counts:
             continue
         counts[subtype]["total"] += 1
@@ -159,6 +167,10 @@ def encoder_subtypes(feed):
         elif row.get("online") != "1":
             counts[subtype]["unknown"] += 1
     return counts
+
+
+def encoder_subtypes(feed):
+    return feed_subtypes(feed, "encoder")
 
 
 def _record_offline(db, kind, batch, seen_at, initial):
@@ -229,10 +241,10 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
             continue
         feed.offline, feed.unknown = count["0"], len(batch) - count["0"] - count["1"]
         totals[kind] = feed.offline
-        if kind == "encoder":
+        if kind in OFFLINE_KINDS:
             feed.records = [{
                 **{key: row[key] for key in ("asset_code", "name", "region", "ip", "online")},
-                "subtype": encoder_subtype(row["name"]),
+                "subtype": device_subtype(kind, row["name"]),
                 "platform_at": row["platform_at"].isoformat() if row["platform_at"] else None,
             } for row in batch.values()]
         if rejected:
@@ -399,7 +411,8 @@ def overview(db, p):
     may_manage = can_manage(db, p)
     return {
         "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
-        "encoder_subtypes": encoder_subtypes(feeds.get("encoder")),
+        "camera_subtypes": feed_subtypes(feeds.get("camera"), "camera"),
+        "encoder_subtypes": feed_subtypes(feeds.get("encoder"), "encoder"),
         "regions": regions, "pending": pending, "history_count": history_count,
         "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
         "school_scope": {"file_name": scope.file_name, "installed": scope.installed, "synced_at": scope.synced_at} if scope else None,
@@ -421,8 +434,8 @@ def _incident_item(row, feeds, claim=None):
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
         "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
         "status": incident_status(row, feeds.get(row.kind)),
-        "subtype": encoder_subtype(row.name) if row.kind == "encoder" else "camera",
-        "subtype_label": ENCODER_SUBTYPE_LABELS.get(encoder_subtype(row.name), "摄像头") if row.kind == "encoder" else "摄像头",
+        "subtype": device_subtype(row.kind, row.name),
+        "subtype_label": DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)],
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
         "claim": claim,
