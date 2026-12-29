@@ -20,8 +20,9 @@ STATUS = {"offline": "离线", "unverified": "待复核", "recovered": "已恢�
 FEED_STATUS = {"ok": "采集成功", "archive": "历史快照", "waiting": "等待接入",
                "failed": "采集失败", "stale": "等待更新"}
 INCIDENT_HEADERS = ["类型", "数据来源", "状态", "名称", "所在区域", "资源编码", "IP 地址", "首次发现",
-                    "最近离线", "平台采集时间", "发现批次", "接单状态", "接单人", "接单时间", "撤回状态"]
-INCIDENT_WIDTHS = [15, 18, 13, 38, 38, 31, 21, 22, 22, 22, 15, 15, 18, 22, 15]
+                    "最近离线", "平台采集时间", "发现批次", "下单状态", "接单状态", "恢复状态",
+                    "接单人", "接单时间", "撤回状态"]
+INCIDENT_WIDTHS = [15, 18, 13, 38, 38, 31, 21, 22, 22, 22, 15, 15, 15, 15, 18, 22, 15]
 EXCEL_ROWS = 1_048_576
 
 
@@ -98,21 +99,24 @@ def build_workbook(db):
         data = [kind_label, SOURCE_LABELS[row.kind], STATUS[incident_status(row, feeds.get(row.kind))],
                 row.name, row.region, row.asset_code, row.ip, row.found_at, row.last_offline_at, row.platform_at,
                 "首次巡检" if row.initial else "后续巡检",
-                "已接单" if claim_active else "未接单", claimant_names.get(row.claimed_by_id, ""),
-                row.claimed_at, "已撤回" if row.claim_withdrawn_at else "未撤回"]
+                "已下单" if row.ordered_at else "未下单",
+                "已接单" if claim_active else "未接单",
+                "已恢复" if (row.recovered_at or row.recovery_confirmed_at) else "未恢复",
+                claimant_names.get(row.claimed_by_id, ""), row.claimed_at,
+                "已撤回" if row.claim_withdrawn_at else "未撤回"]
         if row.recovered_at is None:
             _append(current, data)
             current_rows += 1
         if history_rows == EXCEL_ROWS:
-            _filter(history, 17, history_rows)
+            _filter(history, 19, history_rows)
             part += 1
             history = _sheet(workbook, f"离线历史 {part}", ["事件编号", *INCIDENT_HEADERS, "确认恢复"],
                              [15, *INCIDENT_WIDTHS, 22])
             history_rows = 1
         _append(history, (row.id, *data, row.recovered_at))
         history_rows += 1
-    _filter(current, 15, current_rows)
-    _filter(history, 17, history_rows)
+    _filter(current, 17, current_rows)
+    _filter(history, 19, history_rows)
     records = feeds["unrecorded"].records if "unrecorded" in feeds else []
     for row in sorted(records, key=lambda r: (r["region"], r["name"], r["asset_code"])):
         _append(recording, (row["name"], row["region"], row["asset_code"], row["ip"],

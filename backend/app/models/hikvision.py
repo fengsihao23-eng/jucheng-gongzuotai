@@ -42,6 +42,10 @@ class HikvisionIncident(TimestampMixin, Base):
     claimed_by_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id", ondelete="SET NULL"))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ordered_by_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id", ondelete="SET NULL"))
+    ordered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovery_confirmed_by_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id", ondelete="SET NULL"))
+    recovery_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class HikvisionSchoolScope(Base):

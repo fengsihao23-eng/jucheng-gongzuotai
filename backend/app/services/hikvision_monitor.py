@@ -322,6 +322,48 @@ def _claim_state(row, p, manager, may_claim, claimant_name):
     }
 
 
+def _workflow_state(row, p, manager, may_claim, claimant_name):
+    recovered = row.recovered_at is not None or row.recovery_confirmed_at is not None
+    can_change = may_claim and row.recovered_at is None
+    return {
+        "ordered": row.ordered_at is not None,
+        "ordered_at": row.ordered_at.astimezone(TZ) if row.ordered_at else None,
+        "ordered_by": claimant_name if row.ordered_by_id == row.claimed_by_id else None,
+        "claimed": row.claimed_at is not None and row.claim_withdrawn_at is None,
+        "claimed_at": row.claimed_at.astimezone(TZ) if row.claimed_at else None,
+        "claimed_by": claimant_name,
+        "recovered": recovered,
+        "recovered_at": row.recovered_at or row.recovery_confirmed_at,
+        "can_change": can_change,
+        "can_recover": can_change and row.recovery_confirmed_at is None,
+        "can_unrecover": can_change and row.recovery_confirmed_at is not None,
+        "can_order": can_change,
+        "can_claim": can_change,
+        "can_withdraw": can_change and (manager or row.claimed_by_id == p.id),
+    }
+
+
+def _workflow_matches(row, status):
+    if status == "ordered":
+        return row.ordered_at is not None
+    if status == "un_ordered":
+        return row.ordered_at is None
+    if status == "claimed":
+        return row.claimed_at is not None and row.claim_withdrawn_at is None
+    if status == "unclaimed":
+        return row.claimed_at is None or row.claim_withdrawn_at is not None
+    if status == "recovered":
+        return row.recovered_at is not None or row.recovery_confirmed_at is not None
+    if status == "unrecovered":
+        return row.recovered_at is None and row.recovery_confirmed_at is None
+    return True
+
+
+def _duration_seconds(row):
+    end = row.recovered_at or row.recovery_confirmed_at or utcnow()
+    return max(0, int((end - row.last_offline_at).total_seconds()))
+
+
 def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
     require_view(db, p)
     manager, may_claim = _claim_permissions(db, p)
@@ -359,6 +401,31 @@ def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
         log_op(db, p.id, action, "hikvision_incident", row.id, before, after, ip)
     name = db.scalar(select(SysUser.name).where(SysUser.id == row.claimed_by_id)) if row.claimed_by_id else None
     return _claim_state(row, p, manager, may_claim, name)
+
+
+def change_incident_workflow(db, p, incident_id, field, value, ip):
+    require_view(db, p)
+    manager, may_change = _claim_permissions(db, p)
+    if not may_change:
+        raise forbidden("仅巡检参与人和巡检管理员可修改巡检状态")
+    row = db.scalar(visible_incidents().where(HikvisionIncident.id == incident_id).with_for_update())
+    if row is None:
+        raise not_found("巡检记录")
+    if field == "ordered":
+        row.ordered_by_id = p.id if value else None
+        row.ordered_at = utcnow() if value else None
+        action = "hikvision_incident_order" if value else "hikvision_incident_unorder"
+    elif field == "recovered":
+        if row.recovered_at is not None:
+            raise bad_request("平台已确认恢复，不能撤销恢复状态")
+        row.recovery_confirmed_by_id = p.id if value else None
+        row.recovery_confirmed_at = utcnow() if value else None
+        action = "hikvision_incident_confirm_recovery" if value else "hikvision_incident_unconfirm_recovery"
+    else:
+        raise bad_request("不支持的巡检状态")
+    log_op(db, p.id, action, "hikvision_incident", row.id, ip=ip)
+    name = db.scalar(select(SysUser.name).where(SysUser.id == row.claimed_by_id)) if row.claimed_by_id else None
+    return _workflow_state(row, p, manager, may_change, name)
 
 
 def _feed_status(feed, as_of):
@@ -429,7 +496,7 @@ def _claim_matches(row, status):
     return True
 
 
-def _incident_item(row, feeds, claim=None):
+def _incident_item(row, feeds, claim=None, workflow=None):
     return {
         "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
@@ -438,6 +505,8 @@ def _incident_item(row, feeds, claim=None):
         "subtype": device_subtype(row.kind, row.name),
         "subtype_label": DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)],
         "source_label": SOURCE_LABELS[row.kind],
+        "duration_seconds": _duration_seconds(row),
+        "workflow": workflow,
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
         "claim": claim,
@@ -468,14 +537,17 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
         if keyword and not any(keyword in str(value or "").casefold()
                                for value in (row.name, row.region, row.asset_code, row.ip)):
             continue
-        if not _claim_matches(row, claim_status):
+        if not _workflow_matches(row, claim_status):
+            continue
+        if device_type and device_subtype(row.kind, row.name) != device_type:
             continue
         if device_type and device_subtype(row.kind, row.name) != device_type:
             continue
         claim = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
         if row.recovered_at is not None:
             claim["can_claim"] = claim["can_withdraw"] = False
-        incidents.append(_incident_item(row, feeds, claim))
+        workflow = _workflow_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
+        incidents.append(_incident_item(row, feeds, claim, workflow))
 
     if tab in ("current", "history"):
         items = incidents

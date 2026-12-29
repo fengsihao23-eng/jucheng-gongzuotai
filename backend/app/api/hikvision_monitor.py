@@ -29,6 +29,12 @@ class IncidentClaimIn(BaseModel):
     expected_claimed_at: AwareDatetime | None = None
 
 
+class IncidentWorkflowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: Literal["ordered", "recovered"]
+    value: StrictBool
+
+
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
 
@@ -153,7 +159,7 @@ async def receive_patrol(request: Request, background: BackgroundTasks):
 def records(
     category: Literal["all", "current", "history", "unrecorded"] = "all",
     kind: Literal["camera", "encoder"] | None = None,
-    claim: Literal["claimed", "unclaimed"] | None = None,
+    claim: Literal["ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"] | None = None,
     device_type: Literal["camera", "recorder", "alarm_box"] | None = None,
     keyword: str = Query(default="", max_length=100),
     page: int = Query(default=1, ge=1, le=50_000),
@@ -168,6 +174,14 @@ def records(
 def claim_record(body: IncidentClaimIn, request: Request, incident_id: int = Path(gt=0, lt=10**18),
                  p: Principal = Access, db: Session = Depends(get_db)):
     result = monitor.change_incident_claim(db, p, incident_id, body.claimed, body.expected_claimed_at, client_ip(request))
+    db.commit()
+    return ok(result, headers=PRIVATE)
+
+
+@router.patch("/records/{incident_id}/workflow")
+def workflow_record(body: IncidentWorkflowIn, request: Request, incident_id: int = Path(gt=0, lt=10**18),
+                    p: Principal = Access, db: Session = Depends(get_db)):
+    result = monitor.change_incident_workflow(db, p, incident_id, body.field, body.value, client_ip(request))
     db.commit()
     return ok(result, headers=PRIVATE)
 
