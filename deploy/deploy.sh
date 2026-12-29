@@ -58,6 +58,7 @@ rsync -az --delete -e "$RSYNC_SSH" "${RSYNC_EXCLUDES[@]}" "$ROOT/backend/" "$SER
 rsync -az --delete -e "$RSYNC_SSH" --exclude '.DS_Store' "$ROOT/frontend/dist/" "$SERVER:$REMOTE_DIR/frontend/dist/"
 rsync -az --delete -e "$RSYNC_SSH" --exclude '.DS_Store' --exclude 'backups' \
   "$ROOT/deploy/" "$SERVER:$REMOTE_DIR/deploy/"
+"${SSH[@]}" "chmod 755 '$REMOTE_DIR/frontend' '$REMOTE_DIR/frontend/dist' && find '$REMOTE_DIR/frontend/dist' -type d -exec chmod 755 {} + && find '$REMOTE_DIR/frontend/dist' -type f -exec chmod 644 {} +"
 
 say "4/6 安装生产环境变量（backend/.env, 600）"
 REVISION="$(git -C "$ROOT" rev-parse HEAD)"

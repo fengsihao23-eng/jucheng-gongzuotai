@@ -129,6 +129,10 @@ d=pathlib.Path('/opt/jucheng/frontend/dist')
 r=pathlib.Path({remote!r})
 with open('/opt/jucheng/deploy/frontend-publish.lock','a') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    d.parent.chmod(0o755)
+    d.mkdir(mode=0o755, exist_ok=True)
+    for path in d.rglob('*'):
+        path.chmod(0o755 if path.is_dir() else 0o644)
     with urllib.request.urlopen('https://juchengcc.com/health',timeout=15) as response:
         health=json.load(response)
     assert health['revision']=={receipt['previous']['health']['revision']!r}, 'API changed before publication'

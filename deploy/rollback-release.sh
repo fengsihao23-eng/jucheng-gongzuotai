@@ -20,5 +20,8 @@ services:
       APP_REVISION: $REVISION
 YAML
 tar -xzf "$RELEASE_DIR/previous-application.tar.gz" -C /opt/jucheng frontend/dist
+chmod 755 /opt/jucheng/frontend /opt/jucheng/frontend/dist
+find /opt/jucheng/frontend/dist -type d -exec chmod 755 {} +
+find /opt/jucheng/frontend/dist -type f -exec chmod 644 {} +
 docker compose exec -T nginx nginx -s reload
 printf 'Restored previous application %s; business database and files retained.\n' "$REVISION"
