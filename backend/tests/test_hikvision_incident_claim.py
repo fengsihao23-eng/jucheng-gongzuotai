@@ -74,8 +74,8 @@ def test_manual_claim_withdrawal_and_concurrent_updates(client, db, login, hikvi
         try:
             header = next(book["当前离线"].iter_rows(max_row=1, values_only=True))
             assert list(header[-4:]) == ["接单状态", "接单人", "接单时间", "撤回状态"]
-            row = next(row for row in book["当前离线"].iter_rows(min_row=2, values_only=True) if row[4] == code)
-            assert row[10:14] == ("未接单", people[winner].name, row[12], "已撤回")
+            row = next(row for row in book["当前离线"].iter_rows(min_row=2, values_only=True) if row[5] == code)
+            assert row[11:15] == ("未接单", people[winner].name, row[13], "已撤回")
         finally:
             book.close()
         reassigned = update(headers[other], True).json()["data"]

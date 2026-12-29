@@ -92,6 +92,7 @@
           <el-table-column prop="name" label="设备名称" min-width="175" show-overflow-tooltip />
           <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
           <el-table-column prop="category_label" label="巡检类型" width="112" />
+          <el-table-column prop="source_label" label="数据来源" width="125" />
           <el-table-column label="设备类型" width="115">
             <template #default="{ row }">{{ row.subtype_label || titles[row.kind] }}</template>
           </el-table-column>

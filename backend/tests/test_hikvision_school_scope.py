@@ -85,7 +85,7 @@ def test_scope_filters_existing_exports_and_new_uploads(db):
     assert db.scalar(select(HikvisionFeed).where(HikvisionFeed.kind == "unrecorded")).records[0]["asset_code"] == "ok-bridge"
     book = load_workbook(BytesIO(build_workbook(db)), read_only=True)
     try:
-        codes = {row[5] for row in book["离线历史"].iter_rows(min_row=2, values_only=True)}
+        codes = {row[6] for row in book["离线历史"].iter_rows(min_row=2, values_only=True)}
         assert {"scoped-open", "scoped-encoder"} <= codes
         assert not {"legacy-closed", "scoped-closed", "scoped-not-installed", "missing"} & codes
         assert [r[2] for r in book["未录制"].iter_rows(min_row=2, values_only=True)] == ["ok-bridge"]
