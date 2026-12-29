@@ -89,8 +89,19 @@
             <template #append><el-button :icon="Search" aria-label="执行搜索" @click="resetPage" /></template>
           </el-input>
         </div>
+        <div v-if="selectedRows.length" class="batch-controls">
+          <span>已选 {{ selectedRows.length }} 条</span>
+          <el-select v-model="batchStatus" aria-label="批量处理状态" placeholder="批量处理状态">
+            <el-option label="已下单" value="ordered" /><el-option label="未下单" value="un_ordered" />
+            <el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
+            <el-option label="未恢复" value="unrecovered" /><el-option label="已恢复" value="recovered" />
+          </el-select>
+          <el-button type="primary" :loading="batchBusy" :disabled="!batchStatus" @click="applyBatchStatus">应用到选中</el-button>
+        </div>
         <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}</div>
-        <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'">
+        <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
+                  @selection-change="selectedRows = $event">
+          <el-table-column type="selection" width="48" :selectable="canSelectRow" />
           <el-table-column prop="name" label="设备名称" min-width="175" show-overflow-tooltip />
           <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
           <el-table-column label="设备类型" width="115">
@@ -234,6 +245,9 @@ const downloading = ref(false)
 const error = ref('')
 const detailError = ref('')
 const workflowRequests = reactive(new Set())
+const selectedRows = ref([])
+const batchStatus = ref('')
+const batchBusy = ref(false)
 let detailAbort
 let summaryAbort
 let timer
@@ -300,6 +314,7 @@ async function loadRecords() {
       return loadRecords()
     }
     records.value = data
+    selectedRows.value = []
   } catch (e) {
     if (!task.signal.aborted && !e.staleSession) detailError.value = e.message
   } finally {
@@ -320,6 +335,26 @@ async function changeWorkflow(row, field, value) {
     if (tab.value === 'all') await loadRecords()
     workflowRequests.delete(row.id)
   }
+}
+function canSelectRow(row) {
+  return Number.isInteger(row.id)
+}
+async function applyBatchStatus() {
+  if (!selectedRows.value.length || !batchStatus.value || batchBusy.value) return
+  try {
+    await ElMessageBox.confirm(`将把选中的 ${selectedRows.value.length} 条记录设置为“${{
+      ordered: '已下单', un_ordered: '未下单', claimed: '已接单', unclaimed: '未接单',
+      recovered: '已恢复', unrecovered: '未恢复',
+    }[batchStatus.value]}”，是否继续？`, '批量处理状态', { type: 'warning' })
+    batchBusy.value = true
+    await api.patch(url + '/records/workflow/batch', {
+      incident_ids: selectedRows.value.map(row => row.id), status: batchStatus.value,
+    })
+    selectedRows.value = []
+    await loadRecords()
+    ElMessage.success('批量状态已更新')
+  } catch { /* API reports the error and cancellation has no side effect */ }
+  finally { batchBusy.value = false }
 }
 function resetPage() {
   page.value = 1
@@ -499,6 +534,8 @@ onUnmounted(() => {
 .rules-button { flex: none; color: var(--jc-brand, #29477f); }
 .detail-controls { align-items: center; padding: 0 20px 14px; }
 .detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
+.batch-controls { display: flex; align-items: center; gap: 8px; padding: 0 20px 12px; color: var(--jc-ink-3); font-size: 13px; }
+.batch-controls .el-select { width: 140px; }
 .detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
 .detail-tabs button { background: transparent; border: 0; border-radius: 5px; padding: 6px 10px; cursor: pointer; color: #46546a; font: inherit; font-size: 13px; white-space: nowrap; }
 .detail-tabs [aria-pressed="true"] { background: #253f79; color: #fff; }

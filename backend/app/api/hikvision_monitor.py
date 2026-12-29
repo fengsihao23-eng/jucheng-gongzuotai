@@ -35,6 +35,12 @@ class IncidentWorkflowIn(BaseModel):
     value: StrictBool
 
 
+class IncidentWorkflowBatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    incident_ids: list[PositiveInt] = Field(min_length=1, max_length=500)
+    status: Literal["ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"]
+
+
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
 
@@ -174,6 +180,14 @@ def records(
 def claim_record(body: IncidentClaimIn, request: Request, incident_id: int = Path(gt=0, lt=10**18),
                  p: Principal = Access, db: Session = Depends(get_db)):
     result = monitor.change_incident_claim(db, p, incident_id, body.claimed, body.expected_claimed_at, client_ip(request))
+    db.commit()
+    return ok(result, headers=PRIVATE)
+
+
+@router.patch("/records/workflow/batch")
+def workflow_batch(body: IncidentWorkflowBatchIn, request: Request,
+                   p: Principal = Access, db: Session = Depends(get_db)):
+    result = monitor.change_incident_workflow_batch(db, p, body.incident_ids, body.status, client_ip(request))
     db.commit()
     return ok(result, headers=PRIVATE)
 

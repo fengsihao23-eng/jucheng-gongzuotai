@@ -428,6 +428,51 @@ def change_incident_workflow(db, p, incident_id, field, value, ip):
     return _workflow_state(row, p, manager, may_change, name)
 
 
+def change_incident_workflow_batch(db, p, incident_ids, status, ip):
+    require_view(db, p)
+    manager, may_change = _claim_permissions(db, p)
+    if not may_change:
+        raise forbidden("仅巡检参与人和巡检管理员可修改巡检状态")
+    ids = list(dict.fromkeys(incident_ids))
+    rows = db.scalars(visible_incidents().where(HikvisionIncident.id.in_(ids)).with_for_update()).all()
+    if len(rows) != len(ids):
+        raise not_found("部分巡检记录已不存在")
+    now = utcnow()
+    for row in rows:
+        if status == "ordered":
+            row.ordered_by_id, row.ordered_at = p.id, now
+            action = "hikvision_incident_order"
+        elif status == "un_ordered":
+            row.ordered_by_id = row.ordered_at = None
+            action = "hikvision_incident_unorder"
+        elif status == "claimed":
+            active = row.claimed_at is not None and row.claim_withdrawn_at is None
+            if active and row.claimed_by_id != p.id and not manager:
+                raise conflict("选中的记录中有其他人已接单的记录")
+            row.claimed_by_id, row.claimed_at, row.claim_withdrawn_at = p.id, now, None
+            action = "hikvision_incident_claim"
+        elif status == "unclaimed":
+            active = row.claimed_at is not None and row.claim_withdrawn_at is None
+            if active and not (manager or row.claimed_by_id == p.id):
+                raise forbidden("选中的记录中有其他人接单的记录")
+            if active:
+                row.claim_withdrawn_at = now
+            action = "hikvision_incident_withdraw"
+        elif status == "recovered":
+            if row.recovered_at is None:
+                row.recovery_confirmed_by_id, row.recovery_confirmed_at = p.id, now
+            action = "hikvision_incident_confirm_recovery"
+        elif status == "unrecovered":
+            if row.recovered_at is not None:
+                raise bad_request("选中的记录中有平台已确认恢复的记录")
+            row.recovery_confirmed_by_id = row.recovery_confirmed_at = None
+            action = "hikvision_incident_unconfirm_recovery"
+        else:
+            raise bad_request("不支持的巡检状态")
+        log_op(db, p.id, action, "hikvision_incident", row.id, ip=ip)
+    return {"updated": len(rows)}
+
+
 def _feed_status(feed, as_of):
     if feed is None:
         return "waiting"
