@@ -3,10 +3,12 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.core.db import get_db
 from app.core.deps import get_principal
 from app.core.response import ok
+from app.models import SysDepartment, SysUser
 from app.services import meeting_service as service
 
 router = APIRouter(prefix="/meetings", tags=["共享会议库"])
@@ -36,6 +38,14 @@ class MeetingPatch(BaseModel):
 @router.get("")
 def listing(q: str = "", limit: int = 50, p=Depends(get_principal), db=Depends(get_db)):
     return ok(service.listing(db, p, q, limit))
+
+
+@router.get("/options")
+def options(p=Depends(get_principal), db=Depends(get_db)):
+    return ok({"departments": [{"id": d.id, "name": d.name} for d in db.scalars(select(SysDepartment).order_by(SysDepartment.name))],
+               "users": [{"id": u.id, "name": u.name, "department_id": u.department_id,
+                           "department": u.department.name if u.department else ""}
+                          for u in db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False)).order_by(SysUser.name))]})
 
 
 @router.post("")
