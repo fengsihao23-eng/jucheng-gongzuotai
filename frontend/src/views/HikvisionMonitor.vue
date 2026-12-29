@@ -23,7 +23,7 @@
                 @click="browseDetails(metric.tab, metric.filter)">
           <span class="metric-label"><el-icon><component :is="metric.icon" /></el-icon>{{ metric.title }}</span>
           <span class="metric-value">{{ formatCount(metric.value) }} <small v-if="metric.value != null">{{ metric.unit }}</small></span>
-          <span class="metric-foot">{{ metric.note }}</span>
+          <span v-if="metric.note" class="metric-foot">{{ metric.note }}</span>
         </button>
       </section>
 
@@ -79,6 +79,10 @@
           </el-popover>
         </div>
         <div class="detail-controls">
+          <el-select v-model="deviceTypeFilter" aria-label="设备类型" @change="resetPage">
+            <el-option label="全部设备类型" value="" /><el-option label="摄像头" value="camera" />
+            <el-option label="录像机" value="recorder" /><el-option label="报警盒" value="alarm_box" />
+          </el-select>
           <el-select v-model="claimFilter" aria-label="接单状态" @change="resetPage">
             <el-option label="全部接单状态" value="" /><el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
           </el-select>
@@ -214,6 +218,7 @@ const summary = ref(null)
 const records = ref({ items: [], total: 0 })
 const tab = ref('all')
 const claimFilter = ref('')
+const deviceTypeFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
 const detailsPanel = ref(null)
@@ -247,14 +252,11 @@ const metricCards = computed(() => {
   const cameraRecorder = cameraParts.value.recorder || {}
   const recorder = encoderParts.value.recorder || {}
   const alarmBox = encoderParts.value.alarm_box || {}
-  const videoOffline = (camera.offline || 0) + (cameraRecorder.offline || 0)
-  const deviceOffline = (recorder.offline || 0) + (alarmBox.offline || 0)
-  const videoTotal = camera.total == null || cameraRecorder.total == null ? null : camera.total + cameraRecorder.total
-  const deviceTotal = recorder.total == null || alarmBox.total == null ? null : recorder.total + alarmBox.total
   return [
-    { kind: 'camera', title: '视频监控点离线', value: videoOffline, note: `摄像头 ${formatCount(camera.offline)} · 录像机 ${formatCount(cameraRecorder.offline)} · 巡检范围 ${formatCount(videoTotal)} 个`, icon: VideoCamera, unit: '个' },
-    { kind: 'encoder', title: '录像机设备离线', value: deviceOffline, note: `录像机 ${formatCount(recorder.offline)} · 报警盒 ${formatCount(alarmBox.offline)} · 巡检范围 ${formatCount(deviceTotal)} 个`, icon: Camera, unit: '个' },
-    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '硬盘未录制', icon: Bell, unit: '个' },
+    { kind: 'camera', title: '视频监控点离线', value: (camera.offline || 0) + (cameraRecorder.offline || 0), note: '', icon: VideoCamera, unit: '个' },
+    { kind: 'recorder', title: '录像机离线', value: recorder.offline, note: '', icon: Camera, unit: '个' },
+    { kind: 'alarm_box', title: '报警盒离线', value: alarmBox.offline, note: '', icon: Bell, unit: '个' },
+    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '', icon: Bell, unit: '个' },
     { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
   ]
 })
@@ -271,7 +273,8 @@ async function loadRecords() {
   recordsLoading.value = true
   detailError.value = ''
   try {
-    const data = await api.get(url + '/records', { category: 'all', claim: claimFilter.value || undefined, keyword: keyword.value,
+    const data = await api.get(url + '/records', { category: 'all', claim: claimFilter.value || undefined,
+      device_type: deviceTypeFilter.value || undefined, keyword: keyword.value,
       page: page.value, size: pageSize }, { signal: task.signal, silent: true })
     if (task.signal.aborted) return
     if (!data.items.length && page.value > 1) {
@@ -434,7 +437,7 @@ onUnmounted(() => {
 .patrol-header p, .participants > p { margin: 0; color: var(--jc-ink-3); }
 .actions, .detail-controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
-.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
 .metric { text-align: left; display: grid; gap: 13px; padding: 20px; color: #273a59; border: 1px solid #dce3ec;
   border-radius: 13px; background: #fff; cursor: pointer; font: inherit; transition: box-shadow .15s, border-color .15s; }
 .metric:hover { box-shadow: 0 3px 13px #20376117; border-color: #98aac4; }
@@ -502,7 +505,7 @@ onUnmounted(() => {
 .rules-content { color: var(--jc-ink-2, #45536a); font-size: 13px; line-height: 1.65; }
 .rules-content strong { color: var(--jc-ink, #1f2937); font-size: 14px; }
 .rules-content p { margin: 8px 0 0; }
-@media (max-width: 1080px) { .metric { padding: 15px; } .metrics { gap: 10px; } }
+@media (max-width: 1180px) { .metric { padding: 15px; } .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } }
 @media (max-width: 800px) {
   .charts { grid-template-columns: 1fr; }.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .patrol-header { align-items: start; flex-direction: column; }.patrol { gap: 15px; }

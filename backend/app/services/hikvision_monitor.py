@@ -444,7 +444,7 @@ def _incident_item(row, feeds, claim=None):
     }
 
 
-def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
+def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type=""):
     require_view(db, p)
     if school_scope.current(db) is None:
         return page_data([], 0, page, size)
@@ -470,6 +470,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
             continue
         if not _claim_matches(row, claim_status):
             continue
+        if device_type and device_subtype(row.kind, row.name) != device_type:
+            continue
         claim = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
         if row.recovered_at is not None:
             claim["can_claim"] = claim["can_withdraw"] = False
@@ -483,6 +485,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
             feed = feeds.get("unrecorded")
             if not claim_status and feed:
                 for row in feed.records:
+                    if device_type and device_type != "camera":
+                        continue
                     if keyword and not any(keyword in row[key].casefold()
                                            for key in ("name", "region", "asset_code", "ip")):
                         continue
@@ -501,6 +505,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status=""):
         items = []
         if feed:
             for row in feed.records:
+                if device_type and device_type != "camera":
+                    continue
                 if keyword and not any(keyword in row[key].casefold()
                                        for key in ("name", "region", "asset_code", "ip")):
                     continue
