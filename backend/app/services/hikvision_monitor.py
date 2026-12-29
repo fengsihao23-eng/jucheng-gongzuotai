@@ -476,12 +476,24 @@ def overview(db, p):
     regions = [{"name": region, **{kind: counts[kind] for kind in LABELS}}
                for region, counts in sorted(by_region.items(), key=lambda entry: (-sum(entry[1].values()), entry[0]))[:8]]
     history_count = db.scalar(select(func.count()).select_from(visible.subquery()))
+    workflow_status_counts = {
+        "ordered": 0, "un_ordered": 0, "claimed": 0, "unclaimed": 0,
+        "recovered": 0, "unrecovered": 0,
+    }
+    for row in db.scalars(visible):
+        ordered = row.ordered_at is not None
+        claimed = row.claimed_at is not None and row.claim_withdrawn_at is None
+        recovered = row.recovered_at is not None or row.recovery_confirmed_at is not None
+        workflow_status_counts["ordered" if ordered else "un_ordered"] += 1
+        workflow_status_counts["claimed" if claimed else "unclaimed"] += 1
+        workflow_status_counts["recovered" if recovered else "unrecovered"] += 1
     may_manage = can_manage(db, p)
     return {
         "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
         "camera_subtypes": feed_subtypes(feeds.get("camera"), "camera"),
         "encoder_subtypes": feed_subtypes(feeds.get("encoder"), "encoder"),
-        "regions": regions, "pending": pending, "history_count": history_count,
+        "regions": regions, "workflow_status_counts": workflow_status_counts,
+        "pending": pending, "history_count": history_count,
         "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
         "school_scope": {"file_name": scope.file_name, "installed": scope.installed, "synced_at": scope.synced_at} if scope else None,
         "can_manage": may_manage,
