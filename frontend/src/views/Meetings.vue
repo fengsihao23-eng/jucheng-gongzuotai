@@ -14,7 +14,7 @@
         </button>
       </Panel>
       <Panel v-if="selected" class="meeting-detail">
-        <div class="detail-head"><div><div class="eyebrow">{{ sourceLabel(selected.source) }} · {{ visibilityLabel(selected.visibility) }}</div><h2>{{ selected.title }}</h2></div><el-button v-if="selected.audio" link type="primary" @click="openFile(selected.audio.url)">打开录音</el-button></div>
+        <div class="detail-head"><div><div class="eyebrow">{{ sourceLabel(selected.source) }} · {{ visibilityLabel(selected.visibility) }}</div><h2>{{ selected.title }}</h2></div><el-button type="primary" :loading="analyzing" @click="analyze">AI 整理会议</el-button><el-button v-if="selected.audio" link type="primary" @click="openFile(selected.audio.url)">打开录音</el-button></div>
         <el-tabs v-model="tab">
           <el-tab-pane label="摘要" name="summary"><p class="body-text">{{ selected.summary || '暂无摘要' }}</p><h3>行动项</h3><el-empty v-if="!selected.action_items?.length" description="暂无行动项" :image-size="50" /><ul v-else class="action-list"><li v-for="(item, index) in selected.action_items" :key="index"><b>{{ item.title || item.content || item.text }}</b><span>{{ [item.owner, item.due_date].filter(Boolean).join(' · ') }}</span></li></ul></el-tab-pane>
           <el-tab-pane label="转写" name="transcript"><pre class="transcript">{{ selected.transcript || '暂无转写' }}</pre></el-tab-pane>
@@ -31,13 +31,14 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import api, { openFile } from '@/api/client'
-const rows = ref([]), selected = ref(null), loading = ref(false), query = ref(''), createOpen = ref(false), saving = ref(false), audio = ref(null), tab = ref('summary'), departments = ref([]), users = ref([])
+const rows = ref([]), selected = ref(null), loading = ref(false), query = ref(''), createOpen = ref(false), saving = ref(false), analyzing = ref(false), audio = ref(null), tab = ref('summary'), departments = ref([]), users = ref([])
 const form = reactive({ title: '', started_at: null, visibility: 'company', department_ids: [], member_ids: [], summary: '', transcript: '' })
 const visibilityLabel = value => ({ company: '全公司', department: '部门', selected: '指定成员' }[value] || value)
 const sourceLabel = value => ({ workbench: '工作台', anarlog_local: 'Anarlog 本机', wecom: '企业微信' }[value] || value)
 async function load() { loading.value = true; try { const r = await api.get('/meetings', { q: query.value }); rows.value = r.items || []; if (!selected.value && rows.value[0]) open(rows.value[0]) } finally { loading.value = false } }
 function open(row) { selected.value = row; tab.value = 'summary' }
 function openCreate() { Object.assign(form, { title: '', started_at: null, visibility: 'company', department_ids: [], member_ids: [], summary: '', transcript: '' }); audio.value = null; createOpen.value = true }
+async function analyze() { if (!selected.value || analyzing.value) return; analyzing.value = true; try { selected.value = await api.post(`/meetings/${selected.value.id}/analyze`); await load() } finally { analyzing.value = false } }
 async function save() { if (!form.title.trim()) return; saving.value = true; try { const row = await api.post('/meetings', { ...form, source: 'workbench' }); if (audio.value) await api.upload(`/meetings/${row.id}/audio`, audio.value); createOpen.value = false; await load(); selected.value = rows.value.find(item => item.id === row.id) || selected.value } finally { saving.value = false } }
 onMounted(async () => { await load(); try { const r = await api.get('/meetings/options'); departments.value = r.departments || []; users.value = r.users || [] } catch {} })
 </script>

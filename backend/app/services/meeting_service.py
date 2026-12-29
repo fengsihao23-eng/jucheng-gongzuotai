@@ -1,5 +1,6 @@
 """Shared meeting library with company, department and selected-member visibility."""
 from pathlib import Path
+import json
 
 from sqlalchemy import select
 
@@ -98,5 +99,38 @@ def attach_audio(db, p, meeting_id, payload, filename, content_type):
     row.audio_file_id = audio.id
     row.status = "uploaded"
     row.revision += 1
+    db.flush()
+    return row
+
+
+def analyze(db, p, meeting_id):
+    row = get(db, p, meeting_id, lock=True)
+    if not row.transcript.strip() and not row.summary.strip():
+        raise bad_request("请先上传录音或填写转写正文，再进行 AI 整理")
+    from app.integration import llm
+    if not llm.enabled():
+        raise bad_request("当前工作台尚未配置可用的 AI 模型")
+    prompt = json.dumps({"title": row.title, "transcript": row.transcript[:500000],
+                         "existing_summary": row.summary[:100000]}, ensure_ascii=False)
+    system = ("你是企业会议分析助手。只基于提供的会议内容，输出 JSON 对象。"
+              "字段必须包含 summary（结构化中文摘要，包含背景、结论和关键讨论）、"
+              "decisions（字符串数组）、action_items（对象数组，每项含 title、owner、due_date、priority）、"
+              "risks（字符串数组）、keywords（字符串数组）。不要编造不存在的负责人、日期或结论，未知留空。")
+    raw = llm.complete(system, prompt, temperature=0.1, max_tokens=6000, timeout_seconds=90, json_mode=True)
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        raise bad_request("AI 返回格式无法解析，请稍后重试") from None
+    if not isinstance(parsed, dict):
+        raise bad_request("AI 返回格式无法解析，请稍后重试")
+    row.summary = str(parsed.get("summary") or row.summary).strip()[:100000]
+    items = parsed.get("action_items") if isinstance(parsed.get("action_items"), list) else []
+    row.action_items = [item for item in items if isinstance(item, dict)][:200]
+    row.metadata_json = {**(row.metadata_json or {}), "ai_analysis": {
+        "decisions": parsed.get("decisions") if isinstance(parsed.get("decisions"), list) else [],
+        "risks": parsed.get("risks") if isinstance(parsed.get("risks"), list) else [],
+        "keywords": parsed.get("keywords") if isinstance(parsed.get("keywords"), list) else [],
+    }}
+    row.status, row.revision = "ready", row.revision + 1
     db.flush()
     return row

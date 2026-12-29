@@ -74,3 +74,10 @@ def audio(meeting_id: int, file: UploadFile = File(...), p=Depends(get_principal
                                file.content_type or "application/octet-stream")
     db.commit()
     return ok(service.view(db, row))
+
+
+@router.post("/{meeting_id}/analyze")
+def analyze(meeting_id: int, p=Depends(get_principal), db=Depends(get_db)):
+    row = service.analyze(db, p, meeting_id)
+    db.commit()
+    return ok(service.view(db, row))
