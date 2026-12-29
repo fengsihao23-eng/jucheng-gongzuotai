@@ -49,6 +49,7 @@ drain() {
     return 1
 }
 restore_gateway() {
+    normalize_static_permissions
     docker exec "$gateway" sh -eu -c '
       cd /etc/nginx
       cp "$1.original" "$1.next"
@@ -61,6 +62,15 @@ finish_bridge() {
     docker stop -t 90 "$bridge" >/dev/null
     docker rm "$bridge" >/dev/null
     docker exec "$gateway" sh -c 'cd /etc/nginx && rm -f "$1.original" "$1.site" "$1.next"' sh "$stamp"
+}
+normalize_static_permissions() {
+    # Candidate releases can arrive through a root-owned staging directory.
+    # Keep the static tree readable by the nginx worker before any gateway
+    # reload, otherwise a valid release becomes a site-wide 403.
+    [[ -d /opt/jucheng/frontend/dist ]] || return 0
+    chmod 755 /opt/jucheng/frontend /opt/jucheng/frontend/dist
+    find /opt/jucheng/frontend/dist -type d -exec chmod 755 {} +
+    find /opt/jucheng/frontend/dist -type f -exec chmod 644 {} +
 }
 set_revision() {
     python3 - "$1" <<'PY'
@@ -92,6 +102,7 @@ on_exit() {
     exit "$rc"
 }
 trap on_exit EXIT
+normalize_static_permissions
 health "$api" "$old"
 docker top "$gateway" -eo pid,args >/dev/null
 wait_gateway "$old" main
