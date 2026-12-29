@@ -225,6 +225,19 @@
                   </div>
                 </template>
 
+                <template v-else-if="active.key === 'anarlog'">
+                  <div class="scope-note">Anarlog 通过本机 CLI/MCP 接入。正式服务器不会读取员工电脑里的会议库。</div>
+                  <ol class="setup-steps">
+                    <li>在本机 Anarlog 桌面端安装 CLI &amp; MCP。</li>
+                    <li>启动本机小聚，并确认 `anarlog --json doctor` 可运行。</li>
+                    <li>在对话中说“检查我的 Anarlog 本地连接”或直接查找会议。</li>
+                  </ol>
+                  <div class="connection-result" :class="active.state === 'ready' ? 'success' : 'failure'" role="status">
+                    <b>{{ active.state_label }}</b>
+                    <p>会议读取、转写分页和行动项都只走本机数据。摘要修改只暂存提案，必须回到 Anarlog 桌面端审核。</p>
+                  </div>
+                  <el-button type="primary" @click="input = '检查我的 Anarlog 本地连接'; manualMode = false; focusInput()">检查本地连接</el-button>
+                </template>
                 <template v-else>
                   <div v-if="!active.can_configure" class="scope-note">你可以查看说明。企业级凭证配置与连接检测，请由平台管理员登录后完成。</div>
                   <template v-else>

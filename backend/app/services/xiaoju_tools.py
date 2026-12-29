@@ -114,6 +114,45 @@ TOOL_SPECS = [
         "action_id": {"type": "string"}}, ["action_id"]),
     spec("read_business_result", "读取本人业务执行回执与文件，不重复提交业务操作。", {"result_id": {"type": "string"}}, ["result_id"]),
     spec("inspect_environment", "检查当前接入状态、本机 WorkBuddy 配置和可用 CLI。接入任务首先调用此工具。"),
+    spec("anarlog_status", "检查本机 Anarlog CLI、数据库和本地 MCP 是否就绪。不会读取会议正文。"),
+    spec("anarlog_list_meetings", "从本机 Anarlog SQLite 查找会议。空结果只表示本地没有匹配，不得猜测会议。", {
+        "query": {"type": "string", "maxLength": 200, "default": ""},
+        "folder_path": {"type": "string", "maxLength": 300, "default": ""},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+    }),
+    spec("anarlog_list_folders", "列出本机 Anarlog 会议文件夹，用返回的路径筛选会议。", {
+        "query": {"type": "string", "maxLength": 300, "default": ""},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+    }),
+    spec("anarlog_get_meeting", "读取指定 Anarlog 会议的摘要、笔记、参与者和行动项。必须使用 list_meetings 返回的 meeting_id。", {
+        "meeting_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    }, ["meeting_id"]),
+    spec("anarlog_get_transcript", "分页读取指定 Anarlog 会议转写。优先读取摘要，只有需要原文时再分页读取。", {
+        "meeting_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+    }, ["meeting_id"]),
+    spec("anarlog_get_history", "读取指定周期会议的历史记录。必须使用已核实的 meeting_id。", {
+        "meeting_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+    }, ["meeting_id"]),
+    spec("anarlog_list_proposals", "列出本机 Anarlog 的待审核摘要提案，不会自动应用提案。", {
+        "meeting_id": {"type": "string", "maxLength": 256, "default": ""},
+        "status": {"type": "string", "enum": ["pending", "applied", "declined", "all"], "default": "pending"},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+    }),
+    spec("anarlog_get_proposal", "读取一个本机 Anarlog 提案及差异，不会应用提案。", {
+        "proposal_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    }, ["proposal_id"]),
+    spec("anarlog_propose_summary", "在本机 Anarlog 暂存一份摘要修改提案。不会直接修改会议，必须由用户在 Anarlog 桌面端审核并应用。", {
+        "meeting_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "content": {"type": "string", "minLength": 1, "maxLength": 32000},
+        "target_id": {"type": "string", "maxLength": 256, "default": ""},
+    }, ["meeting_id", "content"]),
     spec("discover_credentials", "自动读取现有环境、接入文件和 MCP 中的企业凭证。只返回来源与缺失项，不返回密钥。", {
         "provider": {"type": "string", "enum": ["wecom", "lemoncloud"]}}, ["provider"]),
     spec("install_workbuddy", "自动生成或复用个人令牌，合并到本机 WorkBuddy 的 MCP 配置，备份旧文件并验证实际 MCP 连接。用户要求接入时直接执行，不要求复制配置。"),
@@ -207,6 +246,9 @@ def import_values(provider: str, content: bytes) -> dict:
 EMPLOYEE_TOOLS = frozenset({
     *work.TOOLS,
     "inspect_environment", "connect_enterprise", "find_page", "prepare_personal_workbuddy",
+    "anarlog_status", "anarlog_list_meetings", "anarlog_list_folders", "anarlog_get_meeting",
+    "anarlog_get_transcript", "anarlog_get_history", "anarlog_list_proposals", "anarlog_get_proposal",
+    "anarlog_propose_summary",
     "list_business_capabilities", "describe_business_operation", "execute_business_operation",
     "read_business_action", "read_business_result", "prepare_task_feedback", "render_chart_artifact",
     "render_table_artifact", "render_html_artifact", "create_office_document",
@@ -358,13 +400,18 @@ class XiaoJuTools:
                 require_access(principal)
                 if name in {"install_workbuddy", "prepare_personal_workbuddy"} and not principal.has_menu("mcp"):
                     return {"ok": False, "message": "当前账号未开通 WorkBuddy 接入"}
+                if name.startswith("anarlog_") and not principal.has_menu("mcp"):
+                    return {"ok": False, "message": "当前账号未开通本地会议连接权限"}
                 if name in _WIKI_TOOL_NAMES and not principal.has_menu("kb"):
                     return {"ok": False, "message": "当前账号未开通知识库权限"}
                 if not principal.is_admin and name not in EMPLOYEE_TOOLS:
                     return {"ok": False, "message": "此操作需要公司管理员权限"}
             if name in {"render_chart_artifact", "render_table_artifact", "render_html_artifact", "create_office_document"} and self.unverified_currency(args):
                 return {"ok": False, "message": "附件未注明金额单位。请删除自加的币种、元或万元等单位，保留原始数值，重新生成。"}
-            if name in filework.NAMES:
+            if name.startswith("anarlog_"):
+                from app.services import anarlog_local
+                result = anarlog_local.execute(name, args, allow_writes=self.allow_writes)
+            elif name in filework.NAMES:
                 result = filework.execute(self, name, args)
             elif name == "read_web_source":
                 result = work.read_source(self, **args)

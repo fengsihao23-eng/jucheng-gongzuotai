@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     assistant_sandbox_timeout_seconds: int = 90
     # Optional override for deployments that install the official CLI separately.
     wecom_cli_bin: str = ""
+    # Optional local Anarlog CLI path. The binary is used only when host access
+    # is explicitly enabled for a local Xiaoju instance.
+    anarlog_bin: str = ""
 
     mcp_server_name: str = "jucheng-portal"
     mcp_rate_limit_per_min: int = 60

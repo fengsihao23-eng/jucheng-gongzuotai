@@ -21,6 +21,8 @@ PROVIDERS = {
               "docs": "https://developer.work.weixin.qq.com/document/path/91039"},
     "lemoncloud": {"name": "柠檬云", "summary": "验证开放平台授权，准备账套与财务数据对接", "path": "/finance-data",
                    "docs": "https://open.ningmengyun.com/"},
+    "anarlog": {"name": "Anarlog 本地会议", "summary": "从本机 Anarlog 读取会议摘要、转写、参与者和行动项", "path": "/workbuddy",
+                 "docs": "https://docs.anarlog.so/agents/mcp"},
 }
 FIELDS = {
     "wecom": [
@@ -45,7 +47,7 @@ def catalog(db, p: Principal) -> dict:
     from app.services.xiaoju_business_catalog import available
     connectors = []
     for key, info in PROVIDERS.items():
-        if key == "workbuddy" and not p.has_menu("mcp"):
+        if key in {"workbuddy", "anarlog"} and not p.has_menu("mcp"):
             continue
         fields = []
         for name, label, secret, hint in FIELDS.get(key, []):
@@ -57,6 +59,12 @@ def catalog(db, p: Principal) -> dict:
         mode = settings.source_mode(key) if key != "workbuddy" else "mcp"
         if key == "workbuddy":
             state, label = ("client_pending", "待客户端导入") if p.user.access_token else ("not_configured", "待生成配置")
+        elif key == "anarlog":
+            from app.services.anarlog_local import status as anarlog_status
+            local = anarlog_status()
+            mode = "local"
+            state = "ready" if local.get("available") else "local_unavailable"
+            label = "本机 Anarlog 已就绪" if local.get("available") else local.get("message", "本机不可用")
         elif key == "lemoncloud" and settings.environment == "prod":
             from app.integration.lemoncloud import connection_status
             status = connection_status()
@@ -106,7 +114,8 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
     providers = []
     for key, aliases in {"workbuddy": ("workbuddy", "work buddy", "workbudy", "腾讯助手"),
                          "wecom": ("企业微信", "企微", "wecom"),
-                         "lemoncloud": ("柠檬", "lemon", "nmy")}.items():
+                         "lemoncloud": ("柠檬", "lemon", "nmy"),
+                         "anarlog": ("anarlog", "会议记录", "会议纪要")}.items():
         if any(alias in text for alias in aliases):
             providers.append(key)
     status = any(x in text for x in ("接入情况", "接入状态", "所有连接", "全部连接", "哪些接入", "检查连接", "全部接入", "都接入"))
@@ -146,8 +155,10 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
                 parts.append("WorkBuddy：我可以生成个人连接配置并检查 MCP 工具发现。生成后复制到 WorkBuddy 的 MCP 配置中；客户端导入后的连接状态需在 WorkBuddy 查看。")
             elif key == "wecom":
                 parts.append("企业微信：填写企业自建应用凭证后，我会检查授权与应用 ID，验证通过再保存并启用。随后把回调地址和回调密钥填入企业微信后台，完成 URL 验证及可信域名设置。")
-            else:
+            elif key == "lemoncloud":
                 parts.append("柠檬云：我可以验证财税开放平台 App ID / App Secret 并保存。现有财务同步适配器还需要按实际账套接口联调，因此此步骤保留演示模式；应用授权通过不代表财务数据已经同步。")
+            else:
+                parts.append("Anarlog：小聚可以在启用本机执行环境后读取本机会议摘要、转写和行动项。正式服务器不读取员工电脑，修改只暂存本地提案并由 Anarlog 桌面端审核。")
         if not p.is_admin and any(x != "workbuddy" for x in providers):
             parts.append("企业级配置需要平台管理员提交。你可以先查看接入说明，或生成自己的 WorkBuddy 配置。")
         return {"message": "\n\n".join(parts), "providers": providers, "links": [], "intent": "status" if status else "connect"}

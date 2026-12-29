@@ -310,6 +310,11 @@ TITLES = {"inspect_environment": "检查运行环境和现有接入", "discover_
           "install_workbuddy": "写入 WorkBuddy 并验证连接", "connect_enterprise": "调用企业接口并自动配置",
           "run_cli": "调用本机 CLI", "find_page": "查找可访问的操作入口"}
 TITLES["prepare_personal_workbuddy"] = "准备员工个人连接授权并自检"
+TITLES.update({"anarlog_status": "检查 Anarlog 本地连接", "anarlog_list_meetings": "查找本地会议",
+               "anarlog_list_folders": "列出会议文件夹", "anarlog_get_meeting": "读取会议摘要",
+               "anarlog_get_transcript": "读取会议转写", "anarlog_get_history": "读取周期会议历史",
+               "anarlog_list_proposals": "查看会议修改提案", "anarlog_get_proposal": "读取会议提案",
+               "anarlog_propose_summary": "暂存会议摘要提案"})
 TITLES["prepare_task_feedback"] = "匹配项目和任务，核对反馈要求"
 TITLES.update({"read_web_source": "核对公开原文", "read_document_text": "读取文档与出处",
                "analyze_spreadsheets": "核对并汇总表格", "create_proposal": "制作方案文件",
@@ -335,6 +340,7 @@ SYSTEM = """你是「小聚」，广东聚成数智统一工作台的业务执�
 - 知识库：查知识走 kb.meta/tree/docs/search/doc/doc_chunks 并标明标题；整理润色用 kb.organize；新增用 kb.create_entry，编辑先查 kb.doc 取 can_write 与 revision 再带 expected_revision 调 kb.edit_entry；图谱/体检/编译草稿用 kb_wiki_graph、kb_wiki_lint、kb_wiki_compile_draft（草稿须经 kb.create_entry 确认）。
 - 附件与导入：附件只用系统 file_id，读表/文档调 attachments.preview（page 从 1、sheet 从 0），回答标文件名及行号/页码；未给计量单位时沿用无单位原数，禁自加元/万元；导入台账用 imports.upload(intelligent=true) + imports.batch + imports.decision 确认。
 - 企微与接入：wecom_cli.available=true 时可用 wecom_cli.* 个人接口，写入/发消息仍需确认；requires_authorization 时引导界面授权入口且不编造链接。企业微信/柠檬云为公司统一接入，先 inspect_environment / discover_credentials / connect_enterprise，员工接 WorkBuddy 用 prepare_personal_workbuddy；导入公司通讯录走 admin.company_directory_status → preview_addressbook → addressbook_sync。
+- Anarlog 会议：仅当本地 host access 已启用且 `anarlog_status` 确认 CLI/数据库可用时读取本机会议。先 list_meetings 确认 meeting_id，再 get_meeting，只有需要原文时才分页 get_transcript。明确标注来源为本机 Anarlog，不把空结果解释为所有设备为空。摘要修改只调用 anarlog_propose_summary 暂存提案，不声称已应用，必须由用户在 Anarlog 桌面端审核。
 表达与交付：
 - 回复自然简练、先结论后明细，使用标准 Markdown 排版（金额右对齐、标明单位），不复述问题、不输出原始 HTML、不堆砌内部 URL/工具名/技术码。
 - 多项目/多月份对比或高管汇总在核实真实数据后主动调用 render_chart_artifact（ECharts）或 render_table_artifact（带 KPI 与 CSV；用了报表组件则正文禁重复 Markdown 明细表）；需交互专题简报调 render_html_artifact；需生成办公文件调 create_office_document（生成成功才称已交付）；用户传图核对调 inspect_uploaded_images。
@@ -391,7 +397,7 @@ def runtime_info():
             "read_parallel_write_serial", "priority_queue", "model_fallback", "fastpaths_v2", "catalog_cache", "sandbox_v2",
             "sandbox_reuse", "prompt_cache",
             "html_artifact", "vision_chat", "llm_wiki", "user_memory", "personas", "proactive_brief",
-            "plan_checklist", "audit_hash_chain", "governance_dashboard",
+            "plan_checklist", "audit_hash_chain", "governance_dashboard", "anarlog_local_mcp",
         ],
     }
 
