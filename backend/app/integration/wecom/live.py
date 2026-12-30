@@ -146,10 +146,76 @@ class LiveWeCom:
                                 "url": content.url or settings.public_base_url, "btntxt": "查看详情"}
         elif content.msg_type == "markdown":
             link = f"\n[查看详情]({content.url})" if content.url else ""
-            body["markdown"] = {"content": f"**{content.title}**\n{content.content}{link}"}
+            prefix = f"**{content.title}**\n" if content.title else ""
+            body["markdown"] = {"content": f"{prefix}{content.content}{link}"}
         else:
-            body["text"] = {"content": f"{content.title}\n{content.content}"}
+            prefix = f"{content.title}\n" if content.title else ""
+            body["text"] = {"content": f"{prefix}{content.content}"}
         try:
+            r = self._call("POST", "/cgi-bin/message/send", json=body)
+        except WeComApiError as e:
+            return SendResult(False, error=str(e))
+        invalid = [u for u in (r.get("invaliduser") or "").split("|") if u]
+        return SendResult(True, r.get("msgid"), invalid)
+
+    MAX_UPLOAD_FILE = 20 * 1024 * 1024
+
+    def upload_media(self, filename: str, data: bytes, media_type: str = "file") -> str:
+        """上传应用临时素材（type=file 上限 20MB，3 天有效），返回 media_id。
+
+        企业微信接口对 RFC 2231 的 filename*=utf-8'' 兼容性不稳定，直接按企微规范
+        构造 UTF-8 filename + filelength 的 multipart 报文，确保中文文件名正常显示。
+        """
+        import mimetypes
+        import uuid
+        if not data:
+            raise WeComApiError(-2, "上传文件不能为空")
+        if len(data) > self.MAX_UPLOAD_FILE:
+            raise WeComApiError(-2, f"文件超过企业微信应用 20MB 上限（{len(data) / 1024 / 1024:.1f}MB）")
+        safe_name = filename.replace('"', "_").replace("\r", "").replace("\n", "")
+        ctype = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        boundary = "----juchengwecom" + uuid.uuid4().hex
+        body = b"".join([
+            f"--{boundary}\r\n".encode("utf-8"),
+            (f'Content-Disposition: form-data; name="media"; filename="{safe_name}"; '
+             f'filelength={len(data)}\r\n').encode("utf-8"),
+            f"Content-Type: {ctype}\r\n\r\n".encode("utf-8"),
+            data,
+            f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ])
+        code, r = 0, {}
+        for attempt in range(3):
+            token = self._access_token(refresh=code in (40014, 42001))
+            r = self.http.post(
+                "/cgi-bin/media/upload",
+                params={"access_token": token, "type": media_type},
+                content=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                timeout=60,
+            ).json()
+            code = r.get("errcode", 0)
+            if code == 0 and r.get("media_id"):
+                return str(r["media_id"])
+            if code in (40014, 42001):
+                continue
+            if code in (45009, 45033, -1):
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise WeComApiError(code, r.get("errmsg", "上传临时素材失败"))
+        raise WeComApiError(code, r.get("errmsg", "上传临时素材重试仍失败"))
+
+    def send_app_file(self, user_ids: list[str], filename: str, data: bytes) -> SendResult:
+        """通过自建应用给指定成员发送文件消息。"""
+        if not user_ids:
+            return SendResult(True)
+        try:
+            media_id = self.upload_media(filename, data, media_type="file")
+            body = {
+                "touser": "|".join(user_ids),
+                "msgtype": "file",
+                "agentid": settings.wecom_agent_id,
+                "file": {"media_id": media_id},
+            }
             r = self._call("POST", "/cgi-bin/message/send", json=body)
         except WeComApiError as e:
             return SendResult(False, error=str(e))

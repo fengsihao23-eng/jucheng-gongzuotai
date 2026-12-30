@@ -92,13 +92,15 @@ def _extract_text_and_finish(body: dict) -> tuple[str | None, str | None]:
 
 
 def complete(system: str, user: str, temperature: float = 0.3, max_tokens: int | None = None,
-             timeout_seconds: float = TIMEOUT_SECONDS, json_mode: bool = False) -> str | None:
+             timeout_seconds: float = TIMEOUT_SECONDS, json_mode: bool = False,
+             model: str | None = None) -> str | None:
     """单轮补全（自动兼容 OpenAI Chat Completions 与 Anthropic Messages）。返回模型文本；失败 → None。"""
-    if not enabled():
+    resolved_model = (model or settings.llm_model or "").strip()
+    if not (settings.llm_api_key and settings.llm_base_url and resolved_model):
         return None
     if _use_anthropic():
         payload: dict = {
-            "model": settings.llm_model,
+            "model": resolved_model,
             "system": system,
             "messages": [{"role": "user", "content": user}],
             "max_tokens": max_tokens or 4096,
@@ -109,7 +111,7 @@ def complete(system: str, user: str, temperature: float = 0.3, max_tokens: int |
             payload["system"] = (system or "") + "\n请严格仅输出合法 JSON 对象，不要包含 Markdown 代码围栏或额外说明。"
     else:
         payload = {
-            "model": settings.llm_model,
+            "model": resolved_model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": temperature,
             "stream": False,
@@ -127,7 +129,7 @@ def complete(system: str, user: str, temperature: float = 0.3, max_tokens: int |
         r.raise_for_status()
         text, _ = _extract_text_and_finish(r.json())
         log.info("llm ok model=%s proto=%s cost=%.0fms",
-                 settings.llm_model, "anthropic" if _use_anthropic() else "openai", (time.perf_counter() - t0) * 1000)
+                 resolved_model, "anthropic" if _use_anthropic() else "openai", (time.perf_counter() - t0) * 1000)
         return text
     except Exception as exc:  # noqa: BLE001  任何失败都交给规则兜底
         log.warning("llm failed: %s (%.0fms)", exc.__class__.__name__, (time.perf_counter() - t0) * 1000)

@@ -145,8 +145,9 @@
                 <span v-else class="jc-muted">尚未执行</span>
               </template>
             </el-table-column>
-            <el-table-column width="150" align="center">
+            <el-table-column width="220" align="center">
               <template #default="{ row }">
+                <el-button v-if="row.name === 'yangjiang_gpcg_daily'" link type="primary" @click="openGpcgConfig">推送配置</el-button>
                 <el-button link type="primary" :loading="running === row.name" @click="runJob(row)">立即执行</el-button>
                 <el-button link @click="showLogs(row.name)">日志</el-button>
               </template>
@@ -275,6 +276,48 @@
       <template #footer><el-button :disabled="roleSaving" @click="roleDlg = false">取消</el-button><el-button type="primary" :loading="roleSaving" @click="saveRole">保存</el-button></template>
     </el-dialog>
 
+    <el-dialog v-model="gpcgDlg" title="阳江政府采购日报 · 推送与模型配置" width="min(680px, 95vw)" :close-on-click-modal="!gpcgSaving">
+      <el-form v-loading="gpcgLoading" label-width="115px" :disabled="gpcgSaving">
+        <el-form-item label="AI 推理模型">
+          <el-input v-model="gpcgForm.llm_model" placeholder="默认 deepseek-v4.1-flash-1214" />
+          <div class="jc-muted jc-small">用于为有效项目生成 Excel 备注推荐理由（复用小聚大模型网关）。</div>
+        </el-form-item>
+        <el-form-item label="推送渠道开关">
+          <div class="jc-row" style="gap: 18px; flex-wrap: wrap">
+            <el-checkbox v-model="gpcgForm.group_enabled">推送到企业微信群机器人</el-checkbox>
+            <el-checkbox v-model="gpcgForm.workbench_enabled">推送到聚成工作台（选人）</el-checkbox>
+            <el-checkbox v-model="gpcgForm.push_excel">附带当月《招标信息汇总.xlsx》</el-checkbox>
+          </div>
+        </el-form-item>
+        <el-form-item label="工作台选人名单">
+          <el-select v-model="gpcgForm.recipient_user_ids" multiple filterable collapse-tags-tooltip placeholder="请选择接收日报与 Excel 的员工" style="width: 100%">
+            <el-option v-for="u in gpcgCandidates" :key="u.id" :value="u.id" :label="u.dept_name ? `${u.name}（${u.dept_name}）` : u.name">
+              <span>{{ u.name }}</span>
+              <span class="jc-muted jc-small" style="margin-left: 8px">{{ u.dept_name || u.userid }}</span>
+            </el-option>
+          </el-select>
+          <div class="jc-muted jc-small">已选 {{ gpcgForm.recipient_user_ids.length }} 人，将通过「聚成工作台」自建应用接收日报正文与月表附件。</div>
+        </el-form-item>
+        <el-form-item label="群机器人列表">
+          <div style="width: 100%">
+            <div v-for="(g, idx) in gpcgForm.groups" :key="g.id || idx" class="gpcg-group-row">
+              <el-switch v-model="g.enabled" size="small" />
+              <el-input v-model="g.name" placeholder="群名称（如：社会投标项目群）" size="small" style="width: 170px" />
+              <el-input v-model="g.key" type="password" show-password autocomplete="off" size="small" style="flex: 1"
+                        :placeholder="g.key_hint ? `已配置（${g.key_hint}）；留空沿用原 key` : '粘贴 Webhook URL 末尾 key='" />
+              <el-button link type="danger" size="small" @click="gpcgForm.groups.splice(idx, 1)">删除</el-button>
+            </div>
+            <el-button size="small" plain @click="gpcgForm.groups.push({ id: '', name: '', key: '', key_hint: '', enabled: true })">+ 添加群机器人</el-button>
+            <div class="jc-muted jc-small" style="margin-top: 4px">Webhook key 仅存于服务器受限文件（0600），不会进入数据库或操作审计。</div>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="gpcgSaving" @click="gpcgDlg = false">取消</el-button>
+        <el-button type="primary" :loading="gpcgSaving" @click="saveGpcgConfig">保存配置</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="logDlg" title="执行日志" size="640px">
       <el-timeline>
         <el-timeline-item v-for="l in logs" :key="l.id" :timestamp="datetime(l.run_at)" :type="l.status === 'success' ? 'success' : l.status === 'failed' ? 'danger' : l.status === 'partial' ? 'warning' : 'info'">
@@ -400,6 +443,18 @@ const editableRoleButtons = computed(() => Object.fromEntries(Object.entries(rol
   key !== '*' && key !== 'operations:view_all' && (roleForm.value.code !== 'ADMIN-01' || key === 'record:delete'))))
 const logDlg = ref(false)
 const logs = ref([])
+const gpcgDlg = ref(false)
+const gpcgLoading = ref(false)
+const gpcgSaving = ref(false)
+const gpcgCandidates = ref([])
+const gpcgForm = reactive({
+  group_enabled: true,
+  workbench_enabled: true,
+  push_excel: true,
+  llm_model: 'deepseek-v4.1-flash-1214',
+  recipient_user_ids: [],
+  groups: [],
+})
 
 const dictTypes = computed(() => dicts.value.reduce((m, d) => ((m[d.dict_type] = (m[d.dict_type] || 0) + 1), m), {}))
 const preview = (v) => { const s = typeof v === 'string' ? v : JSON.stringify(v); return s && s.length > 160 ? s.slice(0, 160) + '…' : s }
@@ -504,6 +559,40 @@ async function runJob(row) {
   } finally { running.value = '' }
 }
 async function showLogs(name) { logs.value = (await api.get('/admin/job-logs', { name, page_size: 30 })).items; logDlg.value = true }
+async function openGpcgConfig() {
+  gpcgDlg.value = true
+  gpcgLoading.value = true
+  try {
+    const data = await api.get('/admin/gpcg/config')
+    gpcgForm.group_enabled = !!data.group_enabled
+    gpcgForm.workbench_enabled = !!data.workbench_enabled
+    gpcgForm.push_excel = !!data.push_excel
+    gpcgForm.llm_model = data.llm_model || 'deepseek-v4.1-flash-1214'
+    gpcgForm.recipient_user_ids = [...(data.recipient_user_ids || [])]
+    gpcgForm.groups = (data.groups || []).map((g) => ({ id: g.id, name: g.name, key: '', key_hint: g.key_hint, enabled: !!g.enabled }))
+    gpcgCandidates.value = data.candidates || []
+  } finally { gpcgLoading.value = false }
+}
+async function saveGpcgConfig() {
+  if (gpcgSaving.value) return
+  for (const g of gpcgForm.groups) {
+    if (!g.name?.trim()) return ElMessage.warning('请填写群名称')
+    if (!g.id && !g.key?.trim()) return ElMessage.warning(`请填写「${g.name}」的 Webhook key`)
+  }
+  gpcgSaving.value = true
+  try {
+    await api.put('/admin/gpcg/config', {
+      group_enabled: gpcgForm.group_enabled,
+      workbench_enabled: gpcgForm.workbench_enabled,
+      push_excel: gpcgForm.push_excel,
+      llm_model: gpcgForm.llm_model.trim() || 'deepseek-v4.1-flash-1214',
+      recipient_user_ids: gpcgForm.recipient_user_ids,
+      groups: gpcgForm.groups.map((g) => ({ id: g.id || null, name: g.name.trim(), key: (g.key || '').trim(), enabled: !!g.enabled })),
+    })
+    gpcgDlg.value = false
+    ElMessage.success('阳江政采推送配置已保存')
+  } finally { gpcgSaving.value = false }
+}
 async function retry(row) {
   const r = await api.post(`/admin/approvals/${row.sp_no}/retry`)
   r.dispatch_status === 1 ? ElMessage.success(`登记成功：${r.dispatch_target}`) : ElMessage.error(r.error || '仍未成功')
@@ -614,4 +703,5 @@ onMounted(() => { loaders[tab.value]?.(); api.get('/admin/addressbook/status').t
 .err { white-space: pre-wrap; font-size: 11px; color: var(--jc-down); background: var(--jc-down-bg); padding: 8px; border-radius: 4px; max-height: 200px; overflow: auto; }
 .menu-row { display: flex; gap: 16px; flex-wrap: wrap; }
 .menu-btn { padding: 6px 10px; border: 1px solid var(--jc-line); border-radius: var(--jc-radius); background: var(--jc-surface-2); }
+.gpcg-group-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 </style>

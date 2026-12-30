@@ -1,0 +1,108 @@
+# ============ 站点配置（2026-10 实测固化，勿随意改动）============
+site:
+  base_url: "https://gdgpo.czt.gd.gov.cn"
+  # 列表接口：注意路径中没有 /gateway 前缀（实测有效）
+  list_api: "/gpcms/rest/web/v2/info/selectInfoForIndex"
+  # 详情接口：返回 JSON，正文在 data.content（HTML）
+  detail_api: "/gpcms/rest/web/v2/info/getInfoById"
+  # 人工查看公告用的链接模板
+  human_url: "/maincms-web/articleGd?type=article&id={id}"
+  site_id: "cd64e06a-21a7-4620-aebc-0576bab7e07a"
+  # 两个 channel 逗号拼接：采购项目信息 + 采购计划模板
+  channel: "fca71be5-fc0c-45db-96af-f513e9abda9d,95ff31f3-a1af-4bc4-b1a2-54c894476193"
+  purchase_manner: "!9"        # !9 = 排除"其他"采购方式
+  page_size: 100                # currPage 正常翻页
+  max_pages: 50
+  request_interval: [0.4, 1.0]  # 请求间隔抖动（秒），保持低频访问
+  tls_verify: true              # 证书校验；遇 SSL 报错会自动降级一次并告警
+  # 忽略环境变量里的 HTTP_PROXY/HTTPS_PROXY（默认 true）。
+  # 原因：WorkBuddy / 定时任务从 shell 启动会继承 ~/.zshrc 的代理设置，
+  #       若该代理（如 127.0.0.1:26800 的 VPN 客户端）未运行，采集会集体
+  #       ECONNREFUSED；政采站点本身可直连，故默认绕开。需要走代理时改 false。
+  bypass_env_proxy: true
+  # 阳江市下辖区划：接口按 level-3 逐个查询，441700 返回 0 条，市本级为 441701
+  regions:
+    "441701": "阳江市市本级"
+    "441702": "江城区"
+    "441723": "阳东区"
+    "441781": "阳春市"
+    "441721": "阳西县"
+    "441705000": "海陵岛经济开发试验区"
+    "441743": "阳江高新技术产业开发区"
+  # 三类公告；noticeType 支持前缀匹配（00101 会命中 001011/001012…）
+  notice_types:
+    "采购公告": "00101"
+    "采购需求": "001059"
+    "采购中标（成交）结果公告": "00102"
+
+# ============ 过滤规则 ============
+filter:
+  # F1：已按上表 7 个区划码精确查询，故默认不做标题关键字校验（留空即关闭）
+  #     注意：区县名为"阳春市/阳西县/江城区"等，正文里并不含"阳江"二字，切勿在此填"阳江"
+  region_keyword: ""
+  # F3：代理机构关键字过滤。
+  #   2026-10-16 业务侧确认「放开」。实测（10-09~10-16 一周真实数据）该条件会刷掉
+  #   87% 的采购需求、77% 的采购公告，且被刷掉的都是阳江本地项目，与业务真正关心的
+  #   "采购公告 / 采购需求两个节点"直接冲突，故关闭。
+  #   如需恢复"只看交易中心代理的项目"，把 agency_required 改回 true 即可（关键字保留）。
+  agency_keyword: "交易中心"
+  agency_required: false
+  agency_required_for_result: false
+  result_type_name: "采购中标（成交）结果公告"
+  # 附件缺失 / 下载失败时的处置：
+  #   keep   = 保留该条，但标记 keyword_checked=false 并写入 warnings（默认，避免静默丢数据）
+  #   reject = 按 F4 淘汰
+  no_attachment: "keep"
+  download_failure: "keep"
+
+# ============ F6 资质判定（2026-10-16 业务确认）============
+# 打开招标文件的 Word 版，比对 scripts/qualifications.yaml 里的品目资质门槛：
+# 若「资格要求」章节出现我方清单外的硬性证书 -> 判定资质不达标 -> 淘汰（不扒回来）。
+# 口径：宽松（出现清单外硬证书即淘汰）；只解析 Word（附件为 .docx，或 zip 内含 .docx），
+#      不做 PDF / OCR —— 扫描件 PDF 抽不出文字，无法判定。
+qualification:
+  enabled: true
+  # 附件里翻不到 Word 版招标文件时的处置：
+  #   keep   = 保留该条并写入 warnings（默认，不静默丢数据）
+  #   reject = 一并淘汰
+  on_unknown: "keep"
+
+# ============ 黑名单关键字（可自由增删）============
+keywords:
+  - "认e云"
+
+# 关键字扫描范围：附件永远是硬淘汰；正文命中默认只对非结果公告生效
+keyword_scan:
+  attachment: true
+  content: true
+  # 结果公告正文里出现该词可能只是"中标产品"而非"准入要求"，故只告警不淘汰
+  content_exempt_types:
+    - "采购中标（成交）结果公告"
+
+# ============ 日报推送内容（2026-10-16 业务侧确认）============
+# 推送正文只放 include_types 里的节点；不在此列的公告（如"采购中标（成交）结果公告"）
+# 不进推送，仅保留在 Excel 导出与在线表格中。
+# group_order = 展示优先级（前者在前）；组内按发布日期倒序（新的在前）。
+push:
+  include_types:
+    - "采购公告"
+    - "采购需求"
+  group_order:
+    - "采购公告"
+    - "采购需求"
+
+# ============ 输出目录 ============
+output:
+  json_dir: "data/output"
+  attachment_dir: "data/attachments"
+
+# ============ 企业微信（首次使用前填写） ============
+wecom:
+  corpid: "YOUR_CORPID"           # 企业微信管理后台 -> 我的企业 -> 企业ID
+  corpsecret: "YOUR_CORPSECRET"   # 自建应用 Secret（需开通文档 API 权限）
+  bot_webhook_key: "YOUR_WEBHOOK_KEY"  # 目标群 -> 群机器人 -> Webhook 地址中的 key
+  push_excel: true                # 推送简报后附带当日 Excel（招标信息汇总_日期.xlsx）
+  smartsheet:
+    docid: "YOUR_SMARTSHEET_DOCID"     # 智能表格文档 ID
+    sheet_id: "YOUR_SHEET_ID"          # 子表 ID（URL 中 sheet= 后面的值）
+    url: "YOUR_SHEET_URL"  # 表格链接（用于消息中附"在线表格"入口）

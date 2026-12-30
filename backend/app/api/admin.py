@@ -452,6 +452,51 @@ def job_logs(name: str = "", page: int = 1, page_size: int = 30, p: Principal = 
                           "message": r.message, "error": r.error_msg} for r in rows], total, page, page_size))
 
 
+class GpcgGroupIn(BaseModel):
+    id: str | None = None
+    name: str = Field(..., min_length=1, max_length=60)
+    key: str = ""
+    enabled: bool = True
+
+
+class GpcgConfigIn(BaseModel):
+    group_enabled: bool = True
+    workbench_enabled: bool = True
+    push_excel: bool = True
+    llm_model: str = Field(default="deepseek-v4.1-flash-1214", min_length=1, max_length=80)
+    recipient_user_ids: list[int] | None = Field(default=None, max_length=200)
+    groups: list[GpcgGroupIn] | None = Field(default=None, max_length=20)
+
+
+@router.get("/gpcg/config")
+def get_gpcg_config(p: Principal = Admin, db: Session = Depends(get_db)):
+    from app.services.gpcg import config_store
+    return ok(config_store.public_config(db), headers=NO_STORE)
+
+
+@router.put("/gpcg/config")
+def update_gpcg_config(body: GpcgConfigIn, request: Request, p: Principal = Admin, db: Session = Depends(get_db)):
+    from app.services.gpcg import config_store
+    payload = body.model_dump()
+    result = config_store.update_config(db, payload)
+    # 审计仅记录非敏感摘要，绝不写入 webhook key
+    log_op(
+        db, p.id, "gpcg.config.update", "job", "yangjiang_gpcg_daily",
+        after={
+            "group_enabled": result["group_enabled"],
+            "workbench_enabled": result["workbench_enabled"],
+            "push_excel": result["push_excel"],
+            "llm_model": result["llm_model"],
+            "recipient_count": len(result["recipient_user_ids"]),
+            "recipient_user_ids": result["recipient_user_ids"],
+            "group_count": len(result["groups"]),
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return ok(result, headers=NO_STORE)
+
+
 @router.get("/approvals")
 def approvals(status: int | None = None, template_key: str = "", page: int = 1, page_size: int = 30, p: Principal = Admin,
               db: Session = Depends(get_db)):

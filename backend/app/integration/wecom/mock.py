@@ -111,6 +111,14 @@ class MockWeCom:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         return SendResult(True, msgid)
 
+    def send_app_file(self, user_ids: list[str], filename: str, data: bytes) -> SendResult:
+        msgid = uuid.uuid4().hex[:16]
+        rec = {"msgid": msgid, "to": user_ids, "type": "file", "filename": filename,
+               "size": len(data), "sent_at": now().isoformat()}
+        with _lock, _path("outbox.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return SendResult(True, msgid)
+
     def get_journal_records(self, start: datetime, end: datetime) -> list[JournalDto]:
         out = []
         for j in _load("journals.json"):
