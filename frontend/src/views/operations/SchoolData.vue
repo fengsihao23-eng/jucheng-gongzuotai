@@ -38,6 +38,21 @@
       </div>
       <el-empty v-else description="没有符合条件的待开拓学校" :image-size="60" />
     </template>
+    <el-table v-if="mode === 'procurement' && quantityMode" :data="schools" class="procurement-direct-table" :class="{ 'has-filter': quantityFilter || regionFilter }" table-layout="fixed">
+      <el-table-column label="学校信息" fixed="left">
+        <el-table-column label="县区" width="100"><template #default="{ row }">{{ row.procurement_meta?.district || row.region }}</template></el-table-column>
+        <el-table-column label="负责人" width="100"><template #default="{ row }">{{ row.procurement_meta?.owner || '—' }}</template></el-table-column>
+        <el-table-column prop="name" label="学校名称" width="230" />
+      </el-table-column>
+      <el-table-column label="学生规模">
+        <el-table-column v-for="label in ['七年级', '八年级', '九年级']" :key="`enroll-${label}`" :label="`${label}人数`" width="105" align="right"><template #default="{ row }">{{ row.procurement_meta?.enrollment?.[label] || 0 }}</template></el-table-column>
+      </el-table-column>
+      <el-table-column label="销售来源" min-width="200"><template #default="{ row }"><span class="cell-ellipsis" :title="row.procurement_meta?.matched || ''">{{ row.procurement_meta?.matched || '—' }}</span></template></el-table-column>
+      <el-table-column label="购买数量">
+        <el-table-column v-for="label in ['七年级', '八年级', '九年级', '学校用绳', '其他']" :key="`buy-${label}`" :label="label" width="105" align="right"><template #default="{ row }">{{ quantityFor(row, label) }}</template></el-table-column>
+        <el-table-column label="合计" width="105" align="right"><template #default="{ row }"><strong>{{ row.equipment_quantity }}</strong></template></el-table-column>
+      </el-table-column>
+    </el-table>
     <el-table v-else :data="schools" :class="{ 'procurement-direct-table': mode === 'procurement' }" @row-click="mode === 'procurement' ? null : openSchool" @row-contextmenu="openMenu">
       <el-table-column v-if="mode === 'procurement'" label="县区" width="100"><template #default="{ row }">{{ row.procurement_meta?.district || row.region }}</template></el-table-column>
       <el-table-column v-if="mode === 'procurement'" label="负责人" width="100"><template #default="{ row }">{{ row.procurement_meta?.owner || '—' }}</template></el-table-column>
@@ -289,7 +304,7 @@ async function save() {
 .school-details > .jc-row { flex-wrap: wrap; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 22px 0 16px; }.section-head { margin: 12px 0 20px; gap: 16px; flex-wrap: wrap; }.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.plain { white-space: pre-wrap; line-height: 1.8; }
 .procurement-source { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--jc-line); border-radius: var(--jc-radius); background: linear-gradient(135deg, rgba(27, 50, 117, .045), rgba(255, 255, 255, .72)); }
-.procurement-filter-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0 0; color:var(--jc-ink-3); font-size:13px; }.procurement-insights { overflow: hidden; }.insight-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 18px; }.insight-kpi { padding: 14px 16px; border-radius: 14px; background: #f5f5f7; display: grid; gap: 4px; }.insight-kpi span, .insight-kpi small { color: var(--jc-ink-3); font-size: 12px; }.insight-kpi strong { font-size: 24px; color: var(--jc-ink); letter-spacing: -.03em; }.insight-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.insight-chart { min-width: 0; padding: 14px 8px 4px; border: 1px solid var(--jc-line-2); border-radius: 14px; }.insight-chart h4, .channel-summary h4 { margin: 0 12px 6px; color: var(--jc-ink-2); }.channel-summary { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--jc-line-2); }
+.cell-ellipsis { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.procurement-filter-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0 0; color:var(--jc-ink-3); font-size:13px; }.procurement-insights { overflow: hidden; }.insight-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 18px; }.insight-kpi { padding: 14px 16px; border-radius: 14px; background: #f5f5f7; display: grid; gap: 4px; }.insight-kpi span, .insight-kpi small { color: var(--jc-ink-3); font-size: 12px; }.insight-kpi strong { font-size: 24px; color: var(--jc-ink); letter-spacing: -.03em; }.insight-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.insight-chart { min-width: 0; padding: 14px 8px 4px; border: 1px solid var(--jc-line-2); border-radius: 14px; }.insight-chart h4, .channel-summary h4 { margin: 0 12px 6px; color: var(--jc-ink-2); }.channel-summary { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--jc-line-2); }
 .procurement-source-main, .procurement-source-side { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .procurement-source-main p { margin: 4px 0 0; color: var(--jc-ink-3); font-size: 12px; }
 .procurement-source-side { flex-wrap: wrap; justify-content: flex-end; }
