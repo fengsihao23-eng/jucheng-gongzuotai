@@ -38,7 +38,7 @@
       </div>
       <el-empty v-else description="没有符合条件的待开拓学校" :image-size="60" />
     </template>
-    <el-table v-else :data="schools" @row-click="openSchool" @row-contextmenu="openMenu">
+    <el-table v-else :data="schools" :class="{ 'procurement-direct-table': mode === 'procurement' }" @row-click="mode === 'procurement' ? null : openSchool" @row-contextmenu="openMenu">
       <el-table-column prop="name" label="学校" min-width="190" />
       <el-table-column v-if="mode !== 'procurement'" prop="region" label="区域" width="100" />
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="阶段 / 意向" width="150"><template #default="{ row }">{{ STAGES[row.stage] }}<div class="jc-small jc-muted">意向 · {{ POTENTIAL[row.potential] }}</div></template></el-table-column>
@@ -47,6 +47,11 @@
         :label="quantityMode ? `合计数量（${project.financials.quantity_unit || '根'}）` : '合计投入（元）'" width="160" align="right">
         <template #default="{ row }">{{ quantityMode ? row.equipment_quantity : money(row.total_investment) }}</template>
       </el-table-column>
+      <template v-if="mode === 'procurement' && quantityMode">
+        <el-table-column v-for="label in ['七年级', '八年级', '九年级', '学校用绳', '其他']" :key="label" :label="`${label}（${project.financials.quantity_unit || '根'}）`" width="120" align="right">
+          <template #default="{ row }">{{ quantityFor(row, label) }}</template>
+        </el-table-column>
+      </template>
       <el-table-column v-if="can('income') && (mode === 'directory' || mode === 'income')" label="累计收入（元）" width="150" align="right"><template #default="{ row }">{{ money(row.total_income) }}</template></el-table-column>
       <el-table-column v-if="mode === 'outreach'" label="市场任务 / 负责人" min-width="180">
         <template #default="{ row }">
@@ -55,7 +60,7 @@
         </template>
       </el-table-column>
       <el-table-column v-if="mode === 'outreach'" label="最近实际跟进" min-width="200"><template #default="{ row }"><template v-if="row.latest_visit">{{ row.latest_visit.occurred_on }} · {{ row.latest_visit.author }}<p class="jc-small">{{ row.latest_visit.content }}</p></template><span v-else class="jc-muted">尚未登记</span></template></el-table-column>
-      <el-table-column width="105"><template #default="{ row }"><el-button link type="primary" @click.stop="openSchool(row)">{{ labels[mode] }}</el-button></template></el-table-column>
+      <el-table-column v-if="mode !== 'procurement'" width="105"><template #default="{ row }"><el-button link type="primary" @click.stop="openSchool(row)">{{ labels[mode] }}</el-button></template></el-table-column>
     </el-table>
     <p v-if="mode !== 'outreach'" class="jc-muted jc-small">{{ project.financials.note }}</p>
     <el-alert v-if="mode === 'procurement' && !quantityMode && (project.financials.unpriced_count || project.financials.review_count)" :title="`${project.financials.unpriced_count || 0} 条未标价，${project.financials.review_count || 0} 条需核对金额或设备去向，请打开学校清单查看说明。`" type="warning" :closable="false" />
@@ -212,6 +217,7 @@ const initialTab = () => ({ procurement: 'equipment', income: 'income', outreach
 const schoolTab = ref(initialTab())
 // 待开拓只列已判定阶段的学校；来源为采购清单、阶段未判定的学校不进入开拓视图（在「全部学校」仍可查）。
 const schools = computed(() => props.project.schools.filter(s => s.name.includes(search.value) && (!regionFilter.value || s.region === regionFilter.value) && (!quantityFilter.value || s.equipment?.some(e => e.product_name?.includes(quantityFilter.value) && Number(e.quantity || 0) > 0)) && (!can('outreach') || ((!stage.value || stage.value === s.stage) && (!highOnly.value || s.potential === 'high'))) && (props.mode !== 'outreach' || lifecycle.value === 'all' || (lifecycle.value === 'existing' ? ['won', 'operating'].includes(s.stage) : !['won', 'operating', 'lost', 'unknown'].includes(s.stage)))))
+const quantityFor = (school, label) => (school.equipment || []).filter(item => item.product_name?.includes(label)).reduce((total, item) => total + Number(item.quantity || 0), 0)
 const selected = computed(() => props.project.schools.find(s => s.id === selectedId.value))
 const feedbackSchoolId = ref(null)
 const feedbackSchool = computed(() => props.project.schools.find(s => s.id === feedbackSchoolId.value))
