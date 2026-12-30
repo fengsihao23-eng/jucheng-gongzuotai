@@ -9,7 +9,7 @@ from app.models import (CleanJob, ImportBatch, KbChunk, KbDocument, ProdBidCheck
 from app.services import feedback_attachments, kb_privacy
 
 PROTECTED_FILE_CATEGORIES = {"attendance", "hr_doc", "import", "kb", "clean", "clean_report", "project_finance_source",
-                             "general_project_report", "project_team_report", feedback_attachments.CATEGORY}
+                             "general_project_report", "project_team_report", "meeting", feedback_attachments.CATEGORY}
 PROJECT_REPORT_PATHS = tuple(f"report/{name}/" for name in ("market_weekly", "market_monthly", "general_weekly",
     "general_monthly", "project_weekly", "weekly_profit", "project_operation", "company_weekly"))
 
@@ -239,6 +239,11 @@ def require_file_access(db, p, file):
         from app.services.project_service import get_project
         review = db.scalar(select(BizProjectReview).where(BizProjectReview.file_id == file.id))
         allowed = bool(review and p.has_menu("reviews") and get_project(db, review.project_id, p))
+    elif file.category == "meeting":
+        from app.models import MeetingRecord
+        from app.services import meeting_service
+        meeting = db.scalar(select(MeetingRecord).where(MeetingRecord.audio_file_id == file.id))
+        allowed = bool(meeting and meeting.status != "deleted" and meeting_service.can_read(p, meeting))
     elif file.category == "kb":
         from app.services.kb_service import can_view
         current_file = aliased(SysFile)
