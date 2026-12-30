@@ -1,6 +1,7 @@
 """运营项目服务。所有入口共享成员权限、金额口径及任务反馈规则。"""
 from collections import defaultdict
 from decimal import Decimal
+import re
 
 from sqlalchemy import delete, or_, select, update
 
@@ -442,6 +443,16 @@ def school_data(db, project):
     for r in db.scalars(select(OpsIncome).where(OpsIncome.school_id.in_(ids)).order_by(OpsIncome.income_date.desc(), OpsIncome.id.desc())):
         incomes[r.school_id].append({"id": r.id, **snapshot(r, ["income_date", "amount", "source", "note"])})
     result = []
+    def procurement_meta(note):
+        text = note or ""
+        def line(label):
+            match = re.search(rf"{re.escape(label)}：([^\\n]*)", text)
+            return match.group(1).strip() if match else ""
+        enrollment = {}
+        match = re.search(r"年级人数：七年级\s*(\d+)、八年级\s*(\d+)、九年级\s*(\d+)", text)
+        if match:
+            enrollment = {"七年级": int(match.group(1)), "八年级": int(match.group(2)), "九年级": int(match.group(3))}
+        return {"district": line("县区"), "owner": line("负责人"), "matched": line("匹配销售表"), "enrollment": enrollment}
     for s in rows:
         cost = sum((e["amount"] for e in equipment[s.id] if e["amount"] is not None), ZERO)
         income = sum((Decimal(i["amount"]) for i in incomes[s.id]), ZERO)
@@ -450,6 +461,7 @@ def school_data(db, project):
                        "region": regions.get(s.id, "待定"),
                        "latest_visit": visits.get(s.id),
                        "equipment_cost": cost, "equipment_quantity": equipment_quantity,
+                       "procurement_meta": procurement_meta(s.note),
                        "total_investment": cost + s.labor_cost + s.other_cost, "total_income": income,
                        "unpriced_count": sum(e["amount"] is None for e in equipment[s.id]),
                        "review_count": sum(bool(e["review_note"]) for e in equipment[s.id])})

@@ -39,8 +39,13 @@
       <el-empty v-else description="没有符合条件的待开拓学校" :image-size="60" />
     </template>
     <el-table v-else :data="schools" :class="{ 'procurement-direct-table': mode === 'procurement' }" @row-click="mode === 'procurement' ? null : openSchool" @row-contextmenu="openMenu">
-      <el-table-column prop="name" label="学校" min-width="190" />
-      <el-table-column v-if="mode !== 'procurement'" prop="region" label="区域" width="100" />
+      <el-table-column v-if="mode === 'procurement'" label="县区" width="100"><template #default="{ row }">{{ row.procurement_meta?.district || row.region }}</template></el-table-column>
+      <el-table-column v-if="mode === 'procurement'" label="负责人" width="100"><template #default="{ row }">{{ row.procurement_meta?.owner || '—' }}</template></el-table-column>
+      <el-table-column prop="name" label="学校名称" min-width="220" fixed="left" />
+      <template v-if="mode === 'procurement' && quantityMode">
+        <el-table-column v-for="label in ['七年级', '八年级', '九年级']" :key="`enroll-${label}`" :label="`${label}人数`" width="105" align="right"><template #default="{ row }">{{ row.procurement_meta?.enrollment?.[label] || 0 }}</template></el-table-column>
+        <el-table-column label="匹配销售表" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ row.procurement_meta?.matched || '—' }}</template></el-table-column>
+      </template>
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="阶段 / 意向" width="150"><template #default="{ row }">{{ STAGES[row.stage] }}<div class="jc-small jc-muted">意向 · {{ POTENTIAL[row.potential] }}</div></template></el-table-column>
       <el-table-column v-if="mode === 'directory' || mode === 'outreach'" label="下一步 / 跟进日期" min-width="200"><template #default="{ row }">{{ row.next_action || '待补充' }}<div class="jc-small" :class="row.next_contact_date && row.next_contact_date < project.today && !['lost', 'operating', 'won'].includes(row.stage) ? 'jc-down' : 'jc-muted'">{{ row.next_contact_date || '' }}</div></template></el-table-column>
       <el-table-column v-if="can('procurement') && (mode === 'directory' || mode === 'procurement')"
