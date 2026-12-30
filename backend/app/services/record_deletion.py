@@ -402,7 +402,15 @@ def _delete_other(db, p, kind, ident, ip):
 
 def delete(db, p, kind, reference, ip=None):
     ident = reference["id"]
-    if kind == "approval" and p.is_system_manager:
+    if kind == "meeting":
+        row = _by_id(db, m.MeetingRecord, ident, "会议记录")
+        if row.owner_id != p.id and not p.is_admin:
+            raise forbidden("只有会议创建人或管理员可以删除会议")
+        row.status = "deleted"
+        row.metadata_json = {**(row.metadata_json or {}), "deleted_by": p.id,
+                             "deleted_at": str(__import__("app.core.timeutil", fromlist=["utcnow"]).utcnow())}
+        _mark(db, p, row, row.title, ip)
+    elif kind == "approval" and p.is_system_manager:
         row = _row(db, m.SyncWecomApproval, m.SyncWecomApproval.sp_no == ident, "审批记录")
         _mark(db, p, row, row.sp_name or row.sp_no, ip)
     elif kind in RECORDS:

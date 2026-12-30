@@ -76,7 +76,7 @@ def view(db, row):
 def listing(db, p, query="", limit=50):
     rows = db.scalars(select(MeetingRecord).order_by(MeetingRecord.started_at.desc().nullslast(), MeetingRecord.id.desc()).limit(500)).all()
     q = query.strip().casefold()
-    rows = [row for row in rows if can_read(p, row) and (not q or q in row.title.casefold() or q in row.summary.casefold())]
+    rows = [row for row in rows if row.status != "deleted" and can_read(p, row) and (not q or q in row.title.casefold() or q in row.summary.casefold())]
     return {"items": [view(db, row) for row in rows[:max(1, min(limit, 200))]], "total": len(rows)}
 
 

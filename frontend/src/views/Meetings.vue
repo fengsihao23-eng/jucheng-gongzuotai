@@ -7,7 +7,7 @@
       <Panel class="meeting-list" :loading="loading">
         <div class="list-toolbar"><el-input v-model="query" clearable placeholder="搜索会议标题或摘要" @keyup.enter="load" /><el-button @click="load">刷新</el-button></div>
         <el-empty v-if="!rows.length && !loading" description="还没有共享会议" />
-        <button v-for="row in rows" :key="row.id" type="button" class="meeting-row" :class="{ active: selected?.id === row.id }" @click="open(row)">
+        <button v-for="row in rows" :key="row.id" type="button" class="meeting-row" :class="{ active: selected?.id === row.id }" @click="open(row)" @contextmenu="meetingMenu($event, row)">
           <span class="meeting-row-top"><strong>{{ row.title }}</strong><el-tag size="small" :type="row.visibility === 'company' ? 'success' : 'info'">{{ visibilityLabel(row.visibility) }}</el-tag></span>
           <span class="jc-small jc-muted">{{ row.started_at ? new Date(row.started_at).toLocaleString('zh-CN') : '时间待补充' }} · {{ sourceLabel(row.source) }}</span>
           <span class="meeting-snippet">{{ row.summary || row.transcript?.slice(0, 100) || '尚未填写摘要' }}</span>
@@ -31,6 +31,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import api, { openFile } from '@/api/client'
+import { deleteMenu, recordRemoval } from '@/composables/useRecordDeletion'
 const rows = ref([]), selected = ref(null), loading = ref(false), query = ref(''), createOpen = ref(false), saving = ref(false), analyzing = ref(false), recording = ref(false), audio = ref(null), tab = ref('summary'), departments = ref([]), users = ref([])
 let recorder = null, chunks = []
 const form = reactive({ title: '', started_at: null, visibility: 'company', department_ids: [], member_ids: [], summary: '', transcript: '' })
@@ -48,6 +49,7 @@ async function toggleRecording() {
   recorder.start(); recording.value = true
 }
 async function save() { if (!form.title.trim()) return; saving.value = true; try { const row = await api.post('/meetings', { ...form, source: 'workbench' }); if (audio.value) await api.upload(`/meetings/${row.id}/audio`, audio.value); createOpen.value = false; await load(); selected.value = rows.value.find(item => item.id === row.id) || selected.value } finally { saving.value = false } }
+function meetingMenu(event, row) { deleteMenu(event, recordRemoval('meeting', row.id, row.title, () => { if (selected.value?.id === row.id) selected.value = null; load() }, { title: '删除会议', menuLabel: '删除会议', description: `确认删除「${row.title}」？需要输入删除密码，删除后会议将从共享库移除。` })) }
 onMounted(async () => { await load(); try { const r = await api.get('/meetings/options'); departments.value = r.departments || []; users.value = r.users || [] } catch {} })
 onBeforeUnmount(() => { if (recording.value) recorder?.stop() })
 </script>
