@@ -41,20 +41,15 @@
             <div class="distribution-detail"><span>在线 {{ formatCount(row.online) }}</span><span>离线 {{ formatCount(row.offline) }}</span><span>未检测 {{ formatCount(row.unknown) }}</span></div>
           </div>
         </section>
-        <section class="jc-card graphic" aria-labelledby="patrol-regions-title">
-          <h2 id="patrol-regions-title">异常集中区域</h2>
-          <div class="legend"><span><i class="red" />监控点离线</span><span><i class="indigo" />录像机离线</span><span><i class="amber" />未录制</span></div>
-          <div v-if="!summary.regions.length" class="empty-content">{{ latest ? '当前无区域异常数据' : '等待巡检数据' }}</div>
-          <button v-for="region in regions" :key="region.name" type="button" class="region" :title="region.name"
-                  @click="selectRegion(region)">
-            <span class="region-name">{{ region.name }}</span>
-            <span class="stack small" aria-hidden="true">
-              <i class="red" :style="{ width: width(region.camera, peak) }" />
-              <i class="indigo" :style="{ width: width(region.encoder, peak) }" />
-              <i class="amber" :style="{ width: width(region.unrecorded, peak) }" />
-            </span>
-            <b>{{ formatCount(region.total) }}</b>
-          </button>
+        <section class="jc-card graphic" aria-labelledby="patrol-workflow-title">
+          <h2 id="patrol-workflow-title">处理状态统计</h2>
+          <div v-if="!workflowStats.length" class="empty-content">等待巡检数据</div>
+          <div v-for="row in workflowStats" :key="row.key" class="workflow-stat">
+            <div class="workflow-stat-head"><span>{{ row.label }}</span><b>{{ formatCount(row.value) }}</b></div>
+            <div class="stack workflow-stat-bar" role="img" :aria-label="row.label + ' ' + formatCount(row.value) + ' 条'">
+              <i :class="row.color" :style="{ width: width(row.value, workflowPeak) }" />
+            </div>
+          </div>
         </section>
       </div>
 
@@ -83,20 +78,32 @@
             <el-option label="全部设备类型" value="" /><el-option label="摄像头" value="camera" />
             <el-option label="录像机" value="recorder" /><el-option label="报警盒" value="alarm_box" />
           </el-select>
-          <el-select v-model="claimFilter" aria-label="接单状态" @change="resetPage">
-            <el-option label="全部接单状态" value="" /><el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
+          <el-select v-model="workflowFilter" aria-label="处理状态" @change="resetPage">
+            <el-option label="全部处理状态" value="" /><el-option label="已下单" value="ordered" />
+            <el-option label="未下单" value="un_ordered" /><el-option label="已接单" value="claimed" />
+            <el-option label="未接单" value="unclaimed" /><el-option label="未恢复" value="unrecovered" />
+            <el-option label="已恢复" value="recovered" />
           </el-select>
           <el-input v-model.trim="keyword" clearable maxlength="100" placeholder="搜索名称、区域或编号"
                     aria-label="搜索巡检明细" @keyup.enter="resetPage" @clear="resetPage">
             <template #append><el-button :icon="Search" aria-label="执行搜索" @click="resetPage" /></template>
           </el-input>
         </div>
+        <div v-if="selectedRows.length" class="batch-controls">
+          <span>已选 {{ selectedRows.length }} 条</span>
+          <el-select v-model="batchStatus" aria-label="批量处理状态" placeholder="批量处理状态">
+            <el-option label="已下单" value="ordered" /><el-option label="未下单" value="un_ordered" />
+            <el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
+            <el-option label="未恢复" value="unrecovered" /><el-option label="已恢复" value="recovered" />
+          </el-select>
+          <el-button type="primary" :loading="batchBusy" :disabled="!batchStatus" @click="applyBatchStatus">应用到选中</el-button>
+        </div>
         <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}</div>
-        <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'">
+        <el-table v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
+                  @selection-change="selectedRows = $event">
+          <el-table-column type="selection" width="48" :selectable="canSelectRow" />
           <el-table-column prop="name" label="设备名称" min-width="175" show-overflow-tooltip />
           <el-table-column prop="region" label="所在区域" min-width="205" show-overflow-tooltip />
-          <el-table-column prop="category_label" label="巡检类型" width="112" />
-          <el-table-column prop="source_label" label="数据来源" width="125" />
           <el-table-column label="设备类型" width="115">
             <template #default="{ row }">{{ row.subtype_label || titles[row.kind] }}</template>
           </el-table-column>
@@ -107,31 +114,31 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column prop="asset_code" label="资源编码" min-width="172" show-overflow-tooltip />
           <el-table-column prop="ip" label="IP 地址" min-width="125" show-overflow-tooltip />
           <el-table-column label="首次发现" min-width="142">
             <template #default="{ row }">{{ time(row.found_at) }}</template>
           </el-table-column>
-          <el-table-column label="确认恢复" min-width="142">
-            <template #default="{ row }">{{ time(row.recovered_at) }}</template>
-          </el-table-column>
           <el-table-column label="平台巡检时间" min-width="142">
             <template #default="{ row }">{{ time(row.platform_at) }}</template>
           </el-table-column>
-          <el-table-column label="接单状态" width="144" fixed="right">
+          <el-table-column label="持续时间" min-width="130">
+            <template #default="{ row }">{{ formatDuration(row.duration_seconds) }}</template>
+          </el-table-column>
+          <el-table-column label="处理状态" width="430" fixed="right">
             <template #default="{ row }">
-              <div v-if="row.claim" class="claim-cell" :title="row.claim.claimed_by ? row.claim.claimed_by + ' · ' + time(row.claim.claimed_at) : ''">
-                <el-checkbox v-if="row.claim?.can_claim || row.claim?.can_withdraw" :model-value="row.claim.claimed"
-                             :disabled="claimRequests.has(row.id)"
-                             :aria-label="(row.claim.claimed ? '撤回接单 ' : '接单 ') + row.name"
-                             @change="checked => changeClaim(row, checked)">
-                  <span :class="{ 'claimed-label': row.claim.claimed }">{{ row.claim.claimed ? '已接单' : '未接单' }}</span>
-                </el-checkbox>
-                <span v-else :class="['claim-readonly', { 'claimed-label': row.claim?.claimed }]">
-                  {{ row.claim?.claimed ? '已接单' : '未接单' }}
-                </span>
-                <el-button v-if="row.claim?.can_withdraw" link type="primary" :disabled="claimRequests.has(row.id)"
-                           :aria-label="'撤回 ' + row.name" @click="changeClaim(row, false)">撤回</el-button>
+              <div v-if="row.workflow" class="workflow-cell">
+                <el-checkbox :model-value="row.workflow.ordered" :disabled="!row.workflow.can_order || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'ordered', true)">已下单</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.ordered" :disabled="!row.workflow.can_order || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'ordered', false)">未下单</el-checkbox>
+                <el-checkbox :model-value="row.workflow.claimed" :disabled="!row.workflow.can_claim || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'claimed', true)">已接单</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.claimed" :disabled="!row.workflow.can_withdraw || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'claimed', false)">未接单</el-checkbox>
+                <el-checkbox :model-value="row.workflow.recovered" :disabled="!row.workflow.can_recover || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'recovered', true)">已恢复</el-checkbox>
+                <el-checkbox :model-value="!row.workflow.recovered" :disabled="(!row.workflow.can_unrecover && row.workflow.recovered) || workflowRequests.has(row.id)"
+                             @change="chooseWorkflow(row, 'recovered', false)">未恢复</el-checkbox>
               </div>
               <span v-else class="claim-readonly">—</span>
             </template>
@@ -212,12 +219,22 @@ const format = new Intl.NumberFormat('zh-CN')
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const formatCount = number => number == null ? '—' : format.format(number)
 const time = stamp => stamp ? clock.format(new Date(stamp)) : '—'
+const formatDuration = seconds => {
+  if (seconds == null) return '—'
+  const total = Math.max(0, Math.floor(seconds))
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (days) return `${days}天${hours}小时`
+  if (hours) return `${hours}小时${minutes}分`
+  return `${minutes}分`
+}
 const width = (value, total) => (total ? 100 * (value || 0) / total : 0) + '%'
 
 const summary = ref(null)
 const records = ref({ items: [], total: 0 })
 const tab = ref('all')
-const claimFilter = ref('')
+const workflowFilter = ref('')
 const deviceTypeFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
@@ -227,7 +244,10 @@ const recordsLoading = ref(false)
 const downloading = ref(false)
 const error = ref('')
 const detailError = ref('')
-const claimRequests = reactive(new Set())
+const workflowRequests = reactive(new Set())
+const selectedRows = ref([])
+const batchStatus = ref('')
+const batchBusy = ref(false)
 let detailAbort
 let summaryAbort
 let timer
@@ -246,6 +266,18 @@ const healthMessage = computed(() => {
 })
 const cameraParts = computed(() => summary.value?.camera_subtypes || {})
 const encoderParts = computed(() => summary.value?.encoder_subtypes || {})
+const workflowStats = computed(() => {
+  const counts = summary.value?.workflow_status_counts || {}
+  return [
+    { key: 'ordered', label: '已下单', value: counts.ordered || 0, color: 'indigo' },
+    { key: 'un_ordered', label: '未下单', value: counts.un_ordered || 0, color: 'unknown' },
+    { key: 'claimed', label: '已接单', value: counts.claimed || 0, color: 'ok' },
+    { key: 'unclaimed', label: '未接单', value: counts.unclaimed || 0, color: 'red' },
+    { key: 'recovered', label: '已恢复', value: counts.recovered || 0, color: 'ok' },
+    { key: 'unrecovered', label: '未恢复', value: counts.unrecovered || 0, color: 'amber' },
+  ]
+})
+const workflowPeak = computed(() => Math.max(1, ...workflowStats.value.map(row => row.value)))
 const metricCards = computed(() => {
   const f = feeds.value
   const camera = cameraParts.value.camera || {}
@@ -273,7 +305,7 @@ async function loadRecords() {
   recordsLoading.value = true
   detailError.value = ''
   try {
-    const data = await api.get(url + '/records', { category: 'all', claim: claimFilter.value || undefined,
+    const data = await api.get(url + '/records', { category: 'all', claim: workflowFilter.value || undefined,
       device_type: deviceTypeFilter.value || undefined, keyword: keyword.value,
       page: page.value, size: pageSize }, { signal: task.signal, silent: true })
     if (task.signal.aborted) return
@@ -282,25 +314,51 @@ async function loadRecords() {
       return loadRecords()
     }
     records.value = data
+    selectedRows.value = []
   } catch (e) {
     if (!task.signal.aborted && !e.staleSession) detailError.value = e.message
   } finally {
     if (detailAbort === task) recordsLoading.value = false
   }
 }
-async function changeClaim(row, claimed) {
-  if (claimRequests.has(row.id) || claimed === row.claim.claimed) return
-  claimRequests.add(row.id)
+async function changeWorkflow(row, field, value) {
+  if (workflowRequests.has(row.id)) return
+  workflowRequests.add(row.id)
   try {
-    await api.patch(url + '/records/' + row.id + '/claim', {
-      claimed,
-      expected_claimed_at: row.claim.claimed_at,
-    })
+    await api.patch(url + '/records/' + row.id + '/workflow', { field, value })
   } catch { /* API reports the error */ }
   finally {
     if (tab.value === 'all') await loadRecords()
-    claimRequests.delete(row.id)
+    workflowRequests.delete(row.id)
   }
+}
+function chooseWorkflow(row, field, value) {
+  if (!row.workflow) return
+  const previous = !!row.workflow[field]
+  // The six checkboxes are three mutually exclusive pairs. Clicking the
+  // already selected option keeps that option selected instead of clearing it.
+  row.workflow[field] = value
+  if (previous !== value) changeWorkflow(row, field, value)
+}
+function canSelectRow(row) {
+  return Number.isInteger(row.id)
+}
+async function applyBatchStatus() {
+  if (!selectedRows.value.length || !batchStatus.value || batchBusy.value) return
+  try {
+    await ElMessageBox.confirm(`将把选中的 ${selectedRows.value.length} 条记录设置为“${{
+      ordered: '已下单', un_ordered: '未下单', claimed: '已接单', unclaimed: '未接单',
+      recovered: '已恢复', unrecovered: '未恢复',
+    }[batchStatus.value]}”，是否继续？`, '批量处理状态', { type: 'warning' })
+    batchBusy.value = true
+    await api.patch(url + '/records/workflow/batch', {
+      incident_ids: selectedRows.value.map(row => row.id), status: batchStatus.value,
+    })
+    selectedRows.value = []
+    await loadRecords()
+    ElMessage.success('批量状态已更新')
+  } catch { /* API reports the error and cancellation has no side effect */ }
+  finally { batchBusy.value = false }
 }
 function resetPage() {
   page.value = 1
@@ -462,6 +520,10 @@ onUnmounted(() => {
 .distribution > div:first-child { margin-bottom: 8px; font-size: 13px; }
 .stack { display: flex; height: 13px; background: #eef1f5; border-radius: 20px; overflow: hidden; }
 .distribution-detail { margin-top: 6px; color: var(--jc-ink-3); font-size: 12px; }
+.workflow-stat + .workflow-stat { margin-top: 14px; }
+.workflow-stat-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; font-size: 13px; }
+.workflow-stat-head b { font-variant-numeric: tabular-nums; }
+.workflow-stat-bar { height: 10px; }
 .region { display: grid; grid-template-columns: minmax(80px, 1.1fr) minmax(58px, 1fr) 35px; gap: 10px; align-items: center;
   width: 100%; border: 0; border-radius: 5px; background: transparent; color: inherit; padding: 5px 0; cursor: pointer; font: inherit; text-align: left; }
 .region:hover { background: #f5f7fb; }
@@ -476,6 +538,8 @@ onUnmounted(() => {
 .rules-button { flex: none; color: var(--jc-brand, #29477f); }
 .detail-controls { align-items: center; padding: 0 20px 14px; }
 .detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
+.batch-controls { display: flex; align-items: center; gap: 8px; padding: 0 20px 12px; color: var(--jc-ink-3); font-size: 13px; }
+.batch-controls .el-select { width: 140px; }
 .detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
 .detail-tabs button { background: transparent; border: 0; border-radius: 5px; padding: 6px 10px; cursor: pointer; color: #46546a; font: inherit; font-size: 13px; white-space: nowrap; }
 .detail-tabs [aria-pressed="true"] { background: #253f79; color: #fff; }
@@ -488,6 +552,9 @@ onUnmounted(() => {
 .claim-cell { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .claim-cell :deep(.el-checkbox) { margin-right: 0; }
 .claim-cell :deep(.el-checkbox__label) { padding-left: 5px; }
+.workflow-cell { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.workflow-cell :deep(.el-checkbox) { margin-right: 0; }
+.workflow-cell :deep(.el-checkbox__label) { padding-left: 3px; font-size: 12px; }
 .claim-readonly { color: var(--jc-ink-3); }
 .claim-cell .claimed-label { color: #25634f; font-weight: 600; }
 .page-controls { display: flex; justify-content: end; padding: 10px 17px; }
