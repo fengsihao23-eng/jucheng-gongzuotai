@@ -667,15 +667,8 @@ def opportunities_view(db: Session, start: date, end: date) -> dict:
 
 def submission_rate(db: Session, report_type: str, period: str) -> dict:
     """应提交名单由 sys_dict report_rule.submit 决定；已提交以 oa_submission 为准。按部门统计。"""
-    rule = (dict_service.get(db, "report_rule", "submit") or {}).get(report_type, {})
-    users = db.scalars(select(SysUser).where(SysUser.status == 1, SysUser.is_deleted.is_(False))).all()
-    inc, exd, exr = set(rule.get("include_depts") or []), set(rule.get("exclude_depts") or []), set(rule.get("exclude_roles") or [])
-    must = []
-    for u in users:
-        roles = {r.role_code for r in u.roles} or {"EMP"}
-        if (inc and u.dept_code not in inc) or u.dept_code in exd or roles <= exr:
-            continue
-        must.append(u)
+    from app.services.submission_service import required_users
+    must = required_users(db, report_type, period)
     sub = {uid: st for uid, st in db.execute(select(OaSubmission.user_id, OaSubmission.stat_status).where(
         OaSubmission.report_type == report_type, OaSubmission.period == period, OaSubmission.submit_time.is_not(None)))}
     depts = _dept_names(db)

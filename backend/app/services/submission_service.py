@@ -1,19 +1,22 @@
 """周报/月报/日报提交统计、未提交识别、催交、企微汇报同步（FR-07-05 / PRD 3.5 / 7.2）。
 
-- 应提交名单：sys_dict(report_rule, submit) —— include_depts / exclude_depts / exclude_roles；仅在职成员
+- 应提交名单：sys_dict(report_rule, submit)。月报可从指定期间开始按企微成员编号点名。
 - 提交记录：oa_submission（企微汇报 API 同步，按 template_name 判定日报/周报/月报）
 - 期间口径：周报 2026-W43（ISO 周）；月报 2026-10；日报 2026-10-20
 """
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.response import bad_request
 from app.core.timeutil import TZ, month_of, month_range, now, prev_month, today, week_no, week_range
 from app.models import OaSubmission, SysDepartment, SysNotify, SysUser
 from app.services import dict_service, notify_service
@@ -44,12 +47,54 @@ def rule(db: Session) -> dict:
 
 def _check_type(report_type: str) -> None:
     if report_type not in TYPES:
-        from app.core.response import bad_request
         raise bad_request(f"report_type 须为 {'/'.join(TYPES)}")
 
 
-def required_users(db: Session, report_type: str) -> list[SysUser]:
+@dataclass(frozen=True)
+class RosterOnlyMember:
+    """同步副站未建档的在职人员只用于名单展示，不创建账号或发送通知。"""
+    wecom_userid: str
+    name: str
+    dept_code: str
+    id: None = None
+    position: None = None
+
+
+def monthly_roster(db, period=None):
+    """已配置的空名单、异常配置都不能回退到全员催交。无期间时返回当前的发送范围。"""
+    monthly = rule(db)["monthly"]
+    if "roster" not in monthly and "roster_from" not in monthly:
+        return None
+    start = monthly.get("roster_from")
+    entries = monthly.get("roster")
+    if (not isinstance(start, str) or not re.fullmatch(r"20\d\d-(?:0[1-9]|1[0-2])", start)
+            or not isinstance(entries, list)):
+        raise bad_request("请核对月报人员名单和起始月份")
+    result = {}
+    for row in entries:
+        if (not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ("userid", "name", "dept_code"))
+                or row["userid"] in result):
+            raise bad_request("月报名单存在重复或不完整的成员")
+        result[row["userid"]] = row
+    return None if period is not None and period < start else result
+
+
+def required_users(db: Session, report_type: str, period: str | None = None) -> list[SysUser | RosterOnlyMember]:
     _check_type(report_type)
+    if report_type == "monthly":
+        roster = monthly_roster(db, period or current_period("monthly"))
+        if roster is not None:
+            users = {u.wecom_userid: u for u in db.scalars(select(SysUser).where(SysUser.wecom_userid.in_(list(roster))))}
+            members = []
+            for userid, entry in roster.items():
+                user = users.get(userid)
+                if user is not None:
+                    if user.status == 1 and not user.is_deleted:
+                        members.append(user)
+                elif settings.scheduler_sync_only:
+                    members.append(RosterOnlyMember(userid, entry["name"], entry["dept_code"]))
+            return members
     r = rule(db).get(report_type, {})
     inc, exc_d, exc_r = set(r.get("include_depts") or []), set(r.get("exclude_depts") or []), \
         set(r.get("exclude_roles") or [])
@@ -123,8 +168,10 @@ def deadline_of(report_type: str, period: str) -> datetime:
 
 def _submitted(db: Session, report_type: str, periods: list[str]) -> dict[str, dict[int, OaSubmission]]:
     out: dict[str, dict[int, OaSubmission]] = defaultdict(dict)
-    for s in db.scalars(select(OaSubmission).where(OaSubmission.report_type == report_type,
-                                                   OaSubmission.period.in_(periods))):
+    query = select(OaSubmission).where(OaSubmission.report_type == report_type, OaSubmission.period.in_(periods))
+    if report_type == "monthly":
+        query = query.where(OaSubmission.submit_time.is_not(None))
+    for s in db.scalars(query):
         out[s.period][s.user_id] = s
     return out
 
@@ -137,10 +184,20 @@ def stats(db: Session, report_type: str, period: str | None = None, with_trend: 
     """按部门/按人提交率、未提交名单。"""
     _check_type(report_type)
     period = period or current_period(report_type)
-    users = required_users(db, report_type)
+    users = required_users(db, report_type, period)
     prev = prev_period(report_type, period)
     trend_n = {"weekly": 8, "monthly": 6, "daily": 10}[report_type]
     periods = recent_periods(report_type, period, trend_n) if with_trend else [prev, period]
+    # 跨名单生效月时，用每期自己的分母。新纳入人员不追算上期欠交。
+    roster = monthly_roster(db) if report_type == "monthly" else None
+    start = rule(db)["monthly"]["roster_from"] if roster is not None else None
+    fixed = bool(start and period >= start)
+    earlier = required_users(db, report_type, periods[0]) if fixed and periods[0] < start else users
+
+    def members_at(key):
+        return earlier if start and key < start else users
+
+    prior_ids = {u.id for u in members_at(prev) if u.id is not None}
     sub = _submitted(db, report_type, list(set(periods + [prev])))
     cur = sub.get(period, {})
     depts = {d.dept_code: d.name for d in db.scalars(select(SysDepartment))}
@@ -159,27 +216,34 @@ def stats(db: Session, report_type: str, period: str | None = None, with_trend: 
             row["missing_names"].append(u.name)
             missing.append({"user_id": u.id, "userid": u.wecom_userid, "name": u.name, "dept_code": dc,
                             "dept_name": depts.get(dc, dc), "position": u.position,
-                            "consecutive": u.id not in sub.get(prev, {})})
+                            "remindable": u.id is not None and (roster is None or u.wecom_userid in roster),
+                            "prev_required": u.id in prior_ids,
+                            "consecutive": u.id in prior_ids and u.id not in sub.get(prev, {})})
         people.append({"user_id": u.id, "name": u.name, "dept_code": dc, "dept_name": depts.get(dc, dc),
                        "position": u.position, "submitted": bool(s), "submission_id": s.id if s else None,
                        "submit_time": s.submit_time if s else None,
-                       "late": bool(s and s.stat_status == 2), "prev_submitted": u.id in sub.get(prev, {})})
+                       "late": bool(s and s.stat_status == 2), "prev_required": u.id in prior_ids,
+                       "prev_submitted": u.id in sub.get(prev, {})})
     for row in by_dept.values():
         row["rate"] = _q(Decimal(row["submitted"]) / row["required"]) if row["required"] else None
     n_req, n_sub = len(users), len(users) - len(missing)
-    prev_sub = sum(1 for u in users if u.id in sub.get(prev, {}))
+
+    def period_stats(key):
+        required = len(members_at(key))
+        submitted = sum(u.id in sub.get(key, {}) for u in members_at(key))
+        return {"period": key, "submitted": submitted, "required": required,
+                "rate": _q(Decimal(submitted) / required) if required else None}
+
     res = {"report_type": report_type, "type_name": TYPES[report_type], "period": period,
+           "named_roster": fixed, "roster_from": start,
            "deadline": deadline_of(report_type, period), "required": n_req, "submitted": n_sub,
            "late": sum(1 for p in people if p["late"]),
            "rate": _q(Decimal(n_sub) / n_req) if n_req else None,
-           "prev_period": prev, "prev_rate": _q(Decimal(prev_sub) / n_req) if n_req else None,
+           "prev_period": prev, "prev_rate": period_stats(prev)["rate"],
            "by_dept": sorted(by_dept.values(), key=lambda r: (r["rate"] if r["rate"] is not None else 1, r["dept_code"])),
            "people": people, "missing": missing}
     if with_trend:
-        res["trend"] = [{"period": p, "submitted": sum(1 for u in users if u.id in sub.get(p, {})),
-                         "required": n_req,
-                         "rate": _q(Decimal(sum(1 for u in users if u.id in sub.get(p, {}))) / n_req) if n_req else None}
-                        for p in periods]
+        res["trend"] = [period_stats(p) for p in periods]
     res["summary"] = summary_text(res)
     return res
 
@@ -214,7 +278,9 @@ def remind(db: Session, report_type: str, period: str | None = None, user_ids: l
            operator_id: int | None = None, summary_to_exec: bool = False) -> dict:
     """按实际站内记录和企微送达结果统计催交，失败记录沿用通知中心重试。"""
     s = stats(db, report_type, period)
-    targets = s["missing"] if user_ids is None else [m for m in s["missing"] if m["user_id"] in set(user_ids)]
+    roster = monthly_roster(db) if report_type == "monthly" else None
+    selected = set(user_ids) if user_ids is not None else None
+    targets = [m for m in s["missing"] if m["remindable"] and (selected is None or m["user_id"] in selected)]
     users = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_([m["user_id"] for m in targets])))}
     name = s["type_name"]
     deadline = f"{s['deadline']:%m-%d %H:%M}"
@@ -241,7 +307,10 @@ def remind(db: Session, report_type: str, period: str | None = None, user_ids: l
     }
     if summary_to_exec:
         roles = (dict_service.get(db, "notify_rule", "morning_report") or {}).get("roles") or ["ZB-01", "ZB-02"]
-        notify_service.send(db, notify_service.users_by_roles(db, roles), "reminder",
+        recipients = notify_service.users_by_roles(db, roles)
+        if roster is not None:
+            recipients = [u for u in recipients if u.wecom_userid in roster]
+        notify_service.send(db, recipients, "reminder",
                             f"{name}提交情况（{s['period']}）",
                             s["summary"] + (f"\n已生成站内催交：{'、'.join(names)}" if names else ""),
                             link=f"/submissions?type={report_type}&period={s['period']}", ref_type="submission",

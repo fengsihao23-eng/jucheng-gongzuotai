@@ -450,7 +450,7 @@ def resolve(db, p, kind, ref, *, lock=False):
         except ValueError:
             raise bad_request("请选择有效的汇报期间") from None
         employee_id = number(user_id)
-        employee = next((u for u in submission_service.required_users(db, report_type) if u.id == employee_id), None)
+        employee = next((u for u in submission_service.required_users(db, report_type, period) if u.id == employee_id), None)
         if employee is None:
             raise not_found("汇报人员")
         values = [{"label": "统计期间", "value": period}, {"label": "截止日期", "value": due}]

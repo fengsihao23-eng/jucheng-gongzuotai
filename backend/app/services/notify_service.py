@@ -96,7 +96,21 @@ def _deliver(db: Session, rows: list[SysNotify], msg_type: str = "markdown") -> 
         "project_weekly": key_projects.eligible_workflow_notice,
     }
     pending_rows = []
+    monthly_recipients = {}
     for r in rows:
+        if r.ref_type == "submission" and (r.ref_id or "").startswith("monthly:"):
+            # 重试也按最新名单复核，已补交的个人不再催交。
+            from app.services import submission_service as submissions
+            period = r.ref_id.split(":", 1)[1]
+            if period not in monthly_recipients:
+                roster = submissions.monthly_roster(db)
+                submitted = submissions._submitted(db, "monthly", [period]).get(period, {})
+                monthly_recipients[period] = roster, submitted
+            roster, submitted = monthly_recipients[period]
+            if ((roster is not None and by_user[r.user_id].wecom_userid not in roster)
+                    or (r.title.startswith("月报提交提醒") and r.user_id in submitted)):
+                r.send_status, r.error_msg, r.retry_count = 2, "月报已提交或接收人已不在指定名单", MAX_RETRY
+                continue
         if r.ref_type == vehicle_notices.REF or r.msg_type == vehicle_notices.NOTICE:
             if not vehicle_notices.eligible(db, r):
                 r.send_status, r.error_msg, r.retry_count = 2, "车辆提醒已失效或接收人已无权限", MAX_RETRY

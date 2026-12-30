@@ -2,7 +2,7 @@
 <template>
   <div class="jc-page">
     <PageHeader eyebrow="总经办 · 汇报管理" title="汇报提交"
-                desc="以企业微信「汇报」提交记录为准；应提交名单按字典 report_rule 配置。每周五 17:00 自动识别未提交并提醒。">
+                :desc="description">
       <el-segmented v-model="type" :options="TYPE_OPTS" @change="onType" />
       <el-select v-model="period" style="width: 150px" @change="load">
         <el-option v-for="p in periods" :key="p" :label="p" :value="p" />
@@ -23,7 +23,7 @@
                :delta="d.prev_rate != null && d.rate != null ? d.rate - d.prev_rate : null"
                :delta-text="d.prev_rate != null ? `${Math.abs((d.rate - d.prev_rate) * 100).toFixed(1)} pp` : null"
                :hint="`较 ${d.prev_period}`" />
-          <Kpi label="应提交 / 已提交" :value="`${d.submitted} / ${d.required}`" unit="人" :hint="`迟交 ${d.late} 人`" />
+          <Kpi label="已提交 / 应提交" :value="`${d.submitted} / ${d.required}`" unit="人" :hint="`迟交 ${d.late} 人`" />
           <Kpi label="未提交" :value="d.missing.length" unit="人" :hint="`连续两期未交 ${d.missing.filter((m) => m.consecutive).length} 人`" />
           <Kpi label="截止时间" :value="dayjs(d.deadline).format('MM-DD HH:mm')" :hint="deadlineHint" />
         </div>
@@ -44,19 +44,19 @@
         <div class="jc-grid c2 mt-16">
           <Panel :title="`未提交名单（${d.missing.length} 人）`" :padding="false">
             <template #extra>
-              <template v-if="d.can_remind && d.missing.length">
+              <template v-if="d.can_remind && remindableCount">
                 <el-button size="small" :disabled="!selected.length" :loading="reminding" @click="remind(selected)">提醒所选（{{ selected.length }}）</el-button>
                 <el-button size="small" type="primary" :loading="reminding" @click="remind(null)">一键催交</el-button>
               </template>
             </template>
             <el-table :data="d.missing" max-height="420" :row-class-name="({ row }) => (row.consecutive ? 'is-alert' : '')"
                       empty-text="全部已提交" @selection-change="(v) => (selected = v.map((x) => x.user_id))">
-              <el-table-column v-if="d.can_remind" type="selection" width="40" />
+              <el-table-column v-if="d.can_remind" type="selection" width="40" :selectable="row => row.remindable !== false" />
               <el-table-column label="姓名" width="100" prop="name" />
               <el-table-column label="部门" width="110" prop="dept_name" />
               <el-table-column label="岗位" min-width="120" prop="position" />
               <el-table-column label="上期" width="110">
-                <template #default="{ row }"><StatusPill v-if="row.consecutive" tone="down" text="连续未交" /><span v-else class="jc-muted jc-small">上期已交</span></template>
+                <template #default="{ row }"><span v-if="row.prev_required === false" class="jc-muted jc-small">上期无需交</span><StatusPill v-else-if="row.consecutive" tone="down" text="连续未交" /><span v-else class="jc-muted jc-small">上期已交</span></template>
               </el-table-column>
             </el-table>
           </Panel>
@@ -81,12 +81,13 @@
             <el-table-column label="岗位" min-width="140" prop="position" />
             <el-table-column label="本期" width="110">
               <template #default="{ row }">
-                <StatusPill v-if="row.submitted" :tone="row.late ? 'warn' : 'up'" :text="row.late ? '迟交' : '已提交'" />
+                <StatusPill v-if="!row.user_id" tone="warn" text="副站未建档" />
+                <StatusPill v-else-if="row.submitted" :tone="row.late ? 'warn' : 'up'" :text="row.late ? '迟交' : '已提交'" />
                 <StatusPill v-else tone="down" text="未提交" />
               </template>
             </el-table-column>
             <el-table-column label="提交时间" width="150"><template #default="{ row }">{{ row.submit_time ? datetime(row.submit_time) : '—' }}</template></el-table-column>
-            <el-table-column label="上期" width="90"><template #default="{ row }"><span :class="row.prev_submitted ? 'jc-muted' : 'jc-down'">{{ row.prev_submitted ? '已交' : '未交' }}</span></template></el-table-column>
+            <el-table-column label="上期" width="90"><template #default="{ row }"><span :class="row.prev_submitted || row.prev_required === false ? 'jc-muted' : 'jc-down'">{{ row.prev_required === false ? '无需交' : row.prev_submitted ? '已交' : '未交' }}</span></template></el-table-column>
           </el-table>
         </Panel>
       </template>
@@ -118,6 +119,12 @@ const syncState = ref(null)
 const loading = ref(false); const syncing = ref(false); const reminding = ref(false)
 const selected = ref([])
 const deptFilter = ref('')
+const remindableCount = computed(() => d.value?.missing.filter(row => row.remindable !== false).length || 0)
+const description = computed(() => {
+  if (d.value?.named_roster) return '自 ' + d.value.roster_from + ' 起，仅指定的 ' + d.value.required + ' 位负责人需交月报。月末最后三天及次月前三天 17:00 提醒未提交人员。'
+  if (type.value === 'weekly') return '以企业微信「汇报」提交记录为准。每周五 17:00 提醒未提交人员。'
+  return '以企业微信「汇报」提交记录和所选期间的应交名单为准。'
+})
 
 const pct = (v) => (v == null ? '—' : (v * 100).toFixed(1))
 const deadlineHint = computed(() => (d.value && dayjs().isBefore(dayjs(d.value.deadline)) ? '尚未截止' : '已截止'))
@@ -157,7 +164,7 @@ async function sync() {
   } finally { syncing.value = false }
 }
 async function remind(ids) {
-  const n = ids ? ids.length : d.value.missing.length
+  const n = ids ? ids.length : remindableCount.value
   await ElMessageBox.confirm(`将通过企业微信向 ${n} 人发送${d.value.type_name}催交提醒，确认发送？`, '一键催交', { type: 'warning' })
   reminding.value = true
   try {

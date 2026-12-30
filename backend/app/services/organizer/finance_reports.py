@@ -32,7 +32,7 @@ def _submissions(ctx):
         period = submissions.current_period(kind)
         if submissions.deadline_of(kind, period) >= now():
             continue
-        expected = {u.id for u in submissions.required_users(ctx.db, kind)}
+        expected = {u.id for u in submissions.required_users(ctx.db, kind, period) if u.id is not None}
         missing = expected - submitted[kind, period]
         if missing:
             yield Edge("submissions", f"due:{kind}:{period}", f"{period} · {label}有 {len(missing)} 人待核对",
