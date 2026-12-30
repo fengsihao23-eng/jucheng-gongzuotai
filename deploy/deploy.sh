@@ -52,7 +52,7 @@ say "2/6 创建目录 $REMOTE_DIR"
 "${SSH[@]}" "mkdir -p '$REMOTE_DIR/backend' '$REMOTE_DIR/frontend' '$REMOTE_DIR/deploy/backups'"
 
 say "3/6 同步代码与构建产物"
-RSYNC_EXCLUDES=(--exclude '.DS_Store' --exclude '__pycache__' --exclude '*.pyc' --exclude '.pytest_cache'
+RSYNC_EXCLUDES=(--exclude '._*' --exclude '.DS_Store' --exclude '__pycache__' --exclude '*.pyc' --exclude '.pytest_cache'
   --exclude '.venv' --exclude 'var' --exclude 'node_modules' --exclude '.env')
 rsync -az --delete -e "$RSYNC_SSH" "${RSYNC_EXCLUDES[@]}" "$ROOT/backend/" "$SERVER:$REMOTE_DIR/backend/"
 rsync -az --delete -e "$RSYNC_SSH" --exclude '.DS_Store' "$ROOT/frontend/dist/" "$SERVER:$REMOTE_DIR/frontend/dist/"
