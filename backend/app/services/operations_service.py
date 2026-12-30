@@ -848,6 +848,7 @@ def project_detail(db, p, project_id):
     quantity_unit = (quantity_batch or {}).get("result", {}).get("unit", "根")
     quantity_total = sum((int(s.get("equipment_quantity") or 0) for s in schools), 0)
     procurement_source = (quantity_batch or {}).get("result", {}).get("source", {})
+    procurement_summary = (quantity_batch or {}).get("result", {}).get("metadata", {})
     return {**project_dict(db, p, project),
             "can_delete": can_delete_project(p),
             "can_configure": role(db, p, project) == "manager" and (can_manage_all(p) or p.has_section("operations", "settings")),
@@ -870,6 +871,7 @@ def project_detail(db, p, project_id):
                            "quantity_total": quantity_total if can_procurement else None,
                            "quantity_unit": quantity_unit if can_procurement else None,
                            "procurement_source": procurement_source if can_procurement else None,
+                           "procurement_summary": procurement_summary if can_procurement else None,
                            "daily": [{"date": k, "amount": v} for k, v in sorted(daily.items())],
                            "note": "已登记投入按清单金额（有填写时）或数量 × 单价汇总，加人工及其他投入；未标价不计入已知金额。利旧、拆回、调拨及折扣请结合备注核对。收入按实际收款日期登记，不等同于财务利润。"}}
 

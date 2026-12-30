@@ -65,6 +65,13 @@
         <span v-else class="jc-muted jc-small">把在线文档链接发我后接入定时同步</span>
       </div>
     </div>
+    <Panel v-if="mode === 'procurement' && quantityMode && procurementSummary" title="采购数量概览" :sub="`数据周期：${procurementSource?.period || '当前导入批次'} · 合计 ${project.financials.quantity_total || 0} ${project.financials.quantity_unit || '根'}`" class="procurement-insights mt-16">
+      <div class="insight-kpis">
+        <div v-for="item in gradeTotals" :key="item.name" class="insight-kpi"><span>{{ item.name }}</span><strong>{{ item.value }}</strong><small>{{ project.financials.quantity_unit || '根' }}</small></div>
+      </div>
+      <div class="insight-charts"><div class="insight-chart"><h4>年级与用途分布</h4><Chart :option="gradeChart" height="250px" /></div><div class="insight-chart"><h4>县区分布</h4><Chart :option="districtChart" height="250px" /></div></div>
+      <div v-if="channelSummary.length" class="channel-summary"><h4>渠道填写率</h4><el-table :data="channelSummary" size="small" max-height="260"><el-table-column prop="name" label="学校 / 渠道" min-width="150" /><el-table-column prop="taken" label="拿货" width="90" align="right" /><el-table-column prop="filled" label="填写" width="90" align="right" /><el-table-column label="填写率" width="150"><template #default="{ row }"><el-progress :percentage="Math.round(Number(row.fill_rate || 0) * 100)" :stroke-width="8" :color="Number(row.fill_rate || 0) >= 0.95 ? '#34c759' : '#ff9f0a'" /></template></el-table-column><el-table-column prop="unfilled" label="未填写" width="90" align="right" /></el-table></div>
+    </Panel>
     <el-collapse v-if="mode === 'directory' && project.import_batches?.length" class="mt-16"><el-collapse-item title="已导入资料与核对说明" name="sources"><div v-for="b in project.import_batches" :key="b.id"><b>{{ b.source_name }}</b><p class="jc-small">{{ b.result.rows }} 条记录 · 已登记金额 {{ money(b.result.amount) }}</p><p v-for="(n, i) in b.result.notes" :key="i" class="jc-muted jc-small">{{ n }}</p></div></el-collapse-item></el-collapse>
     <Panel v-if="mode === 'income' && project.financials.daily.length" title="每日收入" class="mt-16"><Chart :option="incomeChart" height="240px" /></Panel>
     <Panel v-if="mode === 'income' && project.unassigned_incomes?.length" title="项目公共收入（未分摊学校）" :sub="`合计 ${money(project.financials.unassigned_income)}，已计入累计登记收入`" class="mt-16"><el-table :data="project.unassigned_incomes" max-height="300" @row-contextmenu="projectIncomeMenu"><el-table-column prop="income_date" label="收款日期" width="130" /><el-table-column label="金额（元）" width="130"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column><el-table-column prop="note" label="来源与说明" min-width="300" show-overflow-tooltip /></el-table></Panel>
@@ -171,6 +178,12 @@ const labels = { directory: '查看档案', procurement: '查看采购', income:
 const can = section => (props.project.visible_sections || []).includes(section)
 const quantityMode = computed(() => props.project.financials?.procurement_mode === 'quantity')
 const procurementSource = computed(() => props.project.financials?.procurement_source || null)
+const procurementSummary = computed(() => props.project.financials?.procurement_summary || null)
+const gradeTotals = computed(() => Object.entries(procurementSummary.value?.grade_totals || {}).map(([name, value]) => ({ name, value: Number(value || 0) })))
+const districtTotals = computed(() => Object.entries(procurementSummary.value?.district_totals || {}).map(([name, value]) => ({ name, value: Number(value || 0) })).sort((a, b) => b.value - a.value))
+const channelSummary = computed(() => procurementSummary.value?.channel_summary || [])
+const gradeChart = computed(() => ({ tooltip: { trigger: 'axis' }, grid: { left: 78, right: 20, top: 16, bottom: 30 }, xAxis: { type: 'value', axisLabel: { color: '#8e8e93' } }, yAxis: { type: 'category', data: gradeTotals.value.map(item => item.name), axisLabel: { color: '#6e6e73' } }, series: [{ type: 'bar', data: gradeTotals.value.map(item => item.value), barMaxWidth: 24, itemStyle: { color: '#0a84ff', borderRadius: [0, 8, 8, 0] } }] }))
+const districtChart = computed(() => ({ tooltip: { trigger: 'axis' }, grid: { left: 58, right: 20, top: 16, bottom: 32 }, xAxis: { type: 'category', data: districtTotals.value.map(item => item.name), axisLabel: { color: '#6e6e73', interval: 0, rotate: districtTotals.value.length > 5 ? 25 : 0 } }, yAxis: { type: 'value', axisLabel: { color: '#8e8e93' } }, series: [{ type: 'bar', data: districtTotals.value.map(item => item.value), barMaxWidth: 28, itemStyle: { color: '#5856d6', borderRadius: [8, 8, 0, 0] } }] }))
 const localMenu = (kind, title, name) => rowDeletion(row => (props.project.can_manage || removalAuth.hasDeleteGrant) &&
   recordRemoval(kind, row.id, name(row), () => emit('saved'), { title }))
 const equipmentMenu = localMenu('operation-equipment', '删除设备登记', row => row.product_name)
@@ -259,6 +272,7 @@ async function save() {
 .school-details > .jc-row { flex-wrap: wrap; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 22px 0 16px; }.section-head { margin: 12px 0 20px; gap: 16px; flex-wrap: wrap; }.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.plain { white-space: pre-wrap; line-height: 1.8; }
 .procurement-source { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 16px; padding: 14px 18px; border: 1px solid var(--jc-line); border-radius: var(--jc-radius); background: linear-gradient(135deg, rgba(27, 50, 117, .045), rgba(255, 255, 255, .72)); }
+.procurement-insights { overflow: hidden; }.insight-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 18px; }.insight-kpi { padding: 14px 16px; border-radius: 14px; background: #f5f5f7; display: grid; gap: 4px; }.insight-kpi span, .insight-kpi small { color: var(--jc-ink-3); font-size: 12px; }.insight-kpi strong { font-size: 24px; color: var(--jc-ink); letter-spacing: -.03em; }.insight-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }.insight-chart { min-width: 0; padding: 14px 8px 4px; border: 1px solid var(--jc-line-2); border-radius: 14px; }.insight-chart h4, .channel-summary h4 { margin: 0 12px 6px; color: var(--jc-ink-2); }.channel-summary { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--jc-line-2); }
 .procurement-source-main, .procurement-source-side { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .procurement-source-main p { margin: 4px 0 0; color: var(--jc-ink-3); font-size: 12px; }
 .procurement-source-side { flex-wrap: wrap; justify-content: flex-end; }
@@ -276,4 +290,5 @@ async function save() {
 .ctx-item.danger { color: var(--el-color-danger, #d9534f); }
 @media(max-width: 500px) { .two { grid-template-columns: 1fr; gap: 0; } }
 @media(max-width: 700px) { .procurement-source { align-items: flex-start; flex-direction: column; } .procurement-source-side { justify-content: flex-start; } }
+@media(max-width: 800px) { .insight-charts { grid-template-columns: 1fr; } }
 </style>
