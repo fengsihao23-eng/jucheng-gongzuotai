@@ -56,6 +56,7 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "operations.sports_report_feed", "operations.sync_sports_report",  # 双站只读接口及绑定人手动同步
     "kb.direct",
     "kb_sharing.policy", "kb_sharing.update_policy", "kb_sharing.requests", "kb_sharing.create",
     "kb_sharing.choices", "kb_sharing.decision", "kb_sharing.read",
@@ -272,6 +273,7 @@ ROUTE_LABELS = {
     "projects.update_project_task": "修改项目任务", "projects.project_task_feedback": "提交项目任务反馈",
     "market.add_key_project_team": "添加项目团队成员",
     "operations.operations_performance_income": "查看项目月度实际收入", "operations.daily_receipts": "查询项目每日收款明细",
+    "operations.sports_report": "查看体育综合售后处理登记及跳绳问题年、月汇总",
     "operations.warehouse_wecom_report": "查看仓库企微报表", "operations.product_choices": "查询本次采购或仓库操作可用的产品",
     "operations.list_competitors": "查看运营项目对手信息", "operations.add_competitor": "登记运营项目对手信息",
     "operations.edit_competitor": "更新运营项目对手信息", "operations.list_project_users": "查看项目用户清单",

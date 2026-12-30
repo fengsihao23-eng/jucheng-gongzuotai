@@ -1,6 +1,7 @@
 """One project content policy for pages, reports, notifications and assistant calls."""
 from sqlalchemy import select
 from app.core.audit import log_op
+from app.core.config import settings
 from app.core.permission_catalog import OPERATION_SECTIONS
 from app.core.response import bad_request, conflict, forbidden
 from app.models import OpsMember, OpsMemberView, OpsProject, OpsProjectControl, OpsProjectFeatures, SysUser
@@ -12,12 +13,17 @@ SECTIONS = {**OPERATION_SECTIONS, "tasks": "任务情况", "arrears": "欠费维
 SCHOOL_FEATURES = {"outreach", "procurement", "income"}
 
 
-def feature_options():
+def sports_project(project):
+    return bool(project and project.id == settings.sports_after_sales_project_id
+                and project.name.strip() == "体育综合" and project.status != "deleted")
+
+
+def feature_options(project=None):
     common = {"tasks", "team", "competitors", "progress", "reports", "outreach", "user_list", "settings"}
     presets = {"campus": common | LEGACY_SECTIONS, "alarm": common | ALARM_FEATURES | {"products"},
                "general": common}
     return {"features": [{"value": key, "label": label, "required": False, "depends_on": []}
-                         for key, label in SECTIONS.items()],
+                         for key, label in SECTIONS.items() if key != "after_sales" or sports_project(project)],
             "feature_presets": {name: [key for key in SECTIONS if key in keys] for name, keys in presets.items()}}
 
 
@@ -43,6 +49,8 @@ def save_features(db, p, project, sections, expected_revision, *, creating, lega
     if not creating and expected_revision != before["revision"]:
         raise conflict("项目标准功能已变化，请刷新后重试")
     chosen = set(sections)
+    if "after_sales" in chosen and not sports_project(project):
+        raise bad_request("售后处理登记仅适用于已绑定的体育综合项目")
     selected = [key for key in SECTIONS if key in chosen]
     row = db.get(OpsProjectFeatures, project.id)
     if row and row.sections == selected:

@@ -14,6 +14,9 @@
           <el-tab-pane v-if="canSection('tasks')" label="任务情况" name="tasks">
             <ProjectTaskBoard :key="project.id" ref="taskBoard" v-model:task-id="taskId" :project="project" @refresh="load" />
           </el-tab-pane>
+          <el-tab-pane v-if="canSection('after_sales')" label="售后处理登记" name="after_sales" lazy>
+            <SportsAfterSales :key="project.id" :project-id="project.id" :active="tab === 'after_sales'" />
+          </el-tab-pane>
           <el-tab-pane v-if="canSection('progress')" label="项目进度" name="progress" lazy>
             <ProjectProgress :project="project" @saved="load" @open-task="openTask" />
           </el-tab-pane>
@@ -74,6 +77,7 @@ import ProjectTaskBoard from './operations/ProjectTaskBoard.vue'
 import CompetitorInfo from './operations/CompetitorInfo.vue'
 import OpsDigest from './operations/OpsDigest.vue'
 import SchoolData from './operations/SchoolData.vue'
+import SportsAfterSales from './operations/SportsAfterSales.vue'
 import ProjectDailyIncome from './operations/ProjectDailyIncome.vue'
 import ProjectPerformanceIncome from './operations/ProjectPerformanceIncome.vue'
 import CampusIncomeReport from './operations/CampusIncomeReport.vue'

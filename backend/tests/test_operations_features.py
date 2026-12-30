@@ -23,7 +23,9 @@ def test_new_projects_have_separate_features_and_disabled_endpoints(client, logi
     head = login("admin")
     catalog = data(client.get(BASE + "/options", headers=head))
     sections = [r["value"] for r in catalog["features"]]
-    assert sections == list(OPERATION_SECTIONS)
+    # "after_sales" is only offered when editing the project bound to the WeCom document.
+    assert sections == [key for key in OPERATION_SECTIONS if key != "after_sales"]
+    assert client.post(BASE, headers=head, json=project_body(db, enabled_sections=["after_sales"])).status_code == 400
     assert all(not r["required"] and not r["depends_on"] for r in catalog["features"])
     permissions = data(client.get("/api/v1/admin/roles", headers=head))["permission_groups"]
     assert next(r["sections"] for r in permissions if r["key"] == "operations") == OPERATION_SECTIONS

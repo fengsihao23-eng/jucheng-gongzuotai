@@ -5,7 +5,7 @@ from app.core.permissions import COLLECTION_RECEIPT_REVIEW, OPERATIONS_FEEDBACK
 OPERATION_SECTIONS = {
     "tasks": "任务情况 / 月度任务 / 当前待办", "team": "项目团队", "competitors": "对手信息",
     "progress": "项目进度", "reports": "周报 / 月报", "outreach": "市场开拓",
-    "procurement": "学校采购", "income": "收入情况", "products": "设备产品库",
+    "procurement": "学校采购", "after_sales": "售后处理登记", "income": "收入情况", "products": "设备产品库",
     "funds": "经费与审批", "warehouse": "仓库物料", "device_maintenance": "设备运维",
     "arrears": "欠费维护 / 欠款维护", "collection_maintenance": "回款维护",
     "customers": "客户资料维护", "scrap": "设备报废", "user_list": "用户清单", "settings": "工作设置",

@@ -30,9 +30,30 @@ from app.schemas.operations_assets import AssetMovementIn, MaintenanceIn, Mainte
 from app.services import operations_assets as assets
 from app.services import operations_competitors as competitors
 from app.services import operations_users as project_users
+from app.services import sports_after_sales
 
 router = APIRouter(prefix="/operations", tags=["operations"])
 Menu = Depends(require_menu("operations"))
+
+
+@router.get("/sports-after-sales/feed", include_in_schema=False)
+def sports_report_feed(request: Request, db: Session = Depends(get_db)):
+    data = sports_after_sales.feed(db, request.headers.get("X-Sports-Feed-Key", ""))
+    return ok(data, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{project_id}/after-sales")
+def sports_report(project_id: int, p: Principal = Menu, db: Session = Depends(get_db)):
+    project = ops.get_project(db, p, project_id)
+    content_scope.require(db, p, project, "after_sales")
+    return ok(sports_after_sales.view(db, p, project), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{project_id}/after-sales/sync")
+def sync_sports_report(project_id: int, p: Principal = Menu, db: Session = Depends(get_db)):
+    project = ops.get_project(db, p, project_id)
+    content_scope.require(db, p, project, "after_sales")
+    return ok(sports_after_sales.sync(db, p, project), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/income/operations-performance")
@@ -148,7 +169,7 @@ def options(project_id: int | None = None, p: Principal = Menu, db: Session = De
         q = q.where(SysUser.id.in_([m["user_id"] for m in ops.members(db, project)] if project else [p.id]))
     return ok({"users": [{"id": u.id, "name": u.name, "dept": u.dept_code, "department": u.department.name if u.department else None} for u in db.scalars(q)],
                "categories": ops.project_categories(db, p),
-               **content_scope.feature_options(),
+               **content_scope.feature_options(project),
                **(plans.options(db, p, project) if project else {})})
 
 

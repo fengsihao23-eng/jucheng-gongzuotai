@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -46,6 +47,11 @@ class Settings(BaseSettings):
 
     scheduler_enabled: bool = True
     scheduler_sync_only: bool = False
+    # 仅绑定指定运营项目。副站只拉取已核对的售后汇总，不共享企微个人连接。
+    sports_after_sales_project_id: int = 0
+    sports_after_sales_docid: str = ""
+    sports_after_sales_replica: bool = False
+    sports_after_sales_feed_key: SecretStr = SecretStr("")
     approval_reconcile_enabled: bool = True  # 企微审批接口未授权时可关闭兜底对账
     timezone: str = "Asia/Shanghai"
 

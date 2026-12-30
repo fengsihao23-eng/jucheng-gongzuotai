@@ -15,6 +15,13 @@ FEEDBACK_CRON = {"day_of_week": "tue,fri", "hour": 10, "minute": 0}
 FEEDBACK_SCHEDULE = "每周二、周五 10:00（北京时间）"
 
 
+@data_sync_job("sports_after_sales_sync", "体育综合售后处理登记企微同步", 27)
+def sync_sports_after_sales(db, params):
+    from app.services import sports_after_sales
+
+    return sports_after_sales.sync(db)
+
+
 def _deliver(db, notices):
     pending_ids = [n.id for n in notices if n.channel == "wecom_app"]
     db.commit()
