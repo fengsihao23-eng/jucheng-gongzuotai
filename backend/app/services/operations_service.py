@@ -446,7 +446,7 @@ def school_data(db, project):
     def procurement_meta(note):
         text = note or ""
         def line(label):
-            match = re.search(rf"{re.escape(label)}：([^\\n]*)", text)
+            match = re.search(rf"{re.escape(label)}：([^\n]*)", text)
             return match.group(1).strip() if match else ""
         enrollment = {}
         match = re.search(r"年级人数：七年级\s*(\d+)、八年级\s*(\d+)、九年级\s*(\d+)", text)
