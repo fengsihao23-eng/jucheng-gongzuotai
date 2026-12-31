@@ -30,15 +30,14 @@
       <div class="charts">
         <section class="jc-card graphic" aria-labelledby="patrol-composition-title">
           <h2 id="patrol-composition-title">设备在线分布</h2>
-          <div class="legend"><span><i class="ok" />在线</span><span><i class="red" />离线</span><span><i class="unknown" />未检测</span></div>
+          <div class="legend"><span><i class="ok" />在线</span><span><i class="red" />离线</span></div>
           <div v-for="row in deviceRows" :key="row.kind" class="distribution">
-            <div><strong>{{ row.label }}</strong><span>{{ row.total == null ? '等待数据' : formatCount(row.total) + ' 个' }}</span></div>
-            <div class="stack" role="img" :aria-label="row.label + ' 在线 ' + formatCount(row.online) + '，离线 ' + formatCount(row.offline) + '，未检测 ' + formatCount(row.unknown)">
-              <i v-if="row.total" class="ok" :style="{ width: width(row.online, row.total) }" />
-              <i v-if="row.total" class="red" :style="{ width: width(row.offline, row.total) }" />
-              <i v-if="row.total" class="unknown" :style="{ width: width(row.unknown, row.total) }" />
+            <strong>{{ row.label }}</strong>
+            <div class="stack" aria-hidden="true">
+              <i class="ok" :style="{ width: width(row.online, row.detected) }" />
+              <i class="red" :style="{ width: width(row.offline, row.detected) }" />
             </div>
-            <div class="distribution-detail"><span>在线 {{ formatCount(row.online) }}</span><span>离线 {{ formatCount(row.offline) }}</span><span>未检测 {{ formatCount(row.unknown) }}</span></div>
+            <div class="distribution-detail"><span>在线 {{ formatCount(row.online) }}</span><span>离线 {{ formatCount(row.offline) }}</span></div>
           </div>
         </section>
         <section class="jc-card graphic" aria-labelledby="patrol-workflow-title">
@@ -66,7 +65,7 @@
             <div class="rules-content">
               <strong>巡检口径</strong>
               <p>只统计「阳江市教育局一键报警平台」返回的设备，并要求台账“结果判定”为“已安装”且设备有有效 IP。撤校、未安装、欠费拆机、重复、无 IP 的设备不纳入。</p>
-              <p>视频监控点离线只统计视频监控点接口返回的摄像头和录像机。录像机设备离线只统计编码设备接口返回的录像机和报警盒，两组数据分别统计，不跨接口相加。</p>
+              <p>“摄像头”沿用视频监控点口径，包含该接口返回的摄像头和录像机。“录像机”和“报警盒”分别统计编码设备接口中对应的设备。在线分布只计算已明确在线或离线的设备。</p>
               <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
               <p>“未录制”要求在线状态为 1 且录制状态为 0。当前离线页保留未恢复事件，待复核表示本轮没有得到可确认状态。</p>
               <p>接单状态由人员手动操作。撤回后保留接单人和接单时间，并同步到 Excel 下载。</p>
@@ -264,8 +263,6 @@ const healthMessage = computed(() => {
   if (states.some(feed => feed.state !== 'ok')) return '部分巡检结果等待更新，数字以上次成功时间为准。'
   return ''
 })
-const cameraParts = computed(() => summary.value?.camera_subtypes || {})
-const encoderParts = computed(() => summary.value?.encoder_subtypes || {})
 const workflowStats = computed(() => {
   const counts = summary.value?.workflow_status_counts || {}
   return [
@@ -278,24 +275,26 @@ const workflowStats = computed(() => {
   ]
 })
 const workflowPeak = computed(() => Math.max(1, ...workflowStats.value.map(row => row.value)))
-const metricCards = computed(() => {
-  const f = feeds.value
-  const camera = cameraParts.value.camera || {}
-  const cameraRecorder = cameraParts.value.recorder || {}
-  const recorder = encoderParts.value.recorder || {}
-  const alarmBox = encoderParts.value.alarm_box || {}
+function deviceRow(kind, label, icon, counts) {
+  const { total, offline, unknown = 0 } = counts || {}
+  const online = total == null || offline == null ? null : Math.max(0, total - offline - unknown)
+  return { kind, label, icon, online, offline, detected: online == null ? 0 : online + offline }
+}
+const deviceRows = computed(() => {
+  // The camera feed already includes all video points. Only the encoder feed needs splitting.
+  const { camera, encoder } = feeds.value
+  const parts = encoder?.total == null ? null : summary.value?.encoder_subtypes
   return [
-    { kind: 'camera', title: '视频监控点离线', value: (camera.offline || 0) + (cameraRecorder.offline || 0), note: '', icon: VideoCamera, unit: '个' },
-    { kind: 'recorder', title: '录像机离线', value: recorder.offline, note: '', icon: Camera, unit: '个' },
-    { kind: 'alarm_box', title: '报警盒离线', value: alarmBox.offline, note: '', icon: Bell, unit: '个' },
-    { kind: 'unrecorded', title: '未录制', value: f.unrecorded?.total, note: '', icon: Bell, unit: '个' },
-    { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
+    deviceRow('camera', '摄像头', VideoCamera, camera),
+    deviceRow('recorder', '录像机', Camera, parts?.recorder),
+    deviceRow('alarm_box', '报警盒', Bell, parts?.alarm_box),
   ]
 })
-const deviceRows = computed(() => Object.entries(titles).map(([kind, label]) => {
-  const { total, offline, unknown } = feeds.value[kind] || {}
-  return { kind, label, total, offline, unknown, online: total == null ? null : total - offline - unknown }
-}))
+const metricCards = computed(() => [
+  ...deviceRows.value.map(({ kind, label, icon, offline }) => ({ kind, title: label + '离线', value: offline, icon, unit: '个' })),
+  { kind: 'unrecorded', title: '未录制', value: feeds.value.unrecorded?.total, icon: Bell, unit: '个' },
+  { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
+])
 const regions = computed(() => (summary.value?.regions || []).map(row => ({ ...row, total: row.camera + row.encoder + row.unrecorded })))
 const peak = computed(() => regions.value[0]?.total || 0)
 
@@ -516,10 +515,9 @@ onUnmounted(() => {
 .ok { background: #438775; }.red { background: #c34f57; }.unknown { background: #8698ad; }
 .indigo { background: #5369a5; }.amber { background: #be8834; }
 .distribution + .distribution { margin-top: 20px; }
-.distribution > div:first-child, .distribution-detail { display: flex; justify-content: space-between; gap: 9px; }
-.distribution > div:first-child { margin-bottom: 8px; font-size: 13px; }
+.distribution > strong { display: block; margin-bottom: 8px; font-size: 13px; }
 .stack { display: flex; height: 13px; background: #eef1f5; border-radius: 20px; overflow: hidden; }
-.distribution-detail { margin-top: 6px; color: var(--jc-ink-3); font-size: 12px; }
+.distribution-detail { display: flex; justify-content: space-between; margin-top: 6px; color: var(--jc-ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .workflow-stat + .workflow-stat { margin-top: 14px; }
 .workflow-stat-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; font-size: 13px; }
 .workflow-stat-head b { font-variant-numeric: tabular-nums; }
