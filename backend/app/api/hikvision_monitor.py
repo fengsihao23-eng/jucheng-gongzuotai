@@ -40,6 +40,7 @@ class IncidentWorkflowBatchIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     incident_ids: list[PositiveInt] = Field(min_length=1, max_length=500)
     status: Literal["ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"]
+    expected_recovery_at: AwareDatetime | None = None
 
 
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
@@ -211,7 +212,9 @@ def claim_record(body: IncidentClaimIn, request: Request, incident_id: int = Pat
 @router.patch("/records/workflow/batch")
 def workflow_batch(body: IncidentWorkflowBatchIn, request: Request,
                    p: Principal = Access, db: Session = Depends(get_db)):
-    result = monitor.change_incident_workflow_batch(db, p, body.incident_ids, body.status, client_ip(request))
+    result = monitor.change_incident_workflow_batch(
+        db, p, body.incident_ids, body.status, client_ip(request), body.expected_recovery_at,
+    )
     db.commit()
     return ok(result, headers=PRIVATE)
 

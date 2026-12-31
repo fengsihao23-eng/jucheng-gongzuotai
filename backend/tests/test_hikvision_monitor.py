@@ -89,7 +89,7 @@ def test_live_status_notifications_permissions_and_spreadsheet(client, db, login
     summary = client.get(BASE, headers=auth(member)).json()["data"]
     assert summary["feeds"]["camera"]["state"] == "failed" and summary["feeds"]["camera"]["offline"] == 1
     assert summary["feeds"]["unrecorded"]["state"] == "failed"
-    assert summary["history_count"] == 3
+    assert summary["history_count"] == 1
     unrecorded = client.get(BASE + "/records", headers=auth(member), params={"category": "unrecorded"}).json()["data"]
     assert unrecorded["total"] == 1 and unrecorded["items"][0]["asset_code"] == "nvr-feed"
     combined = client.get(BASE + "/records", headers=auth(member), params={"category": "all", "size": 100}).json()["data"]

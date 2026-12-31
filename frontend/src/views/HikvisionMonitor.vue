@@ -20,7 +20,7 @@
     <template v-if="summary">
       <section class="metrics" aria-label="巡检汇总">
         <button v-for="metric in metricCards" :key="metric.kind" type="button" :class="['metric', metric.kind]"
-                @click="browseDetails(metric.kind)">
+                :aria-pressed="focus === metric.kind" @click="browseDetails(metric.kind)">
           <span class="metric-label"><el-icon><component :is="metric.icon" /></el-icon>{{ metric.title }}</span>
           <span class="metric-value">{{ formatCount(metric.value) }} <small v-if="metric.value != null">{{ metric.unit }}</small></span>
           <span v-if="metric.note" class="metric-foot">{{ metric.note }}</span>
@@ -55,8 +55,8 @@
       <section ref="detailsPanel" class="jc-card details" aria-labelledby="patrol-detail-title">
         <div class="details-header">
           <div class="details-heading">
-            <h2 id="patrol-detail-title">巡检明细</h2>
-            <span>{{ formatCount(records.total) }} 个点位<span v-if="summary.pending"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
+            <h2 id="patrol-detail-title">{{ historyView ? '历史事件' : '巡检明细' }}</h2>
+            <span>{{ formatCount(records.total) }} {{ historyView ? '条' : '个点位' }}<span v-if="!historyView && summary.pending"> · {{ formatCount(summary.pending) }} 条待复核</span></span>
           </div>
           <el-popover placement="bottom-end" :width="390" trigger="click" popper-class="patrol-rules-popover">
             <template #reference>
@@ -67,19 +67,19 @@
               <p>只统计「阳江市教育局一键报警平台」返回的设备，并要求台账“结果判定”为“已安装”且设备有有效 IP。撤校、未安装、欠费拆机、重复、无 IP 的设备不纳入。</p>
               <p>“摄像头”沿用视频监控点口径，包含该接口返回的摄像头和录像机。“录像机”和“报警盒”分别统计编码设备接口中对应的设备。在线分布只计算已明确在线或离线的设备。</p>
               <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
-              <p>每个底表点位一行，汇总当前离线、未录制及历史事件。离线数量只计三类设备中明确离线的台数。缺少平台数据时显示“—”。</p>
-              <p>首次发现时间取该点位本次异常最早的离线事件。仅有历史事件时显示最近一次的发现时间。持续时间直接取海康的状态持续时长，设备时长不同则分别列出。仅未录制时显示摄像头的在线时长。</p>
-              <p>每个点位只计一次处理状态。筛选设备类型后，操作仍对该点位当前全部离线设备生效。平台已确认恢复的历史记录不变。撤回保留接单人和接单时间。下载的首张表按当前筛选导出所有页，其余表保留完整记录。</p>
+              <p>巡检明细按点位显示当前待处理的离线和未录制记录。离线数量只计三类设备中明确离线的台数。缺少平台数据时显示“—”。</p>
+              <p>首次发现时间取该点位本次异常最早的离线事件。持续时间直接取海康的状态持续时长，设备时长不同则分别列出。仅未录制时显示摄像头的在线时长。</p>
+              <p>每个点位统一处理，设备筛选不拆分工单。恢复后自动归档，同一时间恢复的同一处点位计一次。人工恢复可由操作人或管理员撤回，平台确认恢复后锁定。上方设备数量仍按平台实际状态统计。</p>
             </div>
           </el-popover>
         </div>
         <div class="detail-controls">
           <el-tag v-if="focus" closable @close="browseDetails('')">{{ focusTitle }}</el-tag>
-          <el-select v-model="deviceTypeFilter" placeholder="全部设备类型" aria-label="设备类型" @change="focus = ''; resetPage()">
+          <el-select v-model="deviceTypeFilter" placeholder="全部设备类型" aria-label="设备类型" @change="changeDeviceFilter">
             <el-option label="全部设备类型" value="" /><el-option label="摄像头" value="camera" />
             <el-option label="录像机" value="recorder" /><el-option label="报警盒" value="alarm_box" />
           </el-select>
-          <el-select v-model="workflowFilter" placeholder="全部处理状态" aria-label="处理状态" @change="resetPage">
+          <el-select v-model="workflowFilter" placeholder="全部处理状态" aria-label="处理状态" @change="changeWorkflowFilter">
             <el-option label="全部处理状态" value="" />
             <el-option v-for="option in workflowOptions" :key="option.status" :label="option.label" :value="option.status" />
           </el-select>
@@ -88,16 +88,16 @@
             <template #append><el-button :icon="Search" aria-label="执行搜索" @click="resetPage" /></template>
           </el-input>
         </div>
-        <div v-if="selectedRows.length" class="batch-controls">
+        <div v-if="!historyView && selectedRows.length" class="batch-controls">
           <span>已选 {{ selectedRows.length }} 个点位</span>
           <el-select v-model="batchStatus" aria-label="批量处理状态" placeholder="批量处理状态">
-            <el-option v-for="option in workflowOptions" :key="option.status" :label="option.label" :value="option.status" />
+            <el-option v-for="option in batchOptions" :key="option.status" :label="option.label" :value="option.status" />
           </el-select>
           <el-button type="primary" :loading="batchBusy" :disabled="!batchStatus || workflowRequests.size > 0" @click="applyBatchStatus">应用到选中</el-button>
         </div>
         <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}</div>
         <p v-if="records.duration_notice" class="duration-notice">{{ records.duration_notice }}</p>
-        <el-table :class="{ dense: tableWidth < 1400 }" v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
+        <el-table v-if="!historyView" key="active" :class="{ dense: tableWidth < 1400 }" v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
                   @selection-change="selectedRows = $event">
           <el-table-column type="selection" width="34" :selectable="canSelectRow" />
           <el-table-column v-if="columns.compact" label="点位明细">
@@ -115,6 +115,7 @@
                 <div>离线数量 {{ row.offline_count }}　录制状态 {{ row.recording_status }}</div>
                 <div>首次发现时间　{{ time(row.found_at) }}</div>
                 <div class="site-duration">持续时间 <span class="platform-duration">{{ row.duration }}</span></div>
+                <HikvisionWorkflow :row="row" :pairs="workflowPairs" :busy="isBusy(row)" @choose="chooseWorkflow" />
               </div>
             </template>
           </el-table-column>
@@ -157,28 +158,54 @@
               </template>
             </el-table-column>
           </template>
-          <el-table-column label="处理状态" :width="columns.action" align="center">
+          <el-table-column v-if="!columns.compact" label="处理状态" :width="columns.action" align="center">
             <template #default="{ row }">
-              <el-popover v-if="row.workflow?.can_change" trigger="click" placement="left" width="min(450px, 90vw)">
-                <template #reference>
-                  <el-button link type="primary" :aria-label="row.school_name + '处理状态 ' + workflowLabel(row.workflow)">
-                    {{ workflowLabel(row.workflow) }}
-                  </el-button>
-                </template>
-                <strong>{{ row.school_name }}</strong>
-                <div class="workflow-cell" role="group" aria-label="点位处理状态">
-                  <div v-for="pair in workflowPairs" :key="pair.field" class="workflow-pair">
-                    <el-checkbox v-for="option in pair.options" :key="option.status"
-                                 :model-value="row.workflow[pair.field] === option.value"
-                                 :disabled="batchBusy || workflowRequests.has(row.id) || (option.status === 'unclaimed' && !row.workflow.can_withdraw)"
-                                 @change="chooseWorkflow(row, pair.field, option)">{{ option.label }}</el-checkbox>
-                  </div>
-                </div>
-              </el-popover>
-              <span v-else-if="row.workflow" class="claim-readonly">{{ workflowLabel(row.workflow) }}</span>
-              <span v-else class="claim-readonly">—</span>
+              <HikvisionWorkflow :row="row" :pairs="workflowPairs" :busy="isBusy(row)" @choose="chooseWorkflow" />
             </template>
           </el-table-column>
+        </el-table>
+        <el-table v-else key="history" v-loading="recordsLoading" :data="records.items" class="history-table"
+                  empty-text="暂无已恢复的历史事件">
+          <el-table-column v-if="tableWidth < 900" label="已恢复事件">
+            <template #default="{ row }">
+              <div class="compact-site">
+                <strong>{{ row.region }} · {{ row.school_name }}</strong>
+                <div class="site-source">{{ row.platform_name }}</div>
+                <span class="platform-duration">{{ row.affected }}</span>
+                <div>首次发现　{{ fullTime(row.found_at) }}</div>
+                <div>{{ row.recovery_source }}　{{ fullTime(row.recovered_at) }}</div>
+                <HikvisionWorkflow :row="row" :pairs="workflowPairs" :busy="isBusy(row)"
+                                   @process="processRow = $event" @undo="undoRecovery" />
+              </div>
+            </template>
+          </el-table-column>
+          <template v-else>
+            <el-table-column prop="region" label="所在区域" width="82" />
+            <el-table-column label="学校名称" min-width="145">
+              <template #default="{ row }">
+                {{ row.school_name }}
+                <div v-if="row.school_name !== row.platform_name" class="site-source">{{ row.platform_name }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="涉及设备" min-width="174">
+              <template #default="{ row }"><span class="platform-duration">{{ row.affected }}</span></template>
+            </el-table-column>
+            <el-table-column label="首次发现时间" min-width="120">
+              <template #default="{ row }">{{ fullTime(row.found_at) }}</template>
+            </el-table-column>
+            <el-table-column label="恢复时间" min-width="120">
+              <template #default="{ row }">{{ fullTime(row.recovered_at) }}</template>
+            </el-table-column>
+            <el-table-column label="恢复方式" width="90">
+              <template #default="{ row }"><span class="status recovered">{{ row.recovery_source }}</span></template>
+            </el-table-column>
+            <el-table-column label="处理状态" :width="tableWidth >= 1200 ? 414 : 152" align="center">
+              <template #default="{ row }">
+                <HikvisionWorkflow :row="row" :pairs="workflowPairs" :busy="isBusy(row)"
+                                   @process="processRow = $event" @undo="undoRecovery" />
+              </template>
+            </el-table-column>
+          </template>
         </el-table>
         <div v-if="records.total > pageSize" class="page-controls">
           <el-pagination v-model:current-page="page" :page-size="pageSize" :total="records.total" :pager-count="5"
@@ -187,6 +214,18 @@
       </section>
     </template>
 
+    <HikvisionClaimCard v-if="claimCards.length" :cards="claimCards" @close="claimCards = []" />
+    <el-dialog title="处理记录" :model-value="!!processRow" width="min(440px, calc(100vw - 28px))"
+               append-to-body @close="processRow = null">
+      <template v-if="processRow">
+        <strong>{{ processRow.school_name }}</strong>
+        <el-timeline class="site-timeline">
+          <el-timeline-item v-for="(step, i) in processRow.process" :key="i" :timestamp="fullTime(step.at)" placement="top">
+            {{ step.action }} · {{ step.actor }}
+          </el-timeline-item>
+        </el-timeline>
+      </template>
+    </el-dialog>
     <el-dialog v-model="peopleOpen" title="巡检参与人员" width="min(620px, calc(100vw - 28px))" append-to-body>
       <div class="participants" v-loading="peopleLoading">
         <p>新增离线时，参与人员会在企业微信「聚成工作台」收到提醒。</p>
@@ -246,6 +285,8 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Bell, Camera, Download, Files, Monitor, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/client'
+import HikvisionWorkflow from './HikvisionWorkflow.vue'
+import HikvisionClaimCard from './HikvisionClaimCard.vue'
 
 const url = '/technical-orders/hikvision'
 const devices = [{ key: 'camera', label: '摄像头' }, { key: 'recorder', label: '录像机' }, { key: 'alarm_box', label: '报警盒' }]
@@ -256,16 +297,23 @@ const workflowPairs = [
   { field: 'recovered', options: [{ label: '已恢复', value: true, status: 'recovered' }, { label: '未恢复', value: false, status: 'unrecovered' }] },
 ]
 const workflowOptions = workflowPairs.flatMap(pair => pair.options)
+const batchOptions = workflowOptions.filter(option => option.status !== 'unrecovered')
 const pageSize = 20
 const format = new Intl.NumberFormat('zh-CN')
-const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const clockOptions = { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+const clock = new Intl.DateTimeFormat('zh-CN', clockOptions)
 const formatCount = number => number == null ? '—' : format.format(number)
+const fullClock = new Intl.DateTimeFormat('zh-CN', { ...clockOptions, year: 'numeric', second: '2-digit' })
+const fullTime = stamp => stamp ? fullClock.format(new Date(stamp)) : '—'
 const time = stamp => stamp ? clock.format(new Date(stamp)) : '—'
 const width = (value, total) => (total ? 100 * (value || 0) / total : 0) + '%'
 
 const summary = ref(null)
 const records = ref({ items: [], total: 0 })
 const focus = ref('')
+const historyView = computed(() => focus.value === 'history')
+const processRow = ref(null)
+const claimCards = ref([])
 const workflowFilter = ref('')
 const deviceTypeFilter = ref('')
 const keyword = ref('')
@@ -282,14 +330,15 @@ watch(detailsPanel, (panel, _, onCleanup) => {
 })
 const columns = computed(() => {
   // Scale the short fields first. The two school names share every remaining pixel.
-  const width = tableWidth.value
+  const action = tableWidth.value >= 1530 ? 406 : 152
+  const width = tableWidth.value - action + 68
   const paired = width < 1210
   const fraction = Math.max(0, Math.min(1, (width - (paired ? 990 : 1210)) / (paired ? 350 : 390)))
   const fit = (min, max) => Math.round(min + fraction * (max - min))
   return {
     compact: width < 990, paired, region: fit(58, 80), ip: fit(105, 118),
     state: fit(70, 84), count: fit(60, 74), record: fit(58, 80),
-    time: fit(92, 114), duration: fit(139, 162), action: fit(68, 90),
+    time: fit(92, 114), duration: fit(139, 162), action,
   }
 })
 const loading = ref(false)
@@ -347,7 +396,7 @@ const deviceRows = computed(() => {
 const metricCards = computed(() => [
   ...deviceRows.value.map(({ kind, label, icon, offline }) => ({ kind, title: label + '离线', value: offline, icon, unit: '个' })),
   { kind: 'unrecorded', title: '未录制', value: feeds.value.unrecorded?.total, icon: Bell, unit: '个' },
-  { kind: 'history', title: '离线事件累计', value: latest.value ? summary.value?.history_count : null, note: '包括已恢复事件', icon: Files, unit: '次' },
+  { kind: 'history', title: '历史事件累计', value: summary.value?.history_count, note: '仅已恢复事件', icon: Files, unit: '次' },
 ])
 const focusTitle = computed(() => metricCards.value.find(card => card.kind === focus.value)?.title)
 function filters() {
@@ -377,27 +426,66 @@ async function loadRecords() {
     if (detailAbort === task) recordsLoading.value = false
   }
 }
-function workflowLabel(state) {
-  return state.recovered ? '已恢复' : state.claimed ? '已接单' : state.ordered ? '已下单' : '未接单'
+function isBusy(row) {
+  return batchBusy.value || loading.value || recordsLoading.value || workflowRequests.has(row.id)
+}
+function makeClaimCard(row, result) {
+  const lines = [
+    '一键报警 · 已接单',
+    '所在区域　' + row.region,
+    '学校名称　' + row.school_name,
+    row.platform_name !== row.school_name && '平台名称　' + row.platform_name,
+    ...devices.map(d => [d.label, row[d.key + '_ip'], row[d.key + '_status']].join('　')),
+    '离线数量　' + row.offline_count + ' 台',
+    '录制状态　' + row.recording_status,
+    '首次发现　' + fullTime(row.found_at),
+    '持续时间' + (row.duration.includes('\n') ? '\n' : '　') + row.duration,
+    '接单人　' + result.operator,
+    '接单时间　' + fullTime(result.at),
+  ]
+  return { school_name: row.school_name, text: lines.filter(Boolean).join('\n') }
 }
 function canSelectRow(row) {
   return !!row.workflow?.can_change
 }
-async function updateSites(sites, status) {
+async function updateSites(sites, status, expectedRecoveryAt) {
   const ids = [...new Set(sites.flatMap(row => row.workflow.incident_ids))]
   if (!ids.length || sites.some(row => workflowRequests.has(row.id))) return
   sites.forEach(row => workflowRequests.add(row.id))
   try {
-    await api.patch(url + '/records/workflow/batch', { incident_ids: ids, status })
-    if (sites.length > 1) ElMessage.success('批量状态已更新')
-  } catch { /* API reports errors, including a concurrent recovery. */ }
+    const result = await api.patch(url + '/records/workflow/batch', {
+      incident_ids: ids, status, expected_recovery_at: expectedRecoveryAt,
+    })
+    if (status === 'claimed' && result.updated) {
+      const updated = new Set(result.updated_ids)
+      claimCards.value = sites.filter(row => row.workflow.incident_ids.some(id => updated.has(id)))
+        .map(row => makeClaimCard(row, result))
+    } else if (status === 'recovered') {
+      ElMessage.success('已归入历史事件，可在历史中撤回人工恢复')
+    } else if (status === 'unrecovered') {
+      ElMessage.success('已撤回恢复，事件已返回巡检明细')
+    } else if (sites.length > 1) ElMessage.success('批量状态已更新')
+  } catch { /* API errors are shown by the client. */ }
   finally {
     sites.forEach(row => workflowRequests.delete(row.id))
     await refresh()
   }
 }
-function chooseWorkflow(row, field, option) {
-  if (row.workflow[field] !== option.value) return updateSites([row], option.status)
+function chooseWorkflow(row, status) {
+  if (status === 'claimed' && row.workflow.claimed) {
+    claimCards.value = [makeClaimCard(row, { operator: row.workflow.claimed_by || '—', at: row.workflow.claimed_at })]
+    return
+  }
+  return updateSites([row], status)
+}
+async function undoRecovery(row) {
+  if (!row.workflow.can_undo || isBusy(row)) return
+  try {
+    await ElMessageBox.confirm('撤回“' + row.school_name + '”的人工恢复并返回巡检明细？', '撤回恢复', {
+      confirmButtonText: '撤回恢复', cancelButtonText: '取消', type: 'warning',
+    })
+  } catch { return }
+  await updateSites([row], 'unrecovered', row.recovered_at)
 }
 async function applyBatchStatus() {
   const sites = [...selectedRows.value]
@@ -411,8 +499,20 @@ async function applyBatchStatus() {
   } catch { /* Cancel leaves the selection unchanged. */ }
   finally { batchBusy.value = false }
 }
+function changeDeviceFilter() {
+  if (!historyView.value) focus.value = ''
+  resetPage()
+}
+function changeWorkflowFilter() {
+  if (workflowFilter.value === 'recovered') focus.value = 'history'
+  if (workflowFilter.value === 'unrecovered') focus.value = ''
+  resetPage()
+}
 function resetPage() {
   page.value = 1
+  selectedRows.value = []
+  batchStatus.value = ''
+  records.value = { items: [], total: 0 }
   return loadRecords()
 }
 function browseDetails(kind) {
@@ -424,19 +524,21 @@ function browseDetails(kind) {
   detailsPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 async function refresh() {
-  if (loading.value) return
+  summaryAbort?.abort()
   const task = summaryAbort = new AbortController()
   loading.value = true
   error.value = ''
   try {
-    summary.value = await api.get(url, undefined, { signal: task.signal, silent: true })
-    if (!task.signal.aborted) await loadRecords()
+    const next = await api.get(url, undefined, { signal: task.signal, silent: true })
+    if (task.signal.aborted) return
+    summary.value = next
+    await loadRecords()
   } catch (e) {
     if (task.signal.aborted || e.staleSession) return
     if (e.code === 40301) summary.value = null
     error.value = e.message
   } finally {
-    loading.value = false
+    if (summaryAbort === task) loading.value = false
   }
 }
 async function download() {
@@ -550,6 +652,7 @@ onUnmounted(() => {
 .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
 .metric { text-align: left; display: grid; gap: 13px; padding: 20px; color: #273a59; border: 1px solid #dce3ec;
   border-radius: 13px; background: #fff; cursor: pointer; font: inherit; transition: box-shadow .15s, border-color .15s; }
+.metric[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
 .metric:hover { box-shadow: 0 3px 13px #20376117; border-color: #98aac4; }
 .metric.camera { color: #a8343e; background: #fff8f7; border-color: #efdad8; }
 .metric.encoder { color: #405698; background: #f8f9ff; border-color: #dce2f3; }
@@ -621,12 +724,8 @@ onUnmounted(() => {
 .platform-duration { display: block; white-space: pre-line; font-variant-numeric: tabular-nums; font-size: 12px; line-height: 1.6; }
 .duration-notice { margin: 0 20px 12px; color: #875615; font-size: 12px; }
 .offline-count { color: #a12939; }
-.workflow-cell { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; margin-top: 8px; }
-.workflow-pair { display: inline-flex; gap: 6px; white-space: nowrap; }
-.workflow-cell :deep(.el-checkbox) { margin-right: 0; }
-.workflow-cell :deep(.el-checkbox__label) { padding-left: 3px; font-size: 12px; }
-.claim-readonly { color: var(--jc-ink-3); }
-.claim-cell .claimed-label { color: #25634f; font-weight: 600; }
+.site-timeline { margin-top: 20px; padding-inline-start: 6px; max-height: 54vh; overflow-y: auto; }
+.compact-site :deep(.workflow) { border-top: 1px solid var(--jc-line); margin-top: 4px; padding-top: 6px; }
 .page-controls { display: flex; justify-content: end; padding: 10px 17px; }
 .participants { display: grid; gap: 14px; }
 .person-search { display: flex; gap: 8px; }.person-search .el-select { flex: 1; min-width: 0; }

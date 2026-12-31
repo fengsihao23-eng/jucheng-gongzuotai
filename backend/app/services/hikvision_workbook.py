@@ -75,6 +75,24 @@ def _filter(sheet, columns, rows):
     sheet.auto_filter.ref = f"A1:{get_column_letter(columns)}{max(1, rows)}"
 
 
+def _history_sheet(workbook, rows):
+    headers = ["所在区域", "学校名称（底表）", "学校名称（平台）", "涉及设备", "首次发现时间",
+               "恢复时间", "恢复方式", "下单状态", "接单状态", "恢复状态", "处理记录"]
+    sheet = _sheet(workbook, "历史事件", headers, [16, 38, 38, 30, 23, 23, 15, 13, 13, 13, 52])
+    sheet.freeze_panes = "D2"
+    for number, row in enumerate(rows, 2):
+        workflow = row["workflow"]
+        process = "\n".join(f"{entry['at'].astimezone(TZ):%Y-%m-%d %H:%M:%S}  {entry['action']}  {entry['actor']}"
+                            for entry in row["process"])
+        lines = max(1 + row["affected"].count("\n"), len(row["process"]))
+        sheet.row_dimensions[number].height = min(400, 17 * lines)
+        _append(sheet, [row["region"], row["school_name"], row["platform_name"], row["affected"],
+                        row["found_at"], row["recovered_at"], row["recovery_source"],
+                        "已下单" if workflow["ordered"] else "未下单",
+                        "已接单" if workflow["claimed"] else "未接单", "已恢复", process], wrap=True)
+    _filter(sheet, len(headers), len(rows) + 1)
+
+
 def _school_sheet(workbook, rows):
     keys, headers, widths = zip(*SCHOOL_COLUMNS)
     sheet = _sheet(workbook, "巡检明细", headers, widths)
@@ -90,7 +108,11 @@ def build_workbook(db, **filters):
     scope = hikvision_school_scope.current(db)
     feeds = feed_map(db) if scope else {}
     workbook = Workbook(write_only=True)
-    _school_sheet(workbook, school_rows(db, **filters))
+    details = school_rows(db, **filters)
+    if filters.get("category") == "history" or filters.get("claim") == "recovered":
+        _history_sheet(workbook, details)
+    else:
+        _school_sheet(workbook, details)
     health = _sheet(workbook, "巡检状态", ["类型", "采集结果", "本轮返回", "本轮离线", "未检测或未知",
                                            "最近尝试（北京时间）", "最近成功（北京时间）", "说明"],
                     [17, 17, 15, 15, 18, 27, 27, 55])
@@ -130,16 +152,18 @@ def build_workbook(db, **filters):
                 "已恢复" if (row.recovered_at or row.recovery_confirmed_at) else "未恢复",
                 claimant_names.get(row.claimed_by_id, ""), row.claimed_at,
                 "已撤回" if row.claim_withdrawn_at else "未撤回"]
-        if row.recovered_at is None:
+        restored_at = row.recovery_confirmed_at or row.recovered_at
+        if restored_at is None:
             _append(current, data)
             current_rows += 1
+            continue
         if history_rows == EXCEL_ROWS:
             _filter(history, 19, history_rows)
             part += 1
             history = _sheet(workbook, f"离线历史 {part}", ["事件编号", *INCIDENT_HEADERS, "确认恢复"],
                              [15, *INCIDENT_WIDTHS, 22])
             history_rows = 1
-        _append(history, (row.id, *data, row.recovered_at))
+        _append(history, (row.id, *data, restored_at))
         history_rows += 1
     _filter(current, 17, current_rows)
     _filter(history, 19, history_rows)

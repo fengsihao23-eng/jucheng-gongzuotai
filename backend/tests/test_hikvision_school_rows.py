@@ -81,16 +81,47 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         assert len(ids) == 3 and ids == sorted(event["id"] for event in row["events"])
         assert recorder["workflow"]["can_change"]
 
-        def update(status, targets=ids):
+        def update(status, targets=ids, expected=None):
             return client.patch(BASE + "/records/workflow/batch", headers=admin,
-                                json={"incident_ids": targets, "status": status})
+                                json={"incident_ids": targets, "status": status, "expected_recovery_at": expected})
 
-        for status in ("ordered", "claimed", "recovered", "unrecovered", "unclaimed", "un_ordered"):
-            assert update(status).json()["data"]["updated"] == 3
+        for status in ("ordered", "claimed"):
+            result = update(status).json()["data"]
+            assert result["updated_ids"] == ids and result["operator"] and result["at"]
             assert update(status).json()["data"]["updated"] == 0
             assert page(claim=status)["total"] == 1
             counts = client.get(BASE, headers=admin).json()["data"]["workflow_status_counts"]
             assert counts[status] == 1
+        claimed = page()["items"][0]["workflow"]
+        assert claimed["claimed_by"] == result["operator"] and claimed["claimed_at"]
+        assert update("recovered").json()["data"]["updated"] == 3
+        assert page()["total"] == page(category="current")["total"] == 0
+        history = page(category="history")
+        assert history["total"] == page(claim="recovered")["total"] == 1
+        closed = history["items"][0]
+        assert closed["workflow"]["can_undo"] and not closed["workflow"]["can_change"]
+        assert [step["action"] for step in closed["process"]] == ["首次发现", "已下单", "已接单", "人工恢复"]
+        assert client.get(BASE, headers=admin).json()["data"]["history_count"] == 1
+        archived_book = load_workbook(BytesIO(client.get(BASE + "/report.xlsx?category=history", headers=admin).content))
+        assert archived_book.active.title == "历史事件" and archived_book.active.max_row == 2
+        assert "人工恢复" in archived_book.active["K2"].value and archived_book["当前离线"].max_row == 1
+        assert archived_book["离线历史"].max_row == 4
+        for status in ("ordered", "unclaimed", "unrecovered"):
+            assert update(status).status_code == 409
+        assert client.patch(f"{BASE}/records/{ids[0]}/workflow", headers=admin,
+                            json={"field": "claimed", "value": False}).status_code == 409
+        assert client.patch(f"{BASE}/records/{ids[0]}/claim", headers=admin, json={"claimed": True}).status_code == 404
+        ts = closed["recovered_at"]
+        assert update("unrecovered", ids[:1], ts).status_code == 409
+        assert update("unrecovered", expected=ts).status_code == 200
+        assert page(category="history")["total"] == 0 and page(claim="claimed")["total"] == 1
+        assert update("recovered").status_code == 200
+        assert update("unrecovered", expected=ts).status_code == 409
+        closed = page(category="history")["items"][0]
+        assert any(step["action"] == "撤回恢复" for step in closed["process"])
+        assert update("unrecovered", expected=closed["recovered_at"]).status_code == 200
+        for status in ("unclaimed", "un_ordered"):
+            assert update(status).json()["data"]["updated"] == 3
         # A claim made before the grouping change represents the point once.
         assert update("claimed", ids[:1]).status_code == 200
         assert page(claim="claimed")["items"][0]["workflow"]["claimed"]
@@ -128,12 +159,25 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         for item_reading in (*records["camera"]["records"], *records["encoder"]["records"]):
             item_reading["online"] = "1"
         poll(now + timedelta(minutes=8))
-        history = page()["items"][0]["workflow"]
-        assert history["recovered"] and not history["can_change"] and not history["incident_ids"]
+        assert page()["total"] == 0
+        history = page(category="history")
+        assert history["total"] == 2
+        assert all(r["workflow"]["recovered"] and not r["workflow"]["can_change"]
+                   and not r["workflow"]["can_undo"] for r in history["items"])
+        assert update("unrecovered", expected=history["items"][0]["recovered_at"]).status_code == 409
         records["camera"]["records"][0]["online"] = "0"
         poll(now + timedelta(minutes=10))
         new = page()["items"][0]["workflow"]
         assert len(new["incident_ids"]) == 1 and not new["ordered"] and not new["recovered"]
+        assert page(category="history")["total"] == 2
+        assert update("recovered", new["incident_ids"]).status_code == 200
+        records["camera"]["records"][0]["online"] = "1"
+        poll(now + timedelta(minutes=12))
+        final = page(category="history")
+        assert final["total"] == 3
+        case = next(r for r in final["items"] if r["workflow"]["incident_ids"] == new["incident_ids"])
+        assert not case["workflow"]["can_undo"]
+        assert update("unrecovered", new["incident_ids"], case["recovered_at"]).status_code == 409
     finally:
         db.rollback()
         for model in (HikvisionFeed, HikvisionIncident, HikvisionSchoolScope):

@@ -2,7 +2,10 @@
 from collections import Counter, defaultdict
 import re
 
+from sqlalchemy import select
+
 from app.core.timeutil import TZ
+from app.models import LogOperation, SysUser
 from app.services import hikvision_monitor as monitor, hikvision_school_scope as scope
 
 DEVICES = ("camera", "recorder", "alarm_box")
@@ -92,36 +95,40 @@ def _duration(devices, roles):
 
 
 def duration_notice(rows):
-    cached = [row["duration_at"] for row in rows if row["duration_cached"] and row["duration_at"]]
+    cached = [row["duration_at"] for row in rows if row.get("duration_cached") and row.get("duration_at")]
     if cached:
         at = monitor.clean_time(min(cached)).astimezone(TZ)
         return f"部分设备沿用平台上次返回的时长，最早采集于 {at:%m/%d %H:%M}。未返回的时长显示为“—”。"
-    if any(row["offline_count"] and row["duration"] == MISSING for row in rows):
+    if any(row.get("offline_count") and row["duration"] == MISSING for row in rows):
         return "部分设备尚未返回平台持续时间，暂时显示为“—”。"
     return ""
 
 
-def _group_incidents(db, index):
-    groups = defaultdict(list)
+def _event_groups(db, index):
+    # A single batch has one timestamp; separate recoveries at the same school
+    # must remain distinct. Platform confirmation does not re-archive a manual one.
+    pending, history = defaultdict(list), defaultdict(list)
     for incident in db.scalars(monitor.visible_incidents()):
         match = index.match(incident.kind, incident.name, incident.ip)
-        if match:
-            i, role = match
-            groups[i].append((role, incident))
-    return groups
+        if not match:
+            continue
+        i, role = match
+        closed = incident.recovery_confirmed_at or incident.recovered_at
+        if closed is None:
+            pending[i].append((role, incident))
+        else:
+            history[i, closed].append((role, incident))
+    return pending, history
 
 
 def _site_workflow(incidents):
     if not incidents:
         return None
-    # Prior outages must not make a newly offline site look claimed or recovered.
-    active = [r for _, r in incidents if r.recovered_at is None]
-    current = active or [max((r for _, r in incidents), key=lambda r: (r.recovered_at, r.id))]
     return {
-        "ordered": any(monitor._workflow_matches(r, "ordered") for r in current),
-        "claimed": any(monitor._workflow_matches(r, "claimed") for r in current),
-        "recovered": all(monitor._workflow_matches(r, "recovered") for r in current),
-        "incident_ids": sorted(r.id for r in active),
+        "ordered": any(monitor._workflow_matches(r, "ordered") for _, r in incidents),
+        "claimed": any(monitor._workflow_matches(r, "claimed") for _, r in incidents),
+        "recovered": all(monitor._workflow_matches(r, "recovered") for _, r in incidents),
+        "incident_ids": sorted(r.id for _, r in incidents),
     }
 
 
@@ -134,9 +141,91 @@ def _site_statuses(workflow):
 def workflow_counts(db, ledger):
     index = SchoolIndex(ledger.identities.get("schools", []) if ledger else [])
     counts = Counter()
-    for incidents in _group_incidents(db, index).values():
-        counts.update(_site_statuses(_site_workflow(incidents)))
+    if index.schools:
+        pending, history = _event_groups(db, index)
+        counts["recovered"] = len(history)
+        for incidents in pending.values():
+            counts.update(_site_statuses(_site_workflow(incidents)))
+    else:
+        # Older caches predate the site index. Keep the raw recovered count until refresh.
+        counts["recovered"] = sum(monitor._workflow_matches(r, "recovered")
+                                  for r in db.scalars(monitor.visible_incidents()))
     return {key: counts[key] for key in ("ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered")}
+
+
+ACTIONS = {
+    "hikvision_incident_order": "已下单", "hikvision_incident_unorder": "撤回下单",
+    "hikvision_incident_claim": "已接单", "hikvision_incident_withdraw": "撤回接单",
+    "hikvision_incident_confirm_recovery": "人工恢复",
+    "hikvision_incident_unconfirm_recovery": "撤回恢复",
+}
+
+
+def _timeline(db, groups):
+    # Read the existing audit log, exposing only action, display name and time.
+    owner = {str(r.id): key for key, group in groups.items() for _, r in group}
+    steps = defaultdict(set)
+    if not owner:
+        return steps
+    logs = (select(LogOperation.target_id, LogOperation.action, LogOperation.created_at,
+                   LogOperation.after, SysUser.name)
+            .outerjoin(SysUser, SysUser.id == LogOperation.user_id)
+            .where(LogOperation.target_type == "hikvision_incident", LogOperation.action.in_(ACTIONS)))
+    ids = list(owner)
+    for offset in range(0, len(ids), 1000):
+        for target, action, at, after, name in db.execute(logs.where(LogOperation.target_id.in_(ids[offset:offset + 1000]))):
+            stamp = monitor.clean_time((after or {}).get("at")) or at
+            steps[owner[target]].add((stamp, ACTIONS[action], name or "原操作人"))
+    return steps
+
+
+def _history_rows(db, index, history, p, claim, device_type, keyword):
+    manager, may_change = monitor._workflow_permissions(db, p) if p else (False, False)
+    search = keyword.strip().casefold()
+    selected = {}
+    for key, group in history.items():
+        if device_type and not any(k == device_type for k, _ in group):
+            continue
+        if claim and claim not in _site_statuses(_site_workflow(group)):
+            continue
+        school = index.schools[key[0]]
+        if search:
+            terms = [school["name"], school["alias"], school["region"], *school["ips"].values()]
+            terms.extend(value for _, r in group for value in (r.name, r.region, r.asset_code, r.ip))
+            if not any(search in term.casefold() for term in terms):
+                continue
+        selected[key] = group
+    logs = _timeline(db, selected)
+    output = []
+    for (i, closed), group in selected.items():
+        school = index.schools[i]
+        group.sort(key=lambda entry: (DEVICES.index(entry[0]), entry[1].id))
+        first = min(r.found_at for _, r in group)
+        role, primary = group[0]
+        platform_name = primary.name if role == "camera" else _ENCODER_SUFFIX.sub("", primary.name)
+        manual = all(r.recovery_confirmed_at is not None for _, r in group)
+        can_undo = bool(may_change and manual and all(
+            r.recovered_at is None and (manager or r.recovery_confirmed_by_id == p.id) for _, r in group))
+        steps = logs[i, closed]
+        steps.add((first, "首次发现", "工作台"))
+        if manual and not any(label == "人工恢复" for _, label, _ in steps):
+            steps.add((closed, "人工恢复", "原操作人"))
+        for _, r in group:
+            if r.recovered_at:
+                steps.add((r.recovered_at, "平台确认恢复", "海康平台"))
+        workflow = _site_workflow(group)
+        workflow.update(can_change=False, can_withdraw=False, can_undo=can_undo)
+        output.append({
+            "id": f"history-{min(workflow['incident_ids'])}",
+            "region": primary.region.rstrip("/").rsplit("/", 1)[-1] or school["region"],
+            "school_name": school["name"], "platform_name": platform_name or primary.name,
+            "affected": "\n".join(f"{LABELS[k]} {r.ip}" for k, r in group),
+            "found_at": first, "recovered_at": closed, "recovery_source": "人工恢复" if manual else "平台恢复",
+            "workflow": workflow,
+            "process": [{"at": at, "action": label, "actor": name} for at, label, name in sorted(steps)],
+        })
+    output.sort(key=lambda row: (row["recovered_at"], row["id"]), reverse=True)
+    return output
 
 
 def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="all"):
@@ -144,11 +233,15 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
     if not ledger or not ledger.identities.get("schools"):
         return []
     index = SchoolIndex(ledger.identities["schools"])
+    events, history = _event_groups(db, index)
+    if category == "history" or claim == "recovered":
+        return _history_rows(db, index, history, p, claim, device_type, keyword)
     feeds = monitor.feed_map(db)
     snapshots = _status_snapshot(feeds, ledger.identities, index)
-    events = _group_incidents(db, index)
     if p is not None:
         manager, may_change = monitor._workflow_permissions(db, p)
+        claimants = {r.claimed_by_id for group in events.values() for _, r in group if r.claimed_by_id is not None}
+        names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(claimants))).all()) if claimants else {}
     search = keyword.strip().casefold()
     output = []
     for i in set(events) | set(snapshots):
@@ -160,12 +253,11 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
         incidents = events[i]
         if not incidents and not missing_recording:
             continue
-        offline = [k for k in DEVICES if devices.get(k, {}).get("online") == "0"]
+        open_roles = {k for k, _ in incidents}
+        offline = [k for k in DEVICES if k in open_roles and devices.get(k, {}).get("online") == "0"]
         if category == "unrecorded" and not missing_recording:
             continue
         if category == "current" and (not offline or device_type and device_type not in offline):
-            continue
-        if category == "history" and not incidents:
             continue
         # Filtering the display by device must not split a site's workflow.
         workflow = _site_workflow(incidents)
@@ -194,11 +286,8 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
                 terms.extend((d["asset_code"], d["name"], d["region"]))
             if not any(search in term.casefold() for term in terms):
                 continue
-        visible.sort(key=lambda pair: (pair[1].recovered_at is not None, -pair[1].found_at.timestamp(), pair[1].id))
-        active = [r for k, r in visible if r.recovered_at is None]
-        found_at = min((r.found_at for r in active), default=None)
-        if not active and visible and not offline:
-            found_at = visible[0][1].found_at
+        visible.sort(key=lambda pair: (-pair[1].found_at.timestamp(), pair[1].id))
+        found_at = min((r.found_at for _, r in visible), default=None)
         roles = offline or (["camera"] if missing_recording else [])
         if missing_recording and (category == "unrecorded" or device_type == "camera"):
             roles = ["camera"]
@@ -217,6 +306,11 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             if workflow:
                 editable = may_change and bool(workflow["incident_ids"])
                 workflow["can_change"] = editable
+                if workflow["claimed"]:
+                    last_claim = max((r for _, r in incidents if monitor._workflow_matches(r, "claimed")),
+                                     key=lambda r: r.claimed_at)
+                    workflow["claimed_by"] = names.get(last_claim.claimed_by_id)
+                    workflow["claimed_at"] = last_claim.claimed_at
                 workflow["can_withdraw"] = editable and (manager or all(
                     r.claimed_by_id == p.id for _, r in incidents
                     if r.recovered_at is None and monitor._workflow_matches(r, "claimed")
@@ -225,7 +319,7 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             row["events"] = [
                 {"id": r.id, "label": LABELS[k], "ip": r.ip, "found_at": r.found_at,
                  "status": monitor.incident_status(r, feeds.get(r.kind)),
-                 "workflow": monitor._workflow_state(r, p, manager, may_change, None)}
+                 "workflow": monitor._workflow_state(r, p, manager, may_change, names.get(r.claimed_by_id))}
                 for k, r in visible
             ]
         output.append(row)

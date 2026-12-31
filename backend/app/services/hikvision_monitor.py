@@ -352,6 +352,11 @@ def visible_incidents():
     )
 
 
+def open_incidents():
+    return visible_incidents().where(HikvisionIncident.recovered_at.is_(None),
+                                     HikvisionIncident.recovery_confirmed_at.is_(None))
+
+
 def _claim_permissions(db, p):
     manager = can_manage(db, p)
     return manager, manager or db.get(HikvisionParticipant, p.id) is not None
@@ -379,7 +384,7 @@ def _claim_state(row, p, manager, may_claim, claimant_name):
 
 def _workflow_state(row, p, manager, may_change, claimant_name):
     recovered = row.recovered_at is not None or row.recovery_confirmed_at is not None
-    can_change = may_change and row.recovered_at is None
+    can_change = may_change and not recovered
     return {
         "ordered": row.ordered_at is not None,
         "ordered_at": row.ordered_at.astimezone(TZ) if row.ordered_at else None,
@@ -391,7 +396,7 @@ def _workflow_state(row, p, manager, may_change, claimant_name):
         "recovered_at": row.recovered_at or row.recovery_confirmed_at,
         "can_change": can_change,
         "can_recover": can_change and row.recovery_confirmed_at is None,
-        "can_unrecover": can_change and row.recovery_confirmed_at is not None,
+        "can_unrecover": False,  # Only the explicit, version-checked history action can reopen an event.
         "can_order": can_change,
         "can_claim": can_change,
         "can_withdraw": can_change and (manager or row.claimed_by_id == p.id),
@@ -420,7 +425,7 @@ def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
     if not may_claim:
         raise forbidden("仅巡检参与人和巡检管理员可接单")
     row = db.scalar(
-        visible_incidents().where(HikvisionIncident.id == incident_id, HikvisionIncident.recovered_at.is_(None))
+        open_incidents().where(HikvisionIncident.id == incident_id)
         .with_for_update()
     )
     if row is None:
@@ -461,6 +466,8 @@ def change_incident_workflow(db, p, incident_id, field, value, ip):
     row = db.scalar(visible_incidents().where(HikvisionIncident.id == incident_id).with_for_update())
     if row is None:
         raise not_found("巡检记录")
+    if _workflow_matches(row, "recovered"):
+        raise conflict("已恢复事件仅可在历史中撤回人工恢复")
     if field == "ordered":
         row.ordered_by_id = p.id if value else None
         row.ordered_at = utcnow() if value else None
@@ -491,7 +498,7 @@ def change_incident_workflow(db, p, incident_id, field, value, ip):
     return _workflow_state(row, p, manager, may_change, name)
 
 
-def change_incident_workflow_batch(db, p, incident_ids, status, ip):
+def change_incident_workflow_batch(db, p, incident_ids, status, ip, expected_recovery_at=None):
     require_view(db, p)
     manager, may_change = _workflow_permissions(db, p)
     if not may_change:
@@ -503,6 +510,21 @@ def change_incident_workflow_batch(db, p, incident_ids, status, ip):
         raise not_found("部分巡检记录已不存在")
     if any(row.recovered_at is not None for row in rows):
         raise conflict("设备已由平台确认恢复，请刷新点位后重试")
+    if status == "unrecovered":
+        if not expected_recovery_at or any(row.recovery_confirmed_at != expected_recovery_at for row in rows):
+            raise conflict("恢复记录已变化，请刷新历史事件后再撤回")
+        if not manager and any(row.recovery_confirmed_by_id != p.id for row in rows):
+            raise forbidden("仅恢复操作人或巡检管理员可撤回")
+        from app.services.hikvision_school_rows import SchoolIndex
+        ledger = school_scope.current(db)
+        index = SchoolIndex(ledger.identities.get("schools", []) if ledger else [])
+        site = index.match(rows[0].kind, rows[0].name, rows[0].ip)
+        batch = db.scalars(visible_incidents().where(HikvisionIncident.recovery_confirmed_at == expected_recovery_at))
+        if not site or set(ids) != {r.id for r in batch if (match := index.match(r.kind, r.name, r.ip))
+                                   and match[0] == site[0]}:
+            raise conflict("请按完整的点位事件撤回恢复")
+    elif any(row.recovery_confirmed_at is not None for row in rows):
+        raise conflict("所选事件已归入历史，不能修改处理状态")
     if status not in ("ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"):
         raise bad_request("不支持的巡检状态")
     if status in ("claimed", "unclaimed") and not manager and any(
@@ -512,7 +534,7 @@ def change_incident_workflow_batch(db, p, incident_ids, status, ip):
             raise forbidden("仅接单人或巡检管理员可撤回接单")
         raise conflict("选中的点位已有其他人接单")
     now = utcnow()
-    updated = 0
+    updated_ids = []
     for row in rows:
         if _workflow_matches(row, status):
             continue
@@ -534,9 +556,9 @@ def change_incident_workflow_batch(db, p, incident_ids, status, ip):
         elif status == "unrecovered":
             row.recovery_confirmed_by_id = row.recovery_confirmed_at = None
             action = "hikvision_incident_unconfirm_recovery"
-        log_op(db, p.id, action, "hikvision_incident", row.id, ip=ip)
-        updated += 1
-    return {"updated": updated}
+        log_op(db, p.id, action, "hikvision_incident", row.id, after={"status": status, "at": now}, ip=ip)
+        updated_ids.append(row.id)
+    return {"updated": len(updated_ids), "updated_ids": updated_ids, "operator": p.user.name, "at": now}
 
 
 def _feed_status(feed, as_of):
@@ -561,7 +583,7 @@ def read_status(feed, as_of):
 
 
 def incident_status(row, feed):
-    if row.recovered_at:
+    if row.recovered_at or row.recovery_confirmed_at:
         return "recovered"
     return "offline" if feed and row.last_offline_at == feed.succeeded_at else "unverified"
 
@@ -573,8 +595,7 @@ def overview(db, p):
     as_of = utcnow()
     by_region = {}
     pending = 0
-    visible = visible_incidents()
-    active = db.scalars(visible.where(HikvisionIncident.recovered_at.is_(None)))
+    active = db.scalars(open_incidents())
     for row in active:
         if incident_status(row, feeds.get(row.kind)) == "offline":
             by_region.setdefault(row.region or "未分配区域", Counter())[row.kind] += 1
@@ -586,7 +607,6 @@ def overview(db, p):
             by_region.setdefault(row["region"] or "未分配区域", Counter())["unrecorded"] += 1
     regions = [{"name": region, **{kind: counts[kind] for kind in LABELS}}
                for region, counts in sorted(by_region.items(), key=lambda entry: (-sum(entry[1].values()), entry[0]))[:8]]
-    history_count = db.scalar(select(func.count()).select_from(visible.subquery()))
     from app.services.hikvision_school_rows import workflow_counts
     workflow_status_counts = workflow_counts(db, scope)
     may_manage = can_manage(db, p)
@@ -595,7 +615,7 @@ def overview(db, p):
         "camera_subtypes": feed_subtypes(feeds.get("camera"), "camera"),
         "encoder_subtypes": feed_subtypes(feeds.get("encoder"), "encoder"),
         "regions": regions, "workflow_status_counts": workflow_status_counts,
-        "pending": pending, "history_count": history_count,
+        "pending": pending, "history_count": workflow_status_counts["recovered"],
         "member_count": db.scalar(select(func.count()).select_from(HikvisionParticipant)),
         "school_scope": {"file_name": scope.file_name, "installed": scope.installed, "synced_at": scope.synced_at} if scope else None,
         "can_manage": may_manage,
@@ -637,9 +657,10 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
 
     query = visible_incidents()
     if tab == "current":
-        query = query.where(HikvisionIncident.recovered_at.is_(None))
+        query = open_incidents()
     elif tab == "history":
-        query = query.where(HikvisionIncident.recovered_at.is_not(None))
+        query = query.where((HikvisionIncident.recovered_at.is_not(None)) |
+                            (HikvisionIncident.recovery_confirmed_at.is_not(None)))
     if kind:
         query = query.where(HikvisionIncident.kind == kind)
     rows = list(db.scalars(query.order_by(HikvisionIncident.found_at.desc(), HikvisionIncident.id.desc())))
@@ -658,7 +679,7 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
         if device_type and device_subtype(row.kind, row.name) != device_type:
             continue
         claim = _claim_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
-        if row.recovered_at is not None:
+        if _workflow_matches(row, "recovered"):
             claim["can_claim"] = claim["can_withdraw"] = False
         workflow = _workflow_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
         duration = durations.get((row.kind, row.asset_code)) if row.recovered_at is None else None
