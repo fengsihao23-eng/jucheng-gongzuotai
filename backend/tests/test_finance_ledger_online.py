@@ -16,6 +16,24 @@ BANK_COLUMNS = ["序号", "收款日期", "收款银行", "汇款公司", "收�
 INVOICE_COLUMNS = ["开票日期", "开票单位", "客户", "项目名称", "借方", "备注"]
 
 
+def test_current_invoice_dates_descending_before_paging(db):
+    from app.services import invoice_register as current
+
+    days = ["2026-02-03", "", "2026-02-21", "2025-12-31", "2026-02-21", "待核对"]
+    rows = [{"id": f"sort-{index}", "sheet": "应收", "row": index,
+             "values": {"date": day, "customer": "甲", "net": "1.00"}}
+            for index, day in enumerate(days, 1)]
+    bound = [FinLedgerOnlineSource(title="应收", docid="test", enabled=True, summary={current.VIEW: rows})]
+    def page(number, period=""):
+        result = current.listing(db, bound, period, "", "甲", "", number, 2)
+        return [item["source"]["row"] for item in result["items"]]
+    assert page(1) == [3, 5]
+    assert page(2) == [1, 4]
+    assert page(3) == [2, 6]
+    assert page(2, "2026-02") == [1]
+    assert [row["values"]["date"] for row in rows] == days
+
+
 def test_invoice_view_replaces_entire_sheet_preserves_postings_and_feedback(db, client, login, monkeypatch):
     from uuid import uuid4
     from app.models import FinLedgerEntry
@@ -49,13 +67,16 @@ def test_invoice_view_replaces_entire_sheet_preserves_postings_and_feedback(db, 
         sync.refresh(db, source.id)
         result = query()
         assert result["total"] == 2 and result["totals"]["inflow"] == "157.71"
-        assert result["items"][0]["values"]["net"] == "37.708"
-        assert result["items"][1]["latest_feedback"]["content"] == "已复核"
+        latest, earlier = result["items"]
+        assert latest["id"] == ident and latest["latest_feedback"]["content"] == "已复核"
+        assert earlier["values"]["net"] == "37.708"
+        assert query(size=1, page=1)["items"][0]["id"] == latest["id"]
+        assert query(size=1, page=2)["items"][0]["id"] == earlier["id"]
         assert all(not i["can_delete"] for i in result["items"])
         assert query(keyword="局部粘贴")["total"] == query(period="2025")["total"] == 0
         assert query(period="2026-02", size=1)["totals"]["inflow"] == "37.71"
         assert client.get(f"/api/v1/record-followups/finance-ledger-invoice/{old_id}", headers=finance).status_code == 404
-        assert client.get(f"/api/v1/record-followups/finance-ledger-invoice/{result['items'][0]['id']}", headers=finance).status_code == 200
+        assert client.get(f"/api/v1/record-followups/finance-ledger-invoice/{earlier['id']}", headers=finance).status_code == 200
         assert client.get(f"{API}/entries/invoice", headers=login("xiekai")).status_code == 403
         origins = data(client.get(f"{API}/sources", params={"kind":"invoice"}, headers=finance))
         assert not origins["imports"] and current.VIEW not in origins["online"][0]["summary"]
@@ -64,6 +85,7 @@ def test_invoice_view_replaces_entire_sheet_preserves_postings_and_feedback(db, 
         changed = query()
         assert changed["total"] == 3 and changed["totals"]["inflow"] == "175.42"
         assert len({item["id"] for item in changed["items"]}) == 3
+        assert [item["source"]["row"] for item in changed["items"]] == [2, 3, 4]
         assert changed["items"][0]["id"] == ident and changed["items"][0]["latest_feedback"]["content"] == "已复核"
         assert query(keyword="最新备注")["total"] == 1 and query(size=1, page=2)["total"] == 3
         assert db.get(FinLedgerEntry, ident).inflow == 120 and db.get(FinLedgerEntry, old_id).deleted_at is None

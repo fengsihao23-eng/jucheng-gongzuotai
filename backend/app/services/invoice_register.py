@@ -185,21 +185,22 @@ def find(db, ident, *, lock=False):
     raise not_found("当前开票台账记录")
 
 
-def period_of(values):
+def _issued_on(values):
     try:
-        return fields.parse_date(values.get("date") or "").strftime("%Y-%m")
+        return fields.parse_date(values.get("date") or "")
     except ValueError:
-        return ""
+        return None
 
 
 def current_entries(bound):
     """为小聚核对提供当前表的只读明细，不把已经退出的历史行当成待收。"""
     for source, row in records(bound):
         v = row["values"]
-        if not period_of(v):
+        day = _issued_on(v)
+        if not day:
             continue
         yield SimpleNamespace(id=str(row["id"]), kind="invoice", identity=str(row["id"]),
-                              signature=ledger.digest(v), ledger_date=fields.parse_date(v["date"]),
+                              signature=ledger.digest(v), ledger_date=day,
                               source_row=row["row"], online_source_id=source.id, values=v, project=v.get("project"),
                               inflow=Decimal(v["net"]) if v.get("net") else None, outflow=None)
 
@@ -210,17 +211,20 @@ def listing(db, bound, period, account, keyword, project, page, size):
     total = Decimal("0.00")
     for s, row in records(bound):
         v = row["values"]
-        month = period_of(v)
-        if (account or (period and not month.startswith(period)) or
+        day = _issued_on(v)
+        issued = day.isoformat() if day else ""
+        if (account or (period and not issued.startswith(period)) or
                 (project and v.get("project") != project) or
                 (keyword and keyword.casefold() not in ledger.search_text(v).casefold())):
             continue
         total += Decimal(v.get("net") or "0")
-        found.append((s, row, month))
+        found.append((s, row, issued))
+    # 先排完整筛选结果再分页。同日保留原表顺序，缺失或无效日期放最后。
+    found.sort(key=lambda item: item[2], reverse=True)
     items = []
-    for s, row, month in found[(page - 1) * size:page * size]:
+    for s, row, issued in found[(page - 1) * size:page * size]:
         origin = {"title": s.title, "url": source_url(s), "sheet": row["sheet"], "row": row["row"]}
-        items.append({"id": row["id"], "kind": "invoice", "values": row["values"], "period": month,
+        items.append({"id": row["id"], "kind": "invoice", "values": row["values"], "period": issued[:7],
                       "can_delete": False, "cash_category": None, "source": {"online": origin,
                       "filename": s.title, "sheet": row["sheet"], "row": row["row"],
                       "imported_at": s.synced_at, "batch": None}})
