@@ -6,7 +6,9 @@ from sqlalchemy.orm import aliased, load_only, object_session
 from app.core.response import not_found
 from app.models import (CleanJob, ImportBatch, KbChunk, KbDocument, ProdBidCheck,
                         ProdGeneration, SysFile, SysUser)
-from app.services import feedback_attachments, kb_privacy
+from app.services import business_record_access, feedback_attachments, kb_privacy
+
+PERFORMANCE_PATHS = tuple(f"report/{kind}/" for kind in business_record_access.PERFORMANCE_SNAPSHOTS)
 
 PROTECTED_FILE_CATEGORIES = {"attendance", "hr_doc", "import", "kb", "clean", "clean_report", "project_finance_source",
                              "general_project_report", "project_team_report", "meeting", feedback_attachments.CATEGORY}
@@ -68,6 +70,7 @@ def needs_file_access(file):
         # 仅包含通用资料的导出仍可走临时签名。部门知识每次下载都须按当前账号复核。
         return not _can_download_export(object_session(file), None, file)
     return (file.category in PROTECTED_FILE_CATEGORIES or is_project_report_file(file)
+            or file.category == "contract" or file.storage_key.startswith(PERFORMANCE_PATHS)
             or file.storage_key.startswith(("report/project_review/", "report/attendance/", "report/hr_analysis/"))
             or (file.category == "report" and file.storage_key.startswith("report/morning/")))
 
@@ -232,8 +235,17 @@ def require_file_access(db, p, file):
         report = db.scalar(select(RptReport).where(RptReport.report_type.in_(TEAM_SCOPED_REPORT_TYPES),
                                                   cast(RptReport.file_ids, JSONB).contains([file.id])))
         allowed = report is not None and can_read_project_report(db, p, report)
+    elif file.category == "contract":
+        from app.models import BizContract
+
+        allowed = p.has_menu("contracts") and bool(db.scalar(select(BizContract.id).where(
+            ~BizContract.is_deleted, business_record_access.contract_scope(BizContract.owner_id, p),
+            or_(BizContract.archive_file_id == file.id, "contract/" + BizContract.contract_no == file.storage_key))))
+    elif file.storage_key.startswith(PERFORMANCE_PATHS):
+        allowed = p.can_view_all_business and (p.has_menu("performance") or p.has_menu("reports"))
     elif file.storage_key.startswith("report/morning/"):
-        allowed = p.has_menu("board") and p.can_view_all_projects
+        personal = f"/users/{p.id}/" in file.storage_key
+        allowed = p.has_menu("board") and (personal or (p.can_view_all_projects and p.can_view_all_business))
     elif file.storage_key.startswith("report/project_review/"):
         from app.models import BizProjectReview
         from app.services.project_service import get_project

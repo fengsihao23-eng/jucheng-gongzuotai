@@ -25,7 +25,7 @@ from app.core.timeutil import TZ, month_of, month_range, now, prev_month, today,
 from app.core.permissions import BUSINESS_LINES
 from app.models import (PROJECT_STATUS, BizContract, BizOpportunity, BizPayment, BizProject, BizProjectFeedback,
                         BizProjectMilestone, ContractWorkbook, SysUser)
-from app.services import dict_service
+from app.services import business_record_access as access, dict_service
 
 ZERO = Decimal("0")
 LINES = BUSINESS_LINES
@@ -68,13 +68,15 @@ def _line_names(db: Session) -> dict[str, str]:
 
 
 # ------------------------------------------------------------------ 基础聚合（看板/对比/晨报共用）
-def payment_sum(db: Session, start: date, end: date, by_line: bool = False):
+def payment_sum(db: Session, start: date, end: date, by_line: bool = False, *, principal=None):
     q = select(func.coalesce(func.sum(BizPayment.amount), 0)).join(BizPayment.contract) \
-        .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end)
+        .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end,
+               access.contract_scope(BizContract.owner_id, principal))
     if not by_line:
         return Decimal(db.scalar(q))
     q2 = select(BizContract.business_line, func.coalesce(func.sum(BizPayment.amount), 0)).join(BizPayment.contract) \
-        .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end) \
+        .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end,
+               access.contract_scope(BizContract.owner_id, principal)) \
         .group_by(BizContract.business_line)
     return {k: Decimal(v) for k, v in db.execute(q2).all()}
 
@@ -84,14 +86,14 @@ def target_of(db: Session, period: str) -> dict[str, Decimal]:
     return {k: Decimal(str(v)) for k, v in raw.items()}
 
 
-def _sign_cond(start: date, end: date):
+def _sign_cond(start: date, end: date, principal=None):
     return (BizContract.is_deleted.is_(False), BizContract.status != 3, BizContract.sign_date >= start,
-            BizContract.sign_date <= end)
+            BizContract.sign_date <= end, access.contract_scope(BizContract.owner_id, principal))
 
 
-def sign_sum(db: Session, start: date, end: date) -> tuple[Decimal, int]:
+def sign_sum(db: Session, start: date, end: date, *, principal=None) -> tuple[Decimal, int]:
     amt, n = db.execute(select(func.coalesce(func.sum(BizContract.amount), 0), func.count(BizContract.id))
-                        .where(*_sign_cond(start, end))).one()
+                        .where(*_sign_cond(start, end, principal))).one()
     return Decimal(amt), int(n)
 
 
@@ -116,10 +118,10 @@ def milestone_delayed(m: BizProjectMilestone, T: date) -> bool:
 
 
 # ------------------------------------------------------------------ 六板块
-def _payment_block(db: Session, T: date) -> dict:
+def _payment_block(db: Session, T: date, principal=None) -> dict:
     period = month_of(T)
     ms, me = month_range(ref=T)
-    by_line = payment_sum(db, ms, T, by_line=True)
+    by_line = payment_sum(db, ms, T, by_line=True, principal=principal)
     target = target_of(db, period)
     total = sum(by_line.values(), ZERO)
     tgt_total = sum(target.values(), ZERO)
@@ -132,7 +134,8 @@ def _payment_block(db: Session, T: date) -> dict:
     # 每日累计 vs 目标线（线性）
     daily = dict(db.execute(select(BizPayment.payment_date, func.sum(BizPayment.amount)).join(BizPayment.contract)
                             .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= ms,
-                                   BizPayment.payment_date <= T).group_by(BizPayment.payment_date)).all())
+                                   BizPayment.payment_date <= T, access.contract_scope(BizContract.owner_id, principal))
+                            .group_by(BizPayment.payment_date)).all())
     days, actual, tline, acc = [], [], [], ZERO
     for i in range(me.day):
         d = ms + timedelta(days=i)
@@ -145,7 +148,8 @@ def _payment_block(db: Session, T: date) -> dict:
         tline.append((tgt_total * (i + 1) / me.day).quantize(Decimal("1")))
     today_amt, today_n = db.execute(select(func.coalesce(func.sum(BizPayment.amount), 0), func.count(BizPayment.id))
                                     .join(BizPayment.contract)
-                                    .where(BizContract.is_deleted.is_(False), BizPayment.payment_date == T)).one()
+                                    .where(BizContract.is_deleted.is_(False), BizPayment.payment_date == T,
+                                           access.contract_scope(BizContract.owner_id, principal))).one()
     time_progress = _q4(Decimal(T.day) / Decimal(me.day))
     return {"period": period, "amount": total, "target": tgt_total, "rate": _rate(total, tgt_total),
             "time_progress": time_progress, "gap": tgt_total - total, "by_line": lines,
@@ -222,32 +226,32 @@ def signing_breakdowns(rows, drill, *, line_names=None):
     return result
 
 
-def _sign_block(db: Session, T: date) -> dict:
+def _sign_block(db: Session, T: date, principal=None) -> dict:
     ms, _ = month_range(ref=T)
     ws, _ = week_range(ref=T)
     ys = date(T.year, 1, 1)
-    month_amt, month_n = sign_sum(db, ms, T)
-    today_amt, today_n = sign_sum(db, T, T)
-    week_amt, week_n = sign_sum(db, ws, T)
-    year_amt, year_n = sign_sum(db, ys, T)
+    month_amt, month_n = sign_sum(db, ms, T, principal=principal)
+    today_amt, today_n = sign_sum(db, T, T, principal=principal)
+    week_amt, week_n = sign_sum(db, ws, T, principal=principal)
+    year_amt, year_n = sign_sum(db, ys, T, principal=principal)
     try:
         ly_T = T.replace(year=T.year - 1)
     except ValueError:  # 2 月 29 日
         ly_T = T.replace(year=T.year - 1, day=28)
-    ly_amt, ly_n = sign_sum(db, date(T.year - 1, 1, 1), ly_T)
+    ly_amt, ly_n = sign_sum(db, date(T.year - 1, 1, 1), ly_T, principal=principal)
     lm_s, lm_e = month_range(prev_month(month_of(T)))
-    lm_amt, _ = sign_sum(db, lm_s, lm_e)
+    lm_amt, _ = sign_sum(db, lm_s, lm_e, principal=principal)
     owners = {u.id: u.name for u in db.scalars(select(SysUser))}
     items = [{"id": c.id, "contract_no": c.contract_no, "name": c.name, "customer_name": c.customer_name,
               "amount": c.amount, "sign_date": c.sign_date, "business_line": c.business_line,
               "source_type": c.source_type, "owner_name": owners.get(c.owner_id), "is_today": c.sign_date == T,
               "drill": {"path": f"/contracts/{c.id}"}}
-             for c in db.scalars(select(BizContract).where(*_sign_cond(ms, T))
+             for c in db.scalars(select(BizContract).where(*_sign_cond(ms, T, principal))
                                  .order_by(BizContract.sign_date.desc(), BizContract.id.desc()))]
     period = month_of(T)
     year_drill = {"path": "/contracts", "query": {"sign_from": ys.isoformat(), "sign_to": T.isoformat()}}
     rows = db.execute(select(BizContract.business_line, BizContract.region, BizContract.amount)
-                      .where(*_sign_cond(ys, T))).mappings().all()
+                      .where(*_sign_cond(ys, T, principal))).mappings().all()
     return {"month": {"amount": month_amt, "count": month_n, "prev_month_amount": lm_amt,
                       "mom": _rate(month_amt - lm_amt, lm_amt),
                       "drill": {"path": "/contracts", "query": {"sign_month": period}}},
@@ -371,6 +375,9 @@ def overview(db: Session, ref: date | None = None, refresh: bool = False, *, pri
     data = _cached(f"overview:{T}", build, refresh)
     if principal is None:
         return data
+    # The shared cache holds company figures. Personal drill-downs must match the contract list.
+    if not principal.can_view_all_business or principal.data_scope != "all":
+        data = {**data, "sign": _sign_block(db, T, principal), "payment": _payment_block(db, T, principal)}
     return {**data, "key_projects": _key_projects(db, T, principal),
             "tender": _tender_block(db, T, principal), "profit": {**data["profit"],
                 "top": _profit_block(db, T, principal)["top"]}}
@@ -410,12 +417,12 @@ def metric_value(db: Session, metric: str, period: str, T: date | None = None, *
         return _future_metric(metric, period, s, e)
     out = {"period": period, "start": s, "end": e, "partial": partial}
     if metric in ("payment_rate", "payment"):
-        amt = payment_sum(db, s, e)
+        amt = payment_sum(db, s, e, principal=principal)
         tgt = sum(target_of(db, period).values(), ZERO) if "-W" not in period else None
         out.update(amount=amt, target=tgt, rate=_rate(amt, tgt) if tgt else None)
         out["value"] = out["rate"] if metric == "payment_rate" else amt
     elif metric == "sign":
-        amt, n = sign_sum(db, s, e)
+        amt, n = sign_sum(db, s, e, principal=principal)
         out.update(amount=amt, count=n, value=amt)
     elif metric == "opportunity":
         n, amt = opp_sum(db, s, e)
@@ -681,13 +688,13 @@ def monthly(db: Session, year: int, *, principal=None) -> dict:
     sign_month = func.extract("month", BizContract.sign_date)
     sign = {int(m): (int(n), Decimal(a or 0)) for m, n, a in db.execute(
         select(sign_month, func.count(BizContract.id), func.coalesce(func.sum(BizContract.amount), 0))
-        .where(*_sign_cond(start, end)).group_by(sign_month)).all()}
+        .where(*_sign_cond(start, end, principal)).group_by(sign_month)).all()}
     pay_month = func.extract("month", BizPayment.payment_date)
     pay = {int(m): (int(n), Decimal(a or 0)) for m, n, a in db.execute(
         select(pay_month, func.count(BizPayment.id), func.coalesce(func.sum(BizPayment.amount), 0))
         .join(BizContract, BizContract.id == BizPayment.contract_id)
         .where(BizContract.is_deleted.is_(False), BizPayment.payment_date >= start,
-               BizPayment.payment_date <= end).group_by(pay_month)).all()}
+               BizPayment.payment_date <= end, access.contract_scope(BizContract.owner_id, principal)).group_by(pay_month)).all()}
     months = []
     for m in range(1, 13):
         sc, sa = sign.get(m, (0, ZERO))

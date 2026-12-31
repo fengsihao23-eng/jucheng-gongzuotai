@@ -83,7 +83,7 @@ class Context:
         if not self.view("contracts"):
             return {}
         return {r.id: r for r in self.db.scalars(select(c).where(
-            ~c.is_deleted, c.status.in_((1, 2)), owner_scope(c.owner_id, self.p)))}
+            ~c.is_deleted, c.status.in_((1, 2)), access.contract_scope(c.owner_id, self.p)))}
 
     @cached_property
     def opportunities(self):

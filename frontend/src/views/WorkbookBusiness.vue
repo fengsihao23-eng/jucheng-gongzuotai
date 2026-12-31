@@ -1,7 +1,7 @@
 <template>
   <component :is="legacy" v-if="data?.active === false" />
   <div v-else class="jc-page workbook-page">
-    <PageHeader eyebrow="经营数据 · 固定表格" :title="titles[view]" :desc="view === 'contracts' ? '查看项目合同、签约与回款情况，点击项目查看完整内容。' : '以指定企微表格为唯一来源，每条明细可查看原表单元格。'">
+    <PageHeader eyebrow="经营数据 · 固定表格" :title="titles[view]" :desc="pageDescription">
       <WecomAuthorizationAction v-if="canManageSource" :source="data?.source" compact />
       <el-button v-if="canManageSource && data?.source?.url" tag="a" :href="data.source.url" target="_blank" rel="noopener noreferrer">打开企微原表</el-button>
       <el-button v-if="canManageSource" :loading="syncing" @click="syncNow">检查表格更新</el-button>
@@ -256,6 +256,12 @@ const oldPages = {
 }
 const legacy = computed(() => route.name === 'board-screen' ? oldPages.screen : oldPages[view.value])
 const data = ref(null), error = ref(''), loading = ref(false), syncing = ref(false), page = ref(1)
+const pageDescription = computed(() => {
+  if (view.value !== 'contracts') return '以指定企微表格为唯一来源，每条明细可查看原表单元格。'
+  return data.value?.access_scope === 'owner'
+    ? '仅显示本人负责的项目，所有金额也只统计这些项目。'
+    : '查看项目合同、签约与回款情况，点击项目查看完整内容。'
+})
 const canManageSource = computed(() => auth.profile?.is_admin === true && data.value?.source?.can_sync === true)
 const filters = reactive({ sheet: '', keyword: '', year: '', raw: false, start: '', end: '', basis: '', period: '', status: '',
   region: '', customer: '', owner: '', business_line: '', sign_month: '', source_type: '' })

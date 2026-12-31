@@ -155,7 +155,7 @@ def test_personal_permissions_validate_admin_and_stale_role_defaults(client, log
 
 
 
-def test_contract_department_scope_does_not_expand_opportunity_scope(client, login, isolated_db):
+def test_contract_owner_switch_respects_existing_department_scope(client, login, isolated_db):
     from datetime import date
     from app.models import BizContract, BizOpportunity
     db = isolated_db
@@ -175,13 +175,19 @@ def test_contract_department_scope_does_not_expand_opportunity_scope(client, log
         "role_codes": before["assigned_roles"], "permissions": {"menus": ["contracts", "opportunities"], "buttons": [], "data_scope": "dept"},
         "expected_revision": before["permission_revision"]}))
     contracts = data(client.get("/api/v1/contracts", headers=session, params={"keyword": "PRIV-DEPT"}))
-    assert {r["contract_no"] for r in contracts["items"]} == {"PRIV-DEPT-1", "PRIV-DEPT-2"}
+    assert {r["contract_no"] for r in contracts["items"]} == {"PRIV-DEPT-1"}
     opportunities = data(client.get("/api/v1/opportunities", headers=session, params={"keyword": "PRIV-DEPT"}))
     assert {r["opp_no"] for r in opportunities["items"]} == {"PRIV-DEPT-1"}
     contract = db.scalar(select(BizContract).where(BizContract.contract_no == "PRIV-DEPT-3"))
     opportunity = db.scalar(select(BizOpportunity).where(BizOpportunity.opp_no == "PRIV-DEPT-3"))
     assert client.get(f"/api/v1/contracts/{contract.id}", headers=session).status_code == 403
     assert client.get(f"/api/v1/opportunities/{opportunity.id}", headers=session).status_code == 403
+    state = data(client.put(path + "/permissions", headers=admin, json={
+        "role_codes": before["assigned_roles"], "permissions": state["individual_permissions"],
+        "all_business_access": True, "expected_revision": state["permission_revision"]}))
+    contracts = data(client.get("/api/v1/contracts", headers=session, params={"keyword": "PRIV-DEPT"}))
+    assert {r["contract_no"] for r in contracts["items"]} == {"PRIV-DEPT-1", "PRIV-DEPT-2"}
+    assert client.get(f"/api/v1/contracts/{contract.id}", headers=session).status_code == 403
     data(client.put(path + "/permissions", headers=admin, json={
         "role_codes": before["assigned_roles"], "permissions": {"menus": ["contracts"], "buttons": [], "data_scope": "self"},
         "expected_revision": state["permission_revision"]}))

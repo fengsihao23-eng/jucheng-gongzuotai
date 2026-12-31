@@ -8,7 +8,6 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
-from app.core.deps import owner_scope
 from app.core.response import BizError, not_found
 from app.models import BizContract, ContractWorkbookLink, PROJECT_STATUS
 from app.services import business_record_access as access, business_workbook as source
@@ -33,7 +32,7 @@ def _context(db, p, wb, items, view):
     ids = set(mapping.values())
     targets = {r.id: {'id': r.id, 'contract_no': r.contract_no, 'project_code': r.project_code}
         for r in db.execute(select(BizContract.id, BizContract.contract_no, BizContract.project_code).where(
-            BizContract.id.in_(ids), BizContract.is_deleted.is_(False), owner_scope(BizContract.owner_id, p)))} if ids else {}
+            BizContract.id.in_(ids), BizContract.is_deleted.is_(False), access.contract_scope(BizContract.owner_id, p)))} if ids else {}
     return records, {key: targets[ident] for key, ident in mapping.items() if ident in targets}
 
 
@@ -84,13 +83,13 @@ def detail(db, p, sheet_id, number, revision='', *, view='contracts'):
     sheets = source.collection_sheets(wb) if view == 'collections' else source.module_sheets(wb, view)
     rows = source.performance_rows(wb) if view == 'contracts' else (r for s in sheets for r in s.items)
     item = next((r for r in rows if r['sheet_id'] == sheet_id and r['row'] == number), None)
-    if not item or (view == "collections" and not access.workbook_rows(db, p, [item])):
+    if not item or not access.workbook_rows(db, p, [item]):
         raise not_found('项目合同')
     sheet = next(s for s in sheets if s.id == sheet_id)
     item = decorate(db, p, wb, [item], view=view)[0]
     item.pop('_search', None)
     numbers = [number, *[n for n, row in sheet.rows.items() if row.get('parent') == number]]
-    if view == "collections" and not access.unrestricted(p):
+    if not access.unrestricted(p):
         numbers = [r["row"] for r in access.workbook_rows(db, p, [sheet.project(sheet.rows[n]) for n in numbers])]
     note_col = sheet.fields['note']
     notes = list(dict.fromkeys(text for n in numbers if (text := sheet.display(n, note_col))))

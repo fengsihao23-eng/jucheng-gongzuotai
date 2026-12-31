@@ -2,7 +2,7 @@
 <template>
   <div class="jc-page">
     <PageHeader eyebrow="营销管控部" title="业绩与运营"
-      :desc="(tab === 'perf' ? ov : bd).source_mode === 'workbook' ? '数据来自企业微信固定工作簿，未提供或待核对的金额显示为 —。' : '合同台账、回款与项目流程数据自动汇总。'">
+      :desc="description">
       <template v-if="tab === 'perf'">
         <el-date-picker v-model="period" type="month" value-format="YYYY-MM" :clearable="false" style="width: 130px" @change="loadPerf" />
         <el-button :disabled="loadingPerf || !ov.period" @click="api.download('/performance/export', { period })">导出业绩 xlsx</el-button>
@@ -89,7 +89,7 @@
             </Panel>
           </div>
 
-          <Panel class="mt-16" title="历史快照" sub="每月 1 日 08:30 自动生成上月业绩、每周一 09:15 生成运营看板并推送营销管控与总办" :padding="false">
+          <Panel v-if="auth.profile?.all_business_access" class="mt-16" title="历史快照" sub="每月 1 日 08:30 自动生成上月业绩、每周一 09:15 生成运营看板并推送营销管控与总办" :padding="false">
             <el-table :data="reports" size="small" empty-text="暂无快照" @row-contextmenu="performanceReportMenu">
               <el-table-column prop="title" label="报表" min-width="180" />
               <el-table-column label="版本" width="70"><template #default="{ row }">v{{ row.version }}</template></el-table-column>
@@ -338,8 +338,14 @@ const agingOption = computed(() => {
 useBusinessRefresh(() => tab.value === 'board' ? loadBoard() : loadPerf())
 onMounted(() => (tab.value === 'board' ? loadBoard() : loadPerf()))
 
-const deletionAuth = useAuth()
-const performanceReportMenu = rowDeletion(row => deletionAuth.canDelete('report:generate') && recordRemoval('performance-report', row.id, row.title, loadPerf, { title: '删除业绩报告' }))
+const auth = useAuth()
+const description = computed(() => {
+  const note = (tab.value === 'perf' ? ov.value : bd.value).source_mode === 'workbook'
+    ? '数据来自企业微信固定工作簿，未提供或待核对的金额显示为 —。'
+    : '合同台账、回款与项目流程数据自动汇总。'
+  return (auth.profile?.all_business_access ? '' : '仅统计本人负责的合同。') + note
+})
+const performanceReportMenu = rowDeletion(row => auth.canDelete('report:generate') && recordRemoval('performance-report', row.id, row.title, loadPerf, { title: '删除业绩报告' }))
 </script>
 
 <style scoped>

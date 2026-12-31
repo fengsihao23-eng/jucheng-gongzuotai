@@ -324,7 +324,8 @@ def t_pending_approvals(db, p, type: str = "submitted", template: str | None = N
 def t_contract_register(db, p, approval_no: str | None = None):
     from app.core.timeutil import today
     from app.models import BizContract, SyncWecomApproval
-    from app.services import dispatch_service
+    from app.services import business_record_access, dispatch_service
+    scope = business_record_access.contract_scope(BizContract.owner_id, p)
     before = set(db.scalars(select(BizContract.contract_no)).all())
     if approval_no:
         rec = dispatch_service.manual_retry(db, approval_no)
@@ -335,22 +336,23 @@ def t_contract_register(db, p, approval_no: str | None = None):
         results = [{"sp_no": r.sp_no, "status": r.dispatch_status, "contract_no": r.dispatch_target, "error": r.error_msg}
                    for r in db.scalars(select(SyncWecomApproval).where(SyncWecomApproval.template_key == "contract",
                                                                        SyncWecomApproval.dispatch_status == 2))]
-    new = [c for c in db.scalars(select(BizContract).where(BizContract.contract_no.not_in(before)))] if before else []
+    new = [c for c in db.scalars(select(BizContract).where(BizContract.contract_no.not_in(before), scope))] if before else []
     T = today()
     from app.core.timeutil import month_range
     from app.services import business_workbook, workbook_metrics
     wb = business_workbook.configured_source(db)
     if wb is not None:
         ms, _ = month_range(ref=T)
-        month = workbook_metrics.contract_metrics(wb, ms, T)["amount"] or 0
-        year = workbook_metrics.contract_metrics(wb, date(T.year, 1, 1), T)["amount"] or 0
+        sales = business_workbook.visible_performance_rows(db, wb, p)
+        month = workbook_metrics.contract_metrics(wb, ms, T, rows=sales)["amount"] or 0
+        year = workbook_metrics.contract_metrics(wb, date(T.year, 1, 1), T, rows=sales)["amount"] or 0
     else:
         from sqlalchemy import extract, func
         month = db.scalar(select(func.coalesce(func.sum(BizContract.amount), 0)).where(
-            BizContract.is_deleted.is_(False), extract("year", BizContract.sign_date) == T.year,
+            BizContract.is_deleted.is_(False), scope, extract("year", BizContract.sign_date) == T.year,
             extract("month", BizContract.sign_date) == T.month))
         year = db.scalar(select(func.coalesce(func.sum(BizContract.amount), 0)).where(
-            BizContract.is_deleted.is_(False), extract("year", BizContract.sign_date) == T.year))
+            BizContract.is_deleted.is_(False), scope, extract("year", BizContract.sign_date) == T.year))
     summary = (f"新登记合同 {len(new)} 份" + ("：" + "、".join(f"{c.contract_no}（{c.customer_name} ¥{c.amount:,.0f}）" for c in new) if new else "")
                + f"；当月签约 ¥{month:,.0f}，年度累计 ¥{year:,.0f}")
     fails = [r for r in results if r["status"] == 2]
@@ -1045,11 +1047,10 @@ def t_jc_xiaoju_brief(db, p, period: str | None = None):
             wb = business_workbook.configured_source(db)
             if wb is None or business_workbook.can_access_view(p, wb.config, "board"):
                 from app.services import board_service
-                sign_amt, sign_cnt = board_service.sign_sum(db, start_d, end_d)
-                pay_amt = board_service.payment_sum(db, start_d, end_d)
-                targets = board_service.target_of(db, per)
-                target_sum = sum(targets.values(), Decimal("0"))
-                rate = round(float(pay_amt) / float(target_sum), 4) if target_sum else None
+                sign = board_service.metric_value(db, "sign", per, principal=p)
+                sign_amt, sign_cnt = sign["amount"], sign["count"]
+                payment = board_service.metric_value(db, "payment", per, principal=p)
+                pay_amt, target_sum, rate = payment["amount"], payment["target"], payment["rate"]
                 sections["board"] = {
                     "period": per,
                     "month_sign_amount": sign_amt,
@@ -1059,9 +1060,9 @@ def t_jc_xiaoju_brief(db, p, period: str | None = None):
                     "payment_rate": rate,
                 }
                 rate_str = f"（达成率 {rate * 100:.1f}%）" if rate is not None else ""
-                lines.append(
-                    f"- **经营看板**：{per} 签约 {sign_cnt} 份 ¥{float(sign_amt):,.0f}，回款 ¥{float(pay_amt):,.0f}{rate_str}"
-                )
+                signed = f"{sign_cnt} 份 ¥{sign_amt:,.0f}" if sign_amt is not None else "待核实"
+                paid = f"¥{pay_amt:,.0f}" if pay_amt is not None else "待核实"
+                lines.append(f"- **经营看板**：{per} 签约 {signed}，回款 {paid}{rate_str}")
         except Exception:  # noqa: BLE001
             pass
 

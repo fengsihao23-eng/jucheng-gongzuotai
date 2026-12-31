@@ -18,13 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import log_op, snapshot
 from app.core.permissions import BUSINESS_LINES
-from app.core.deps import owner_scope
 from app.core.response import BizError, bad_request, not_found
 from app.core.storage import file_brief, read_bytes, save_bytes
 from app.core.timeutil import month_range, today, utcnow, week_range
 from app.models import (CONTRACT_STATUS, BizContract, BizPayment, BizPaymentPlan, BizProject, FinBankFlow, SysFile,
                         SyncWecomApproval, SysUser)
-from app.services import codes, notify_service, payment_service
+from app.services import business_record_access as access, codes, notify_service, payment_service
 
 ZERO = Decimal("0")
 SOURCE_TYPES = {1: "企微审批", 2: "人工录入", 3: "Excel 导入", 4: "企微表格同步"}
@@ -45,7 +44,7 @@ def filtered(p, *, business_line: str = "", customer: str = "", status: int | No
              keyword: str = "", project_code: str = "", paid_month: str = "", owner_id: int | None = None,
              region: str = "", sign_period: str = "", sign_year: int | None = None):
     q = select(BizContract).where(BizContract.is_deleted.is_(False))
-    q = q.where(owner_scope(BizContract.owner_id, p))
+    q = q.where(access.contract_scope(BizContract.owner_id, p))
     if business_line:
         q = q.where(BizContract.business_line == business_line)
     if region:
@@ -243,7 +242,7 @@ def get_contract(db: Session, cid: int, p=None) -> BizContract:
     if not c or c.is_deleted:
         raise not_found("合同")
     if p is not None and not db.scalar(select(BizContract.id).where(BizContract.id == cid,
-                                                                    owner_scope(BizContract.owner_id, p))):
+                                                                    access.contract_scope(BizContract.owner_id, p))):
         raise BizError(40301, "无权查看该合同")
     return c
 

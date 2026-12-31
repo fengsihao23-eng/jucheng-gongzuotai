@@ -8,18 +8,19 @@ from sqlalchemy import select
 from app.core.deps import owner_scope
 from app.core.timeutil import now
 from app.models import BizContract, BizOpportunity, ContractWorkbook
-from app.services import contract_workbook_sync as source
+from app.services import business_record_access as access, contract_workbook_sync as source
 
 
 def reconcile(db, p):
     contracts = {r.id: r for r in db.scalars(select(BizContract).where(
-        BizContract.is_deleted.is_(False), owner_scope(BizContract.owner_id, p)))}
+        BizContract.is_deleted.is_(False), access.contract_scope(BizContract.owner_id, p)))}
     opportunities = {r.id: r for r in db.scalars(select(BizOpportunity).where(
         BizOpportunity.is_deleted.is_(False), owner_scope(BizOpportunity.owner_id, p)))}
     items, sources, linked = [], [], set()
     occurrences = Counter()
+    restricted = source._restricted_business_source(db, p)
     for workbook in db.scalars(select(ContractWorkbook).where(source.contract_sources()).order_by(ContractWorkbook.id)):
-        if not source.can_view(p, workbook.config):
+        if workbook.source_key == restricted or not source.can_view(p, workbook.config):
             continue
         sources.append({"key": workbook.source_key, "title": workbook.config["title"], "revision": workbook.revision,
                         "synced_at": workbook.synced_at, "checked_at": workbook.checked_at, "last_error": workbook.last_error})

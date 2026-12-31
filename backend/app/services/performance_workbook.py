@@ -3,8 +3,8 @@ from datetime import date
 import re
 
 from app.core.response import bad_request, not_found
-from app.core.timeutil import today
-from app.services import business_workbook as source
+from app.core.timeutil import month_range, today, week_range
+from app.services import business_record_access as access, business_workbook as source, workbook_metrics
 
 
 def _date(text, field):
@@ -16,7 +16,7 @@ def _date(text, field):
     return None
 
 
-def page(wb, p, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False, start="", end="",
+def page(wb, p, *, db=None, sheet_id="", keyword="", year="", page=1, size=30, raw=False, start="", end="",
          region="", customer="", owner="", business_line="", sign_month="", source_type="", status=""):
     sheets = source.module_sheets(wb, "contracts")
     if raw:
@@ -35,7 +35,8 @@ def page(wb, p, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False,
             raise bad_request("签订月份与所选年份不一致")
         year = sign_month[:4]
     date_range = not year and not sign_month and start_date and end_date and start_date.year != end_date.year
-    current_year = str(today().year)
+    ref = today()
+    current_year = str(ref.year)
     year = str(year or ("range" if date_range else (start or end)[:4]) or current_year)
     if source_type not in ("", "wecom", "4"):
         raise bad_request("经营业绩仅使用指定企微工作簿")
@@ -48,7 +49,16 @@ def page(wb, p, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False,
         first, last = (start_date.year, end_date.year) if date_range else (int(year), int(year))
         chosen = [s for y, s in sources.items() if (first <= y <= last if y else first < source.FIRST_SALES_YEAR)]
         notice = source.performance_notice(wb, first, last)
-    eligible = source.performance_rows(wb)
+    if db is None and not access.unrestricted(p):
+        from sqlalchemy.orm import object_session
+        db = object_session(wb)
+    eligible = source.visible_performance_rows(db, wb, p)
+    quick_stats = {}
+    for key, since in (("month", month_range(ref=ref)[0]), ("week", week_range(ref=ref)[0])):
+        metric = workbook_metrics.contract_metrics(wb, since, ref, rows=eligible)
+        metric.pop("rows")
+        quick_stats[key] = metric
+
     years = {str(source.FIRST_SALES_YEAR), current_year, *(str(y) for y in sources if y),
              *(r["date_value"][:4] for r in eligible if r["date_value"])}
     if year.isdigit():
@@ -83,9 +93,16 @@ def page(wb, p, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False,
     if notice:
         for field in source.METRICS:
             summary[field].update(value=None, available=False)
+    elif not rows and chosen and not access.unrestricted(p):
+        # An empty personal list is a known zero. Missing amounts on existing rows remain unknown.
+        for field in source.METRICS:
+            summary[field]["value"] = "0.00"
     count = len(rows)
     page = min(page, max(1, (count + size - 1) // size))
-    brief = chosen[0].brief() if chosen else None
+    # Never include the sheet-wide control totals, row counts or summaries in a personal response.
+    limited = not access.unrestricted(p)
+    briefs = [s.brief([r for r in eligible if r["sheet_id"] == s.id] if limited else None) for s in chosen]
+    brief = dict(briefs[0]) if briefs else None
     if brief:
         brief["summary"] = summary
     if brief and year == "undated":
@@ -94,7 +111,8 @@ def page(wb, p, *, sheet_id="", keyword="", year="", page=1, size=30, raw=False,
         brief.update(id="range", name="经营业绩期间明细", controls=[])
     period_label = f"{start} 至 {end}" if year == "range" else "未注明签订日期" if year == "undated" else (sign_month.replace("-", " 年 ") + " 月" if sign_month else year + " 年全年")
     return {"active": True, "available": not notice, "note": notice, "current_year": current_year,
-            "source": source.source_info(wb, p), "sheets": [s.brief() for s in chosen],
+            "access_scope": "owner" if limited else "all", "quick_stats": quick_stats,
+            "source": source.source_info(wb, p), "sheets": briefs,
             "sheet": brief, "years": years, "summary": summary, "filter_options": options,
             "period": {"year": "" if year == "range" else year, "month": sign_month, "label": period_label,
                        "source_names": [s.name for s in chosen], "source_rule": source.PERFORMANCE_RULE},

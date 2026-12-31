@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.response import BizError, bad_request
 from app.core.timeutil import month_range, prev_month, today
 from app.services import (
+    business_record_access as access,
     business_workbook as source,
     collection_amounts,
     collection_plans,
@@ -76,13 +77,14 @@ def _paid(metric):
     return metric["amount"] if metric["available"] else None
 
 
-def _receipts(wb, end, months):
+def _receipts(db, wb, end, months, principal):
     # Reconcile once so monthly, YTD, trend, owner and regional figures share a snapshot.
+    allowed = source.collection_row_scope(db, wb, principal)
     periods = metrics.collection_periods(wb)
     result = {}
     key = f"{end:%Y-%m}"
     for _ in range(months):
-        result[key] = metrics.collection_metrics(wb, key, end, data=periods.get(key, {}))
+        result[key] = metrics.collection_metrics(wb, key, end, data=periods.get(key, {}), allowed_rows=allowed)
         key = prev_month(key)
     return result
 
@@ -97,10 +99,11 @@ def _year_receipts(receipts, end):
             "label": "年内已核实回款", "last_year": None, "yoy": None, "target": None, "rate": None}
 
 
-def by_owner(db: Session, wb, period: str | None = None) -> list[dict]:
+def by_owner(db: Session, wb, period: str | None = None, *, principal=None) -> list[dict]:
     period, ms, end, ys = _period_window(period)
-    receipts = _receipts(wb, end, end.month)
-    return _owners(metrics.contract_metrics(wb, ms, end), metrics.contract_metrics(wb, ys, end),
+    sales = source.visible_performance_rows(db, wb, principal)
+    receipts = _receipts(db, wb, end, end.month, principal)
+    return _owners(metrics.contract_metrics(wb, ms, end, rows=sales), metrics.contract_metrics(wb, ys, end, rows=sales),
                    receipts[period], _year_receipts(receipts, end))
 
 
@@ -132,18 +135,19 @@ def _owners(month, year, pay_m, pay_y):
     return rows
 
 
-def trend(db: Session, wb, period: str | None = None, months: int = 12) -> list[dict]:
+def trend(db: Session, wb, period: str | None = None, months: int = 12, *, principal=None) -> list[dict]:
     _, _, end, _ = _period_window(period)
-    return _trend(db, wb, end, _receipts(wb, end, months))
+    sales = source.visible_performance_rows(db, wb, principal)
+    return _trend(db, wb, end, _receipts(db, wb, end, months, principal), sales, principal)
 
 
-def _trend(db, wb, end, receipts):
+def _trend(db, wb, end, receipts, sales, principal):
     out = []
     for p, pay in sorted(receipts.items()):
         ms, me = month_range(p)
         finish = min(me, end)
-        s = metrics.contract_metrics(wb, ms, finish)
-        plan = collection_plans.safe_plan(wb, p)
+        s = metrics.contract_metrics(wb, ms, finish, rows=sales)
+        plan = collection_plans.safe_plan(wb, p, db=db, p=principal)
         tgt = workbook_board.targets(db, p)
         pay_amt = _paid(pay)
         out.append({
@@ -159,24 +163,25 @@ def _trend(db, wb, end, receipts):
     return out
 
 
-def overview(db: Session, wb, period: str | None = None) -> dict:
+def overview(db: Session, wb, period: str | None = None, *, principal=None) -> dict:
     period, ms, end, ys = _period_window(period)
     ly_ms, ly_end, ly_ys = _same_day_last_year(ms), _same_day_last_year(end), date(ms.year - 1, 1, 1)
     pm = prev_month(period)
     pms, pme = month_range(pm)
     next_p = _next_period(period)
 
-    m_sign = metrics.contract_metrics(wb, ms, end)
-    y_sign = metrics.contract_metrics(wb, ys, end)
-    lm_sign = metrics.contract_metrics(wb, ly_ms, ly_end)
-    ly_sign = metrics.contract_metrics(wb, ly_ys, ly_end)
-    p_sign = metrics.contract_metrics(wb, pms, pme)
+    sales = source.visible_performance_rows(db, wb, principal)
+    m_sign = metrics.contract_metrics(wb, ms, end, rows=sales)
+    y_sign = metrics.contract_metrics(wb, ys, end, rows=sales)
+    lm_sign = metrics.contract_metrics(wb, ly_ms, ly_end, rows=sales)
+    ly_sign = metrics.contract_metrics(wb, ly_ys, ly_end, rows=sales)
+    p_sign = metrics.contract_metrics(wb, pms, pme, rows=sales)
 
-    receipts = _receipts(wb, end, 12)
+    receipts = _receipts(db, wb, end, 12, principal)
     m_pay, p_pay = receipts[period], receipts[pm]
     y_pay = _year_receipts(receipts, end)
-    plan_cur = collection_plans.safe_plan(wb, period)
-    plan_next = collection_plans.safe_plan(wb, next_p)
+    plan_cur = collection_plans.safe_plan(wb, period, db=db, p=principal)
+    plan_next = collection_plans.safe_plan(wb, next_p, db=db, p=principal)
     tgt_m = workbook_board.targets(db, period)
 
     y_rows = y_sign["rows"]
@@ -263,14 +268,14 @@ def overview(db: Session, wb, period: str | None = None) -> dict:
         "year_pay": {k: v for k, v in y_pay.items() if k != "rows"},
         "by_line": by_line,
         "by_owner": _owners(m_sign, y_sign, m_pay, y_pay),
-        "trend": _trend(db, wb, end, receipts),
+        "trend": _trend(db, wb, end, receipts, sales, principal),
     }
 
 
-def _plan_index(wb, period):
+def _plan_index(db, wb, period, principal):
     """Validate the full control totals before filtering; only count the original numeric cells."""
     try:
-        plan = collection_plans.bucket(wb, period)
+        plan = collection_plans.bucket(wb, period, db=db, p=principal)
     except BizError as exc:
         return None, str(exc)
     if not plan["available"]:
@@ -295,19 +300,19 @@ def _summary(rows, plans):
     return result
 
 
-def board(db: Session, wb, region: str = "", ref: date | None = None) -> dict:
+def board(db: Session, wb, region: str = "", ref: date | None = None, *, principal=None) -> dict:
     T = ref or today()
     period = f"{T:%Y-%m}"
     sheets = source.collection_sheets(wb)
     if not sheets:
         raise bad_request("回款情况的固定来源未完整同步，暂时无法汇总运营看板")
-    all_rows = source.module_rows(wb, "collections")
+    all_rows = access.workbook_rows(db, principal, source.module_rows(wb, "collections"))
     regions = sorted({_region(r) for r in all_rows}, key=lambda k: (k == "未注明", k))
     wanted = {region} if region in regions else {x.strip() for x in region.split(",") if x.strip()}
     if wanted:
         all_rows = [r for r in all_rows if _region(r) in wanted]
-    current, current_note = _plan_index(wb, period)
-    following, next_note = _plan_index(wb, _next_period(period))
+    current, current_note = _plan_index(db, wb, period, principal)
+    following, next_note = _plan_index(db, wb, _next_period(period), principal)
     plans = {"planned_month": current, "planned_next": following}
     rows, by_region, customers = [], defaultdict(list), defaultdict(list)
     for r in all_rows:

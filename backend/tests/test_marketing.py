@@ -158,7 +158,8 @@ def _sql_pay(db, start, end):
         BizContract.is_deleted.is_(False), BizPayment.payment_date.between(start, end))))
 
 
-def test_performance_matches_sql(client, login, db):
+def test_performance_matches_sql(client, login, db, grant_all_business):
+    grant_all_business(YX)
     ov = data(client.get("/api/v1/performance/overview", params={"period": "2026-10"}, headers=login(YX)))
     T = date(2026, 10, 20)
     assert D(ov["month_sign"]["amount"]) == _sql_sign(db, date(2026, 10, 1), T)
@@ -179,7 +180,8 @@ def test_performance_matches_sql(client, login, db):
     assert D(prev["month_pay"]["amount"]) == _sql_pay(db, date(2026, 9, 1), date(2026, 9, 30))
 
 
-def test_operation_board(client, login, db):
+def test_operation_board(client, login, db, grant_all_business):
+    grant_all_business(YX)
     from app.models import BizContract, BizPayment, BizPaymentPlan, BizProject
     b = data(client.get("/api/v1/performance/board", headers=login(YX)))
     codes = {r["project_code"] for r in b["projects"]}
@@ -213,7 +215,8 @@ def test_operation_board(client, login, db):
             assert D(r["gross_profit"]) == prof[r["project_code"]]["gross_profit"]
 
 
-def test_performance_exports_and_jobs(client, login, db):
+def test_performance_exports_and_jobs(client, login, db, grant_all_business):
+    grant_all_business(YX)
     from app.jobs.registry import run_job
     from app.models import RptReport, SysNotify
     h = login(YX)

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.permissions import BUSINESS_LINES
 from app.core.timeutil import TZ, month_range, prev_month, today
 from app.models import BizContract, BizPayment, BizPaymentPlan, BizProject, SysUser
-from app.services import dict_service, profit_service
+from app.services import business_record_access as access, dict_service, profit_service
 
 ZERO = Decimal("0")
 LINES = list(BUSINESS_LINES)
@@ -56,16 +56,18 @@ def _contract_base():
 
 
 # ---------------- 聚合原语（SQL） ----------------
-def sign_by(db: Session, start: date, end: date, key) -> dict:
+def sign_by(db: Session, start: date, end: date, key, principal=None) -> dict:
     q = select(key, func.coalesce(func.sum(BizContract.amount), 0), func.count()).where(
         BizContract.is_deleted.is_(False), BizContract.status != 3,
-        BizContract.sign_date >= start, BizContract.sign_date <= end).group_by(key)
+        BizContract.sign_date >= start, BizContract.sign_date <= end,
+        access.contract_scope(BizContract.owner_id, principal)).group_by(key)
     return {k: (_d(a), n) for k, a, n in db.execute(q).all()}
 
 
-def pay_by(db: Session, start: date, end: date, key) -> dict:
+def pay_by(db: Session, start: date, end: date, key, principal=None) -> dict:
     q = select(key, func.coalesce(func.sum(BizPayment.amount), 0), func.count()).join(BizPayment.contract).where(
-        BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end).group_by(key)
+        BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end,
+        access.contract_scope(BizContract.owner_id, principal)).group_by(key)
     return {k: (_d(a), n) for k, a, n in db.execute(q).all()}
 
 
@@ -111,21 +113,21 @@ def _period_window(period: str | None) -> tuple[str, date, date, date]:
 
 
 # ---------------- 业绩统计 ----------------
-def overview(db: Session, period: str | None = None) -> dict:
+def overview(db: Session, period: str | None = None, *, principal=None) -> dict:
     from app.services import business_workbook, workbook_performance
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_performance.overview(db, wb, period)
+        return workbook_performance.overview(db, wb, period, principal=principal)
     period, ms, end, ys = _period_window(period)
     ly_ms, ly_end, ly_ys = _same_day_last_year(ms), _same_day_last_year(end), date(ms.year - 1, 1, 1)
     L = BizContract.business_line
-    m_sign, y_sign = sign_by(db, ms, end, L), sign_by(db, ys, end, L)
-    m_pay, y_pay = pay_by(db, ms, end, L), pay_by(db, ys, end, L)
-    lm_sign, ly_sign = sign_by(db, ly_ms, ly_end, L), sign_by(db, ly_ys, ly_end, L)
-    lm_pay, ly_pay = pay_by(db, ly_ms, ly_end, L), pay_by(db, ly_ys, ly_end, L)
+    m_sign, y_sign = sign_by(db, ms, end, L, principal), sign_by(db, ys, end, L, principal)
+    m_pay, y_pay = pay_by(db, ms, end, L, principal), pay_by(db, ys, end, L, principal)
+    lm_sign, ly_sign = sign_by(db, ly_ms, ly_end, L, principal), sign_by(db, ly_ys, ly_end, L, principal)
+    lm_pay, ly_pay = pay_by(db, ly_ms, ly_end, L, principal), pay_by(db, ly_ys, ly_end, L, principal)
     pm = prev_month(period)
     pms, pme = month_range(pm)
-    p_sign, p_pay = sign_by(db, pms, pme, L), pay_by(db, pms, pme, L)
+    p_sign, p_pay = sign_by(db, pms, pme, L, principal), pay_by(db, pms, pme, L, principal)
 
     st_m, st_y = sign_target_month(db, period), sign_target_year(db, ms.year)
     pt_m, pt_y = pay_target(db, period), pay_target_year(db, ms.year)
@@ -158,18 +160,19 @@ def overview(db: Session, period: str | None = None) -> dict:
         "compare": {"month": [ly_ms, ly_end], "year": [ly_ys, ly_end], "prev_month": pm},
         "month_sign": kpi(m_sign, st_m, lm_sign, p_sign), "year_sign": kpi(y_sign, st_y, ly_sign),
         "month_pay": kpi(m_pay, pt_m, lm_pay, p_pay), "year_pay": kpi(y_pay, pt_y, ly_pay),
-        "by_line": by_line, "by_owner": by_owner(db, period), "trend": trend(db, period),
+        "by_line": by_line, "by_owner": by_owner(db, period, principal=principal), "trend": trend(db, period, principal=principal),
     }
 
 
-def by_owner(db: Session, period: str | None = None) -> list[dict]:
+def by_owner(db: Session, period: str | None = None, *, principal=None) -> list[dict]:
     from app.services import business_workbook, workbook_performance
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_performance.by_owner(db, wb, period)
+        return workbook_performance.by_owner(db, wb, period, principal=principal)
     period, ms, end, ys = _period_window(period)
     O = BizContract.owner_id
-    m_sign, y_sign, m_pay, y_pay = sign_by(db, ms, end, O), sign_by(db, ys, end, O), pay_by(db, ms, end, O), pay_by(db, ys, end, O)
+    m_sign, y_sign = sign_by(db, ms, end, O, principal), sign_by(db, ys, end, O, principal)
+    m_pay, y_pay = pay_by(db, ms, end, O, principal), pay_by(db, ys, end, O, principal)
     ids = set(m_sign) | set(y_sign) | set(m_pay) | set(y_pay)
     names = {u.id: u for u in db.scalars(select(SysUser).where(SysUser.id.in_([i for i in ids if i]))).unique()}
     rows = []
@@ -185,11 +188,11 @@ def by_owner(db: Session, period: str | None = None) -> list[dict]:
     return rows
 
 
-def trend(db: Session, period: str | None = None, months: int = 12) -> list[dict]:
+def trend(db: Session, period: str | None = None, months: int = 12, *, principal=None) -> list[dict]:
     from app.services import business_workbook, workbook_performance
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_performance.trend(db, wb, period, months)
+        return workbook_performance.trend(db, wb, period, months, principal=principal)
     period, _, end, _ = _period_window(period)
     periods = [period]
     for _ in range(months - 1):
@@ -198,11 +201,12 @@ def trend(db: Session, period: str | None = None, months: int = 12) -> list[dict
     m = func.to_char(BizContract.sign_date, "YYYY-MM")
     sign = {k: _d(v) for k, v in db.execute(select(m, func.sum(BizContract.amount)).where(
         BizContract.is_deleted.is_(False), BizContract.status != 3, BizContract.sign_date >= start,
-        BizContract.sign_date <= end).group_by(m)).all()}
+        BizContract.sign_date <= end,
+        access.contract_scope(BizContract.owner_id, principal)).group_by(m)).all()}
     pm = func.to_char(BizPayment.payment_date, "YYYY-MM")
     pay = {k: _d(v) for k, v in db.execute(select(pm, func.sum(BizPayment.amount)).join(BizPayment.contract).where(
-        BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end)
-        .group_by(pm)).all()}
+        BizContract.is_deleted.is_(False), BizPayment.payment_date >= start, BizPayment.payment_date <= end,
+        access.contract_scope(BizContract.owner_id, principal)).group_by(pm)).all()}
     out = []
     for p in periods:
         tgt = sum(pay_target(db, p).values(), ZERO)
@@ -212,19 +216,22 @@ def trend(db: Session, period: str | None = None, months: int = 12) -> list[dict
 
 
 # ---------------- 项目整体运营看板 ----------------
-def board(db: Session, business_line: str = "", ref: date | None = None) -> dict:
+def board(db: Session, business_line: str = "", ref: date | None = None, *, principal=None) -> dict:
     from app.services import business_workbook, workbook_performance
     wb = business_workbook.configured_source(db)
     if wb is not None:
-        return workbook_performance.board(db, wb, business_line, ref)
+        return workbook_performance.board(db, wb, business_line, ref, principal=principal)
     T = ref or today()
     q = select(BizProject).where(BizProject.is_deleted.is_(False), BizProject.status.in_(ACTIVE_STATUS)) \
         .options(selectinload(BizProject.milestones)).order_by(BizProject.business_line, BizProject.project_code)
     if business_line:
         q = q.where(BizProject.business_line.in_(business_line.split(",")))
+    eligible = _contract_base().where(access.contract_scope(BizContract.owner_id, principal))
+    if not access.unrestricted(principal):
+        q = q.where(BizProject.project_code.in_(eligible.with_only_columns(BizContract.project_code)))
     projects = db.scalars(q).unique().all()
     codes = [p.project_code for p in projects]
-    contracts = db.scalars(_contract_base().where(BizContract.project_code.in_(codes))
+    contracts = db.scalars(eligible.where(BizContract.project_code.in_(codes))
                            .options(selectinload(BizContract.payments), selectinload(BizContract.plans))).all() if codes else []
     by_proj: dict[str, list[BizContract]] = defaultdict(list)
     for c in contracts:
@@ -367,8 +374,8 @@ PERF_CALIBER = [
 ]
 
 
-def performance_xlsx(db: Session, period: str | None = None) -> tuple[bytes, dict]:
-    ov = overview(db, period)
+def performance_xlsx(db: Session, period: str | None = None, *, principal=None) -> tuple[bytes, dict]:
+    ov = overview(db, period, principal=principal)
     wb = Workbook()
     fixed = ov.get("source_mode") == "workbook"
     paid_label = ov["year_pay"].get("label", "年度累计回款")
@@ -454,8 +461,8 @@ def _workbook_board_xlsx(b):
                         "as_of": b["as_of"], **s, "aging": None}
 
 
-def board_xlsx(db: Session, ref: date | None = None, *, business_line: str = "") -> tuple[bytes, dict]:
-    b = board(db, business_line, ref)
+def board_xlsx(db: Session, ref: date | None = None, *, business_line: str = "", principal=None) -> tuple[bytes, dict]:
+    b = board(db, business_line, ref, principal=principal)
     if b.get("source_mode") == "workbook":
         return _workbook_board_xlsx(b)
     wb = Workbook()
@@ -545,6 +552,9 @@ def generate_report(db: Session, kind: str, period: str, *, trigger: str = "manu
                 content += f"当月预估 {currency(metrics['planned_month'])}，次月预估 {currency(metrics['planned_next'])}"
             else:
                 content += f"逾期应收 {currency(metrics['overdue'])}，节点延期项目 {metrics['delayed_projects']} 个"
-        notify_service.send(db, notify_service.users_by_roles(db, ["YX-01", "ZB-01"]), "report", title, content,
-                            link=link, ref_type="report", ref_id=str(rpt.id))
+        users = notify_service.users_by_roles(db, ["YX-01", "ZB-01"])
+        for full, body in ((True, content), (False, "请打开业绩与运营查看本人范围内的业绩。")):
+            recipients = [u for u in users if u.all_business_access == full]
+            if recipients:
+                notify_service.send(db, recipients, "report", title, body, link=link, ref_type="report", ref_id=str(rpt.id))
     return rpt, f

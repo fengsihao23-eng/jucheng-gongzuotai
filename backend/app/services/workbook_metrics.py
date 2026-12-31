@@ -24,9 +24,9 @@ def amount(rows, field="amount"):
     return sum(values, Decimal(0)) if values or not rows else None
 
 
-def contract_metrics(wb, start, end):
+def contract_metrics(wb, start, end, *, rows=None):
     notice = source.performance_notice(wb, start.year, end.year)
-    rows = between(source.performance_rows(wb), start, end)
+    rows = between(source.performance_rows(wb) if rows is None else rows, start, end)
     return {"amount": None if notice else amount(rows), "available": not notice, "note": notice,
             "count": len(rows), "missing_amount": sum(r.get("amount") is None for r in rows),
             "drill": {"path": "/contracts", "query": {"sheet": "all", "start": str(start), "end": str(end)}},

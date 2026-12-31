@@ -39,7 +39,8 @@ def post_receipt(client, headers, reference, **overrides):
     })
 
 
-def test_contract_approval_matches_history_and_uses_actual_sign_month(client, login, db):
+def test_contract_approval_matches_history_and_uses_actual_sign_month(client, login, db, grant_all_business):
+    grant_all_business("zhangzhenhua")
     h = login("zhangzhenhua")
     ov = "/api/v1/board/overview"
     period = {"period": "2026-09", "refresh": 1}
@@ -61,7 +62,8 @@ def test_contract_approval_matches_history_and_uses_actual_sign_month(client, lo
     assert db.scalar(select(BizContract.amount).where(BizContract.contract_no == values["contract_no"])) == 1000
 
 
-def test_invoice_approval_receipt_partial_allocation_and_reversal(client, login, db):
+def test_invoice_approval_receipt_partial_allocation_and_reversal(client, login, db, grant_all_business):
+    grant_all_business("chenjing")
     h, leader = login("chenjing"), login("zhangzhenhua")
     c = contract(db, "QA-CASH-CYCLE")
     db.add(BizPaymentPlan(contract_id=c.id, seq=1, stage_name="首期", amount=D(600), due_date=date(2026, 10, 11)))
@@ -111,7 +113,8 @@ def test_withdrawn_invoice_approval_cannot_be_issued(client, login, db):
     assert row["state"] == "cancelled"
 
 
-def test_receipt_approval_and_pending_match_do_not_double_count(client, login, db):
+def test_receipt_approval_and_pending_match_do_not_double_count(client, login, db, grant_all_business):
+    grant_all_business("chenjing")
     h = login("chenjing")
     c = contract(db, "QA-ASSIGN")
     values = {"reference": "QA-ASSIGN-150", "received_on": DATE, "amount": "150.00", "payer": "验收客户",

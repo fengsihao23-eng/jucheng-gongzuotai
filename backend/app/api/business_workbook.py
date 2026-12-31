@@ -28,7 +28,8 @@ TrackedView = Literal["opportunities", "tender"]
 def operations_performance_view(p: Principal = Depends(require_menu("contracts")), db: Session = Depends(get_db)):
     from app.services import operations_daily_income
 
-    return ok(operations_daily_income.monthly_performance(db, p), headers=HEADERS)
+    return ok(operations_daily_income.monthly_performance(db, p, owned_only=not p.can_view_all_business),
+              headers=HEADERS)
 
 
 @router.post('/contracts/operations-performance/sync')

@@ -57,10 +57,11 @@ def signing(f: dict = Depends(_filters), p: Principal = Menu, db: Session = Depe
         ys, ye = date(yr, 1, 1), (T if yr == T.year else date(yr, 12, 31))
         ms = month_range(ref=T)[0]
         ws = week_range(ref=T)[0]
-        y_m = workbook_metrics.contract_metrics(wb, ys, ye)
-        m_m = workbook_metrics.contract_metrics(wb, ms, T)
-        w_m = workbook_metrics.contract_metrics(wb, ws, T)
-        d_m = workbook_metrics.contract_metrics(wb, T, T)
+        rows = business_workbook.visible_performance_rows(db, wb, p)
+        y_m = workbook_metrics.contract_metrics(wb, ys, ye, rows=rows)
+        m_m = workbook_metrics.contract_metrics(wb, ms, T, rows=rows)
+        w_m = workbook_metrics.contract_metrics(wb, ws, T, rows=rows)
+        d_m = workbook_metrics.contract_metrics(wb, T, T, rows=rows)
         return ok({
             "source_mode": "workbook",
             "items": [
@@ -80,11 +81,17 @@ def options(p: Principal = Menu, db: Session = Depends(get_db)):
     from sqlalchemy import select, extract
 
     from app.models import CONTRACT_STATUS, BizContract, BizProject, SysUser
-    from app.core.deps import owner_scope
-    projects = db.scalars(select(BizProject).where(BizProject.is_deleted.is_(False)).order_by(BizProject.project_code)).unique().all()
-    owners = db.scalars(select(SysUser).where(SysUser.status == 1).order_by(SysUser.department_id, SysUser.id)).all()
-    years = sorted({today().year, *[int(y) for y in db.scalars(select(extract("year", BizContract.sign_date)).where(
-        BizContract.is_deleted.is_(False), owner_scope(BizContract.owner_id, p)).distinct()) if y is not None]}, reverse=True)
+    contracts = cs.filtered(p)
+    projects = select(BizProject).where(BizProject.is_deleted.is_(False))
+    owners = select(SysUser).where(SysUser.status == 1)
+    if not p.can_view_all_business:
+        projects = projects.where((BizProject.owner_id == p.id) | BizProject.project_code.in_(
+            contracts.with_only_columns(BizContract.project_code)))
+        owners = owners.where(SysUser.id == p.id)
+    projects = db.scalars(projects.order_by(BizProject.project_code)).unique().all()
+    owners = db.scalars(owners.order_by(SysUser.department_id, SysUser.id)).all()
+    years = sorted({today().year, *[int(y) for y in db.scalars(
+        contracts.with_only_columns(extract("year", BizContract.sign_date)).distinct()) if y is not None]}, reverse=True)
     return ok({"business_lines": cs.LINES, "status": CONTRACT_STATUS, "source_types": cs.SOURCE_TYPES,
                "years": years, "current_year": today().year,
                "projects": [{"code": x.project_code, "name": x.name, "business_line": x.business_line,

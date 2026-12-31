@@ -85,6 +85,27 @@ def deletion_body(**fields):
     return {"password": settings.operations_delete_password, **fields}
 
 
+@pytest.fixture
+def grant_all_business(db):
+    """Explicitly authorize a company-wide test and restore the user's previous scope."""
+    from sqlalchemy import select
+    from app.models import SysUser
+
+    previous = {}
+
+    def grant(userid):
+        user = db.scalar(select(SysUser).where(SysUser.wecom_userid == userid))
+        previous.setdefault(user, user.all_business_access)
+        user.all_business_access = True
+        db.commit()
+
+    yield grant
+    db.rollback()
+    for user, flag in previous.items():
+        user.all_business_access = flag
+    db.commit()
+
+
 @contextmanager
 def collection_menu(db, user):
     """Temporarily grant the named workbook owner access to their collection rows."""

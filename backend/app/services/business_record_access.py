@@ -1,4 +1,4 @@
-"""Owner visibility for collections, tenders and opportunities."""
+"""Owner visibility for contracts, collections, tenders and opportunities."""
 
 from sqlalchemy import select
 
@@ -6,7 +6,12 @@ from app.core.accounts import LINK_KEY
 from app.models import SysUser
 from app.services.contract_workbook_layout import norm
 
-VIEWS = frozenset(("collections", "tender", "opportunities"))
+# Source access and visibility inside an authorized view are separate checks.
+MENU_ONLY_VIEWS = frozenset(("collections", "tender", "opportunities"))
+VIEWS = MENU_ONLY_VIEWS | {"contracts"}
+# These scheduled snapshots contain company totals and cannot be filtered after generation.
+PERFORMANCE_SNAPSHOTS = frozenset(("performance_monthly", "operation_board"))
+COMPANY_SNAPSHOTS = PERFORMANCE_SNAPSHOTS | {"morning_report"}
 
 
 def unrestricted(p):
@@ -15,6 +20,13 @@ def unrestricted(p):
 
 def owner_scope(column, p):
     return True if unrestricted(p) else column == p.id
+
+
+def contract_scope(column, p):
+    """Linked ledger data keeps its existing account scope even with the all-owners grant."""
+    from app.core.deps import owner_scope as account_scope
+
+    return account_scope(column, p) if unrestricted(p) else column == p.id
 
 
 def owner_ids(db, value):

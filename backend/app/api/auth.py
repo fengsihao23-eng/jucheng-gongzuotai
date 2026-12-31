@@ -93,6 +93,9 @@ def profile(p: Principal, db: Session | None = None) -> dict:
     permission_revision = hashlib.sha256(json.dumps({"configuration": view(u)["permission_revision"], "menus": menus,
         "workbench_enabled": p.workbench_enabled, "sections": p.sections, "key_project_team": key_project_team,
         "general_project_team": general_project_team, "ledger_project_team": ledger_project_team,
+        # Trigger a refresh for sessions that were already owner-only before contracts joined this rule.
+        **({"contract_owner_only": True} if not p.can_view_all_business and
+           p.menus.intersection(("contracts", "board", "performance")) else {}),
         "grants": grant_revision(db, p) if db is not None and p.workbench_enabled else None},
         sort_keys=True).encode()).hexdigest()
     return {"id": u.id, "userid": u.wecom_userid, "name": u.name, "position": u.position,

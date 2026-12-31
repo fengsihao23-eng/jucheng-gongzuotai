@@ -317,7 +317,7 @@ def can_access_view(p, config, view):
 
     if view not in VIEWS or p is None or not any(p.has_menu(m) for m in MENUS[view]):
         return False
-    if view in access.VIEWS or can_view(p, config):
+    if view in access.MENU_ONLY_VIEWS or can_view(p, config):
         return True
     explicit = p.user.permission_override
     # A deliberate full-company module grant is authoritative for that module,
@@ -424,6 +424,11 @@ def performance_rows(wb):
                                        r["date_value"] < f"{FIRST_SALES_YEAR}-01-01")]
 
 
+def visible_performance_rows(db, wb, p):
+    """Apply the same owner rule before searching, grouping, counting or paginating."""
+    return access.workbook_rows(db, p, performance_rows(wb))
+
+
 def module_rows(wb, view):
     """One read model shared by ledger pages and dashboard calculations."""
     if view == "opportunities":
@@ -452,15 +457,10 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
     if view == "contracts":
         from app.services.performance_workbook import page as performance_page
         from app.services.performance_details import decorate
-        result = performance_page(wb, p, sheet_id=sheet_id, keyword=keyword, year=year, page=page, size=size,
+        result = performance_page(wb, p, db=db, sheet_id=sheet_id, keyword=keyword, year=year, page=page, size=size,
                                 raw=raw, start=start, end=end, region=region, customer=customer, owner=owner,
                                 business_line=business_line, sign_month=sign_month, source_type=source_type, status=status)
         result['items'] = decorate(db, p, wb, result['items'])
-        from app.core.timeutil import today, month_range, week_range
-        from app.services.workbook_metrics import contract_metrics
-        end_date = today()
-        result["quick_stats"] = {key: {k: v for k, v in contract_metrics(wb, start_date, end_date).items() if k != "rows"}
-                                 for key, start_date in (("month", month_range(ref=end_date)[0]), ("week", week_range(ref=end_date)[0]))}
         return result
     if view == 'collections':
         from app.services.collection_workbook import page as collection_page

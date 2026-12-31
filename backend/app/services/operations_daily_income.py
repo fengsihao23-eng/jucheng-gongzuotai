@@ -258,10 +258,10 @@ def included_receipts(db, projects):
     return and_(true(), *filters)
 
 
-def monthly_performance(db, principal, project=None):
+def monthly_performance(db, principal, project=None, *, owned_only=False):
     projects = {project.id: project} if project is not None else {
         row.id: row for row in db.scalars(ops.visible_projects(principal).order_by(OpsProject.id))
-        if ops.content_scope.can(db, principal, row, "income")
+        if (not owned_only or row.owner_id == principal.id) and ops.content_scope.can(db, principal, row, "income")
     }
     result = {"report": None, "source": {"title": "按项目日收入汇总"}}
     if not projects:

@@ -11,16 +11,17 @@ def rate(a, b):
     return float(a / b) if a is not None and b else None
 
 
-def signing(wb, end):
+def signing(wb, end, *, db=None, principal=None):
     from app.services.board_service import signing_breakdowns
-    out = {key: metrics.contract_metrics(wb, start, end) for key, start in
+    sales = source.visible_performance_rows(db, wb, principal)
+    out = {key: metrics.contract_metrics(wb, start, end, rows=sales) for key, start in
            (("today", end), ("week", week_range(ref=end)[0]), ("month", month_range(ref=end)[0]), ("year", date(end.year, 1, 1)))}
-    lm = metrics.contract_metrics(wb, *month_range(prev_month(month_of(end))))
+    lm = metrics.contract_metrics(wb, *month_range(prev_month(month_of(end))), rows=sales)
     try:
         ly_end = end.replace(year=end.year-1)
     except ValueError:
         ly_end = end.replace(year=end.year-1, day=28)
-    ly = metrics.contract_metrics(wb, date(end.year-1, 1, 1), ly_end)
+    ly = metrics.contract_metrics(wb, date(end.year-1, 1, 1), ly_end, rows=sales)
     out["month"].update(prev_month_amount=lm["amount"], mom=rate(out["month"]["amount"] - lm["amount"], lm["amount"])
                         if out["month"]["amount"] is not None and lm["amount"] is not None else None)
     out["year"].update(last_year_same_period=ly["amount"], last_year_count=ly["count"],
@@ -118,7 +119,7 @@ def tender(wb, end, *, db=None, principal=None):
 def overview(db, wb, end, *, principal=None):
     from app.services import board_service as board
     return {"date": end, "_cached_at": wb.synced_at, "source": source.source_info(wb, principal),
-            "payment": payment(db, wb, end, principal=principal), "sign": signing(wb, end),
+            "payment": payment(db, wb, end, principal=principal), "sign": signing(wb, end, db=db, principal=principal),
             "opportunity": opportunities(wb, end, db=db, principal=principal),
             "tender": tender(wb, end, db=db, principal=principal), "key_projects": board._key_projects(db, end, principal),
             "submission": board._submission_block(db, end), "profit": board._profit_block(db, end, principal)}
@@ -130,12 +131,13 @@ def monthly(wb, year, *, db=None, principal=None):
     rows = []
     allowed = source.collection_row_scope(db, wb, principal)
     current = today()
+    sales = source.visible_performance_rows(db, wb, principal)
     sign_notice = source.performance_notice(wb, year, year)
     for month in range(1, 13):
         period = f"{year}-{month:02d}"
         start, finish = month_range(period)
         cutoff = current if start <= current <= finish else None
-        sign = metrics.contract_metrics(wb, start, cutoff or finish)
+        sign = metrics.contract_metrics(wb, start, cutoff or finish, rows=sales)
         pay = metrics.collection_metrics(wb, period, cutoff, allowed_rows=allowed)
         rows.append({"month": period, "sign_amount": sign["amount"], "sign_count": sign["count"],
                      "pay_amount": pay["amount"], "pay_count": pay["count"]})
@@ -157,7 +159,7 @@ def metric(db, wb, name, period, end, *, principal=None):
         return _future_metric(name, period, start, finish)
     result = {"period": period, "start": start, "end": finish, "partial": partial}
     if name == "sign":
-        item = metrics.contract_metrics(wb, start, finish)
+        item = metrics.contract_metrics(wb, start, finish, rows=source.visible_performance_rows(db, wb, principal))
         return {**result, "value": item["amount"], "amount": item["amount"], "count": item["count"],
                 "available": item["available"], "note": item["note"]}
     if name == "opportunity":

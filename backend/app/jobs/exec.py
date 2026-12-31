@@ -28,8 +28,12 @@ def morning_board_push(db, params):
     from app.core.config import settings
     board_url = settings.public_base_url.rstrip("/") + "/board"
     content = r["text_markdown"] + f"\n\n[查看晨报卡片]({img})　[打开实时看板]({board_url})"
-    notifications = notify_service.send(db, users, "morning_report", f"经营晨报 {d:%m-%d}", content, link="/board",
-                        ref_type="morning_summary", ref_id=str(d))
+    notifications = []
+    for full, body in ((True, content), (False, f"请打开[经营看板]({board_url})查看本人范围内的晨报数据。")):
+        recipients = [u for u in users if u.all_business_access == full]
+        if recipients:
+            notifications.extend(notify_service.send(db, recipients, "morning_report", f"经营晨报 {d:%m-%d}",
+                                                    body, link="/board", ref_type="morning_summary", ref_id=str(d)))
     try:  # 晨报快照入报表库（可追溯）
         from app.models import RptReport
         db.add(RptReport(report_type="morning_report", period=d.isoformat(), title=f"经营晨报 {d}",

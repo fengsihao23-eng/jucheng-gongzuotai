@@ -223,7 +223,7 @@ def collect(ctx, selected):
     months = defaultdict(list)
     if ctx.workbook is not None:
         wb = ctx.workbook
-        sales = source.performance_rows(wb)
+        sales = source.visible_performance_rows(ctx.db, wb, ctx.p)
         ids = _identities(wb)
         if "contracts" in selected:
             yield from _workbook_contracts(ctx, sales, ids)

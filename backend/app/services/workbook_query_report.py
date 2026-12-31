@@ -95,7 +95,7 @@ def query_performance_report(db, p, question: str, *, year: str = "", start: str
     if wb is None:
         raise not_found("固定来源")
 
-    eligible = source.performance_rows(wb)
+    eligible = source.visible_performance_rows(db, wb, p)
     q = q_raw.strip()
     q_norm = source.layout.norm(q)
     ref_today = today()
@@ -182,6 +182,8 @@ def query_performance_report(db, p, question: str, *, year: str = "", start: str
 
     is_grouped = ask_group_region or ask_group_owner or ask_group_month or ask_group_year or ask_group_customer
     applied_filters = [f"范围：{period_desc}"]
+    if not access.unrestricted(p):
+        applied_filters.append("仅本人负责")
 
     # Entity value filters (when not grouping by that exact dimension, or even narrowing within another group)
     known_regions = sorted({r["region"] for r in rows if r.get("region")}, key=len, reverse=True)

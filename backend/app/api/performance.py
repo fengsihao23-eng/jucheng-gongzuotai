@@ -10,11 +10,12 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_op
 from app.core.db import get_db
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import bad_request, ok
+from app.core.response import bad_request, forbidden, ok
 from app.core.storage import file_brief
 from app.core.timeutil import today, week_no
 from app.models import RptReport, SysFile
 from app.services import performance_service as svc
+from app.services.business_record_access import PERFORMANCE_SNAPSHOTS
 
 router = APIRouter(prefix="/performance", tags=["performance"])
 Menu = Depends(require_menu("performance"))
@@ -31,28 +32,28 @@ def _period(period: str | None) -> str | None:
 def overview(period: str | None = None, p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    return ok(svc.overview(db, _period(period)))
+    return ok(svc.overview(db, _period(period), principal=p))
 
 
 @router.get("/owners")
 def owners(period: str | None = None, p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    return ok(svc.by_owner(db, _period(period)))
+    return ok(svc.by_owner(db, _period(period), principal=p))
 
 
 @router.get("/trend")
 def trend(period: str | None = None, months: int = 12, p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    return ok(svc.trend(db, _period(period), max(1, min(months, 36))))
+    return ok(svc.trend(db, _period(period), max(1, min(months, 36)), principal=p))
 
 
 @router.get("/board")
 def board(business_line: str = "", p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    return ok(svc.board(db, business_line))
+    return ok(svc.board(db, business_line, principal=p))
 
 
 def _xlsx(data: bytes, name: str) -> Response:
@@ -63,7 +64,7 @@ def _xlsx(data: bytes, name: str) -> Response:
 def export(request: Request, period: str | None = None, p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    data, m = svc.performance_xlsx(db, _period(period))
+    data, m = svc.performance_xlsx(db, _period(period), principal=p)
     log_op(db, p.id, "performance.export", "report", m["period"], ip=client_ip(request))
     db.commit()
     return _xlsx(data, f"业绩统计_{m['period']}.xlsx")
@@ -73,7 +74,7 @@ def export(request: Request, period: str | None = None, p: Principal = Menu, db:
 def board_export(request: Request, business_line: str = "", p: Principal = Menu, db: Session = Depends(get_db)):
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")
-    data, _ = svc.board_xlsx(db, business_line=business_line)
+    data, _ = svc.board_xlsx(db, business_line=business_line, principal=p)
     log_op(db, p.id, "operation_board.export", "report", str(today()), ip=client_ip(request))
     db.commit()
     return _xlsx(data, f"项目运营看板_{today():%Y%m%d}.xlsx")
@@ -82,7 +83,9 @@ def board_export(request: Request, business_line: str = "", p: Principal = Menu,
 @router.get("/reports")
 def reports(p: Principal = Menu, db: Session = Depends(get_db)):
     """业绩/运营看板历史快照（定时任务生成）。"""
-    rows = db.scalars(select(RptReport).where(RptReport.report_type.in_(["performance_monthly", "operation_board"]))
+    if not p.can_view_all_business:
+        return ok([])
+    rows = db.scalars(select(RptReport).where(RptReport.report_type.in_(PERFORMANCE_SNAPSHOTS))
                       .order_by(RptReport.created_at.desc()).limit(30)).all()
     files = {f.id: f for f in db.scalars(select(SysFile).where(SysFile.id.in_([i for r in rows for i in r.file_ids])))}
     return ok([{"id": r.id, "report_type": r.report_type, "period": r.period, "title": r.title, "version": r.version,
@@ -93,7 +96,9 @@ def reports(p: Principal = Menu, db: Session = Depends(get_db)):
 @router.post("/reports/generate")
 def generate(kind: str = "performance_monthly", period: str | None = None, p: Principal = Menu,
              db: Session = Depends(get_db)):
-    if kind not in ("performance_monthly", "operation_board"):
+    if not p.can_view_all_business:
+        raise forbidden("公司业绩快照需要全部负责人权限，可直接导出本人范围内的业绩")
+    if kind not in PERFORMANCE_SNAPSHOTS:
         raise bad_request("kind 仅支持 performance_monthly / operation_board")
     from app.services import business_workbook
     business_workbook.active_source(db, p, "performance")

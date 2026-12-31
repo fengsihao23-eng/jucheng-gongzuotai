@@ -115,7 +115,7 @@
               <el-checkbox v-model="allBusinessAccess" :disabled="saving || stale" aria-label="允许查看所有">
                 允许查看所有负责人名下的记录
               </el-checkbox>
-              <p class="jc-muted jc-small">适用于已开通的回款情况、招标与在建和商机信息。关闭时仅查看本人负责的记录。</p>
+              <p class="jc-muted jc-small">适用于已开通的经营业绩、回款情况、招标与在建和商机信息。关闭后只显示本人负责的记录。经营看板、业绩与运营中的合同金额也只统计本人负责的项目。</p>
             </div>
 
             <el-form v-if="mode === 'personal'" :model="permissionDraft" label-position="top" :disabled="saving || stale" class="personal-settings">
@@ -123,7 +123,7 @@
                 <el-radio-group v-model="permissionDraft.data_scope" aria-label="个人数据范围">
                   <el-radio value="self">本人</el-radio><el-radio value="dept">本部门</el-radio><el-radio value="all">全公司</el-radio>
                 </el-radio-group>
-                <span class="jc-muted jc-small scope-note">合同按此范围查询。项目团队和负责人数据权限由上方开关设置。</span>
+                <span class="jc-muted jc-small scope-note">经营业绩等按负责人授权的模块受上方开关限制，选择全公司也不会扩大其范围。</span>
               </el-form-item>
               <el-form-item label="模块、功能小项与操作权限">
                 <PermissionGroups :model-value="permissionDraft" :groups="permissionGroups"
@@ -298,7 +298,7 @@ const roleMenuLabels = computed(() => visibleMenuLabels(roleDefaults.value.menus
 const effectiveMenuLabels = computed(() => visibleMenuLabels(effective.value?.menu_keys || [], effective.value?.roles.includes('ADMIN-01'),
   effective.value?.sections, effective.value?.active))
 const businessModules = computed(() => (effective.value?.menu_keys || [])
-  .filter(key => ['collections', 'tender_projects', 'opportunities'].includes(key)).map(key => props.menus[key]))
+  .filter(key => ['contracts', 'collections', 'tender_projects', 'opportunities'].includes(key)).map(key => props.menus[key]))
 const effectiveSections = computed(() => {
   const result = {}
   for (const group of props.permissionGroups) {

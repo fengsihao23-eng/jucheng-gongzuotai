@@ -167,7 +167,7 @@ def _check_ledger_rows(db, p, target, rows, *, personal_wecom=False):
     """聊天导入不能代填超范围负责人或关联不可见记录。"""
     from app.core.deps import owner_scope
     from app.models import BizProject, BizContract
-    from app.services import project_service
+    from app.services import business_record_access, project_service
     authorized = wecom_auto_import.allowed if personal_wecom else chat_ledger_allowed
     if not authorized(p, target):
         raise forbidden("当前账号无目标台账写入权限")
@@ -186,7 +186,7 @@ def _check_ledger_rows(db, p, target, rows, *, personal_wecom=False):
     if target == "payment":
         contracts = {r.get("contract_no") for r in eligible}
         visible = set(db.scalars(select(BizContract.contract_no).where(BizContract.contract_no.in_(contracts),
-                          BizContract.is_deleted.is_(False), owner_scope(BizContract.owner_id, p))))
+                          BizContract.is_deleted.is_(False), business_record_access.contract_scope(BizContract.owner_id, p))))
         if visible != contracts:
             raise forbidden("存在无法确认的关联合同，请核对合同权限")
     if target in {"project", "contract"} and p.data_scope != "all" and any(not r.get("owner_id") for r in eligible):

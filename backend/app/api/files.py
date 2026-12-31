@@ -22,7 +22,7 @@ def file_info(file_id: int, p: Principal = Depends(get_principal), db: Session =
     if not f:
         raise not_found("文件")
     require_file_access(db, p, f)
-    headers = {"Cache-Control": "private, no-store"} if f.category in {FEEDBACK_ATTACHMENTS, "kb"} else None
+    headers = {"Cache-Control": "private, no-store"} if f.category in {FEEDBACK_ATTACHMENTS, "kb", "contract"} else None
     return ok(file_brief(f), headers=headers)
 
 
@@ -43,6 +43,6 @@ def download(file_id: int, exp: int, sig: str, request: Request, db: Session = D
         details["filename"] = f.filename
     log_op(db, actor_id, "file.download", f.category, f.id, after=details, ip=client_ip(request))
     db.commit()
-    protected = f.category in {FEEDBACK_ATTACHMENTS, "kb"}
+    protected = f.category in {FEEDBACK_ATTACHMENTS, "kb", "contract"}
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"} if protected else None
     return FileResponse(file_path(f), media_type=f.content_type, filename=f.filename, headers=headers)

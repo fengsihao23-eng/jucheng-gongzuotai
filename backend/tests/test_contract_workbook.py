@@ -87,7 +87,7 @@ def changing_source(monkeypatch, tabs):
     return current
 
 
-def test_schedule_to_ui_and_back(db, fixed, monkeypatch, client, login):
+def test_schedule_to_ui_and_back(db, fixed, monkeypatch, client, login, grant_all_business):
     current = changing_source(monkeypatch, [sales(sales_row(3, "验收合同一", "甲学校", 110, raw_code="ABC-1", received=50),
                                                    sales_row(4, "验收合同一", "乙学校", 120, received=20)), tender()])
     result = sync_workbooks(db, {})
@@ -108,6 +108,8 @@ def test_schedule_to_ui_and_back(db, fixed, monkeypatch, client, login):
     c = data(client.get(f"/api/v1/contracts/{cid}", headers=login("admin")))
     assert c["workbook_sources"][0]["row"] == 3
     assert not c["payments"]
+    assert client.get(f"/api/v1/contracts/{cid}", headers=login("songjia")).status_code == 403
+    grant_all_business("songjia")
     assert data(client.get(f"/api/v1/contracts/{cid}", headers=login("songjia")))["workbook_sources"] == []
     export = client.get(f"{BASE}/{KEY}/export", headers=login("admin"))
     wb = load_workbook(io.BytesIO(export.content))

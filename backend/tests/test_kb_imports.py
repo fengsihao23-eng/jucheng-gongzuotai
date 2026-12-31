@@ -251,7 +251,8 @@ def test_import_document_routes_to_kb(kb_review_enabled, client, login):
     assert _import(client, emp, content, "机房运维巡检规范.docx").json()["code"] == 0
 
 
-def test_import_table_with_permission_goes_to_clean_and_rolls_back(client, login):
+def test_import_table_with_permission_goes_to_clean_and_rolls_back(client, login, grant_all_business):
+    grant_all_business(YX)
     yx = login(YX)
     tag = uuid.uuid4().hex[:6]
     content = _xlsx([["客户", "合同金额", "签约日期", "业务板块", "备注"],

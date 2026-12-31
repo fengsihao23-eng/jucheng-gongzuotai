@@ -138,6 +138,9 @@ def caliber_lines(db: Session, report_type: str) -> list[str]:
 def allowed(p, report_type: str) -> bool:
     """报表可见性：报表中心菜单之外，还需具备该报表数据所属的任一菜单（财务敏感报表不对市场专员开放）。"""
     from app.services.market_service import GENERAL_REPORT_TYPES
+    from app.services.business_record_access import COMPANY_SNAPSHOTS
+    if report_type in COMPANY_SNAPSHOTS and not p.can_view_all_business:
+        return False
     if report_type in GENERAL_REPORT_TYPES:
         return False
     spec = REPORT_TYPES.get(report_type)

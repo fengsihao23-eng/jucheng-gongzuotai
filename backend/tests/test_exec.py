@@ -21,7 +21,8 @@ def _ov(client, login, user="limingyuan", refresh=1):
 
 
 # ------------------------------------------------------------------ FR-03 看板数值与台账一致
-def test_board_payment_baseline_and_sql_consistency(client, login, db):
+def test_board_payment_baseline_and_sql_consistency(client, login, db, grant_all_business):
+    grant_all_business("limingyuan")
     from app.models import BizContract, BizPayment
     from tests.conftest import add_project_test_members
     add_project_test_members(db, ["JC-XY-2026-001", "JC-XY-2026-003"], "limingyuan")
@@ -132,7 +133,8 @@ def test_cache_and_refresh(client, login):
 
 
 # ------------------------------------------------------------------ FR-03-04 对比
-def test_compare_api(client, login):
+def test_compare_api(client, login, grant_all_business):
+    grant_all_business("limingyuan")
     r = data(client.get("/api/v1/board/compare", params={"metric": "payment_rate", "a": "2026-10", "b": "2026-09"},
                         headers=login("limingyuan")))
     assert r["a"]["value"] == 0.6943 and r["b"]["value"] == 0.9415
@@ -168,7 +170,9 @@ def test_target_config_with_audit(client, login, db):
 
 
 # ------------------------------------------------------------------ FR-03-03 晨报
-def test_morning_report_push_outbox_and_idempotent(client, login, db):
+def test_morning_report_push_outbox_and_idempotent(client, login, db, grant_all_business):
+    for userid in ("limingyuan", "zhangzhenhua", "wangting"):
+        grant_all_business(userid)
     from app.integration.wecom.mock import read_outbox
     from app.jobs import registry
     from app.models import SysFile, SysNotify
@@ -314,7 +318,8 @@ def test_contract_crud_export_and_audit(client, login, db):
     assert client.get("/api/v1/contracts/export", headers=login("wujun")).json()["code"] == 40301  # 无 export
 
 
-def test_contract_detail_traces_approval(client, login, db):
+def test_contract_detail_traces_approval(client, login, db, grant_all_business):
+    grant_all_business("songjia")
     from app.models import BizContract
     c = db.scalar(select(BizContract).where(BizContract.source_type == 1, BizContract.status == 2))
     d = data(client.get(f"/api/v1/contracts/{c.id}", headers=login("songjia")))
@@ -323,7 +328,8 @@ def test_contract_detail_traces_approval(client, login, db):
     assert d["archive_file"]["filename"].endswith(".docx")
 
 
-def test_approval_pass_updates_board_sign_realtime(client, login):
+def test_approval_pass_updates_board_sign_realtime(client, login, grant_all_business):
+    grant_all_business("limingyuan")
     before = _ov(client, login)
     fields = {"合同名称": "看板实时测试合同", "客户名称": "广州市测试教育局", "合同金额": "880000",
               "所属项目": "JC-AF-2026-002", "业务线": "AF", "备注": ""}
@@ -393,7 +399,8 @@ def test_parse_terms_variants():
     assert parse_payment_terms("本合同无付款约定", D("1"), date(2026, 1, 1))["warnings"]
 
 
-def test_manual_payment_and_weekly_refresh_job(client, login, db):
+def test_manual_payment_and_weekly_refresh_job(client, login, db, grant_all_business):
+    grant_all_business("chenjing")
     from app.jobs import registry
     from app.models import BizContract, BizPayment, FinBankFlow
     h = login("chenjing")

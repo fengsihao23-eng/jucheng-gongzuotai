@@ -1,7 +1,7 @@
 <template>
   <RouterView v-if="background" :route="background" v-slot="{ Component }">
     <RecordRouteContext :location="background">
-      <component :is="Component" :key="background.path" />
+      <component :is="Component" :key="backgroundKey" />
     </RecordRouteContext>
   </RouterView>
   <template v-if="route.meta.feedbackOverlay">
@@ -17,7 +17,8 @@
 </template>
 
 <script setup>
-import { shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
+import { useAuth } from '@/store/auth'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api/client'
 import RecordDetailDialog from './RecordDetailDialog.vue'
@@ -25,6 +26,11 @@ import RecordRouteContext from './RecordRouteContext.vue'
 
 const router = useRouter(), route = useRoute()
 const background = shallowRef(null), linked = shallowRef(null), linkedError = shallowRef('')
+const auth = useAuth()
+// Drop stale lists, report results and detail dialogs together on an owner-scope change.
+const backgroundKey = computed(() => ['contracts', 'board', 'performance', 'portal'].includes(background.value?.meta.menu)
+  ? [background.value.path, auth.profile?.all_business_access].join('/')
+  : background.value?.path)
 watch(router.currentRoute, current => {
   if (!current.meta.feedbackOverlay) background.value = current
 }, { immediate: true, flush: 'sync' })

@@ -90,7 +90,8 @@ def _signing(tools, start, end, annual, detail):
             raise bad_request("签约明细与期间不符")
         summary = data["summary"]
         if any(_amount(_sum(rows, field)) != _amount(summary[field]["value"])
-               for field in ("amount", "received", "outstanding")):
+               for field in ("amount", "received", "outstanding")
+               if rows or summary[field]["value"] not in (None, "0.00")):
             raise bad_request("经营业绩明细与合计不一致，请重新核对")
     else:
         data = _pages(lambda page: _read(tools, "contracts.list_contracts", sign_from=str(start),

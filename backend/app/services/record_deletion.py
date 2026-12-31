@@ -8,7 +8,7 @@ from app.core.audit import log_op
 from app.core.deps import owner_scope
 from app.core.response import conflict, forbidden, not_found
 from app.services import (
-    business_workbook, collection_service, key_projects, operations_competitors,
+    business_record_access, business_workbook, collection_service, key_projects, operations_competitors,
     operations_policy, operations_scope, operations_service, payment_service, project_service,
     record_followup_targets as records, record_removals, receivables_service, technical_order_source, technical_orders,
 )
@@ -229,7 +229,8 @@ def _delete_contract(db, p, ident, ip):
     row = _by_id(db, m.BizContract, str(ident), "合同")
     if row.is_deleted:
         raise not_found("合同")
-    if not db.scalar(select(m.BizContract.id).where(m.BizContract.id == ident, owner_scope(m.BizContract.owner_id, p))):
+    if not db.scalar(select(m.BizContract.id).where(
+            m.BizContract.id == ident, business_record_access.contract_scope(m.BizContract.owner_id, p))):
         raise forbidden("无权维护该合同")
     if _exists(db, m.BizPayment, m.BizPayment.contract_id == ident) or _exists(
             db, m.FinSalesInvoice, m.FinSalesInvoice.contract_id == ident, m.FinSalesInvoice.state == "issued",
@@ -256,8 +257,10 @@ def _delete_payment(db, p, ident, ip):
     item = db.get(m.BizPayment, records.number(ident))
     if not item:
         raise not_found("合同回款")
+    scope = (owner_scope if p.has_menu("receivables") and p.can("receivables:correct")
+             else business_record_access.contract_scope)
     contract = _row(db, m.BizContract, (m.BizContract.id == item.contract_id) &
-                    (~m.BizContract.is_deleted) & owner_scope(m.BizContract.owner_id, p), "合同")
+                    (~m.BizContract.is_deleted) & scope(m.BizContract.owner_id, p), "合同")
     payment = _by_id(db, m.BizPayment, ident, "合同回款")
     if payment.bank_flow_id:
         raise conflict("这笔回款来自银行流水，请先在流水核对中撤销其核对")

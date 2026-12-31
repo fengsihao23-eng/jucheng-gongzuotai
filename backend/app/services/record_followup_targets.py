@@ -522,7 +522,7 @@ def resolve(db, p, kind, ref, *, lock=False):
             raise not_found("一般项目报告")
     if kind == "service-report" and row.report_type != "cs_attribution":
         raise not_found("归因报告")
-    if kind == "performance-report" and row.report_type not in {"performance_monthly", "operation_board"}:
+    if kind == "performance-report" and (not p.can_view_all_business or row.report_type not in access.PERFORMANCE_SNAPSHOTS):
         raise not_found("业绩快照")
     from app.core.permissions import MENUS
     title = getattr(row, target.title, None) or f"{target.label.removesuffix('详情')} #{row.id}"
