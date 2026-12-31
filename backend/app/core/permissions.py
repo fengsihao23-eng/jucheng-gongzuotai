@@ -10,6 +10,7 @@ STARTER_MENUS = ("imports", "mcp")
 RECORD_DELETE_BUTTON = "record:delete"
 OPERATIONS_FEEDBACK = "operations:feedback"
 COLLECTION_RECEIPT_REVIEW = "collections:receipt_review"
+COLLECTION_PROJECT_EDIT = "collections:edit_project"
 INDEPENDENT_MODULES = frozenset(("collections", "approvals"))
 PROJECT_PAGE_MENUS = ("projects", "general_projects", "history_projects", "tender_projects")
 PROJECT_MENUS = {"operations", "market", *PROJECT_PAGE_MENUS}
@@ -38,6 +39,7 @@ BUTTONS = {
     "feedback:write": "登记项目进展", "review:write": "编辑项目复盘", "intel:write": "维护竞品情报",
     "contracts:write": "编辑合同", "contracts:export": "导出合同", "contracts:archive": "归档合同",
     "collections:request": "催办回款", COLLECTION_RECEIPT_REVIEW: "回款核对管理",
+    COLLECTION_PROJECT_EDIT: "修改回款项目数据",
     "receivables:invoice": "登记开票", "receivables:receipt": "登记到账",
     "receivables:correct": "更正开票与到账", "receivables:source": "核对开票与到账来源",
     "expense:allocate": "归集项目报销", "flows:import": "导入银行流水", "flows:match": "核对银行流水",

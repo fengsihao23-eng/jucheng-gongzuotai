@@ -1,9 +1,11 @@
-"""Read-only collection overview from the two explicitly selected worksheets."""
+"""Collection overview from the two selected worksheets and local corrections."""
 from datetime import date
 from decimal import Decimal
 import re
 
-from app.core.response import bad_request, not_found
+from app.core.permissions import COLLECTION_PROJECT_EDIT
+from app.core.response import bad_request, not_found, forbidden
+from app.services import collection_project_edits as edits
 from app.core.timeutil import month_range, today, week_range
 from app.services import business_record_access as access, collection_receipt_review as review
 from app.services import business_workbook as source, collection_followups as followups, performance_details, workbook_metrics as metrics, collection_amounts
@@ -82,6 +84,10 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
     if start and end and start > end:
         raise bad_request('起始日期不能晚于结束日期')
 
+    can_edit = p.can(COLLECTION_PROJECT_EDIT)
+    edited_only = collection_state == "edited"
+    if edited_only and not can_edit:
+        raise forbidden("未授权修改回款项目数据")
     full_access = access.unrestricted(p)
     all_rows = access.workbook_rows(db, p, source.module_rows(wb, "collections"))
     years = sorted({r['date_value'][:4] for r in all_rows if r['date_value']}, reverse=True)
@@ -91,7 +97,12 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
                'collection_states': [{'value': k, 'label': v} for k, v in STATES.items()],
                'undated_count': sum(not r['date_value'] for r in all_rows)}
     business_filters = dict(keyword=keyword, region=region, customer=customer, owner=owner, collection_state=collection_state)
+    if can_edit:
+        options["collection_states"].append({"value": "edited", "label": "已修改（含结清）"})
     selected = all_rows if sheet_id in ('', 'all') else [r for r in all_rows if r['sheet_id'] == sheet_id]
+    if edited_only:
+        selected = [r for r in selected if r.get("edited_fields")]
+        business_filters["collection_state"] = ""
     base = _filter(selected, **business_filters)
     quick = quick_stats(base, {k: v for k, v in {**business_filters, 'sheet': sheet_id}.items() if v})
     briefs = []
@@ -124,7 +135,8 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
     if unpaid_only and basis != 'monthly':
         # A signing year does not scope an outstanding balance.
         year, sign_month, start, end, period_kind = 'all', '', '', '', ''
-        base = [r for r in base if r.get('outstanding') is None or Decimal(r['outstanding']) != 0]
+        if not edited_only:
+            base = [r for r in base if r.get('outstanding') is None or Decimal(r['outstanding']) != 0]
 
     if basis == 'monthly':
         allowed = {(r['sheet_id'], r['row']) for r in base}
@@ -152,8 +164,11 @@ def page(db, wb, p, *, sheet_id='', keyword='', year='', page=1, size=30, raw=Fa
         summary['amount']['value'] = '0.00'
     page = min(page, max(1, (count + size - 1) // size))
     items = performance_details.decorate(db, p, wb, rows[(page - 1) * size:page * size], view='collections')
+    by_id = {s.id: s for s in sheets}
     for item in items:
         item.pop('_search', None)
+        if can_edit and unpaid_only:
+            item["edit"] = edits.controls(wb, by_id[item["sheet_id"]], item, p)
         item['collection_state'] = state(item)
         item['collection_state_name'] = STATES[item['collection_state']]
     _add_followups(db, wb, p, items)

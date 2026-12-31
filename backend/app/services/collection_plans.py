@@ -69,7 +69,8 @@ def bucket(wb, period, *, db=None, p=None):
             if n in sheet.removed_rows:
                 continue
             address = f"{source.get_column_letter(col)}{anchor[0]}"
-            items.append({**{k: v for k, v in row.items() if k != "_search"},
+            displayed = sheet.edited_items.get(n, row)
+            items.append({**{k: v for k, v in displayed.items() if k != "_search"},
                 "plan_amount": source.decimal_text(raw_amount),
                 "plan_text": plan_text, "plan_shared": bool(combined),
                 "plan_group_amount": source.decimal_text(inherited),

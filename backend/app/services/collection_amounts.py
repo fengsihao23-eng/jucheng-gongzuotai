@@ -27,7 +27,9 @@ def apply(wb, rows):
         raise bad_request("已核对的合同金额口径与当前来源不一致，请联系管理员核对")
     groups = {(g["sheet_id"], g["project_key"]): g for g in rule["groups"]}
     candidates = source.collection_sheets(wb)
-    counts = Counter((s.id, project_key(r), party_key(r)) for s in candidates for r in s.items)
+    # Deduplication was approved for the original contract and party, even after a local rename.
+    originals = {(s.id, r["row"]): r for s in candidates for r in s.source_items if r["row"] not in s.removed_rows}
+    counts = Counter((sid, project_key(r), party_key(r)) for (sid, _), r in originals.items())
     current_groups = {(sheet_id, project) for sheet_id, project, _ in counts}
     # A reused sequence number is only a review signal when the approved project disappeared.
     missing_sequences = {(g["sheet_id"], g["sequence"]) for g in rule["groups"]
@@ -38,13 +40,14 @@ def apply(wb, rows):
         if row.get("receipt_cell"):
             result.append(row)  # Actual receipt event amounts belong to a different measure.
             continue
-        group = groups.get((row["sheet_id"], project_key(row)))
+        identity = originals.get((row["sheet_id"], row["row"]), row)
+        group = groups.get((row["sheet_id"], project_key(identity)))
         uncertain = group is None and (row["sheet_id"], row.get("sequence")) in missing_sequences
         if group is None and not uncertain:
             result.append(row)
             continue
-        selected = group["parties"].get(party_key(row)) if group else None
-        if counts[row["sheet_id"], project_key(row), party_key(row)] != 1:
+        selected = group["parties"].get(party_key(identity)) if group else None
+        if counts[row["sheet_id"], project_key(identity), party_key(identity)] != 1:
             selected = None
         state = "included" if selected is True else "excluded" if selected is False else "review"
         row["amount_source"] = row.get("amount_source", row.get("amount"))

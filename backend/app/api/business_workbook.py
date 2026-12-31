@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.feedback_payload import FeedbackPayload, feedback_payload
 from app.core.audit import log_op
 from app.core.db import get_db
+from app.core.deletion import DeletionIn
 from app.core.deps import Principal, client_ip, get_principal, require_menu
 from app.core.response import forbidden, not_found, ok
 from app.core.timeutil import today
@@ -117,6 +118,20 @@ def sporadic_receipts(sheet: str = Query('', max_length=200), keyword: str = Que
     from app.services import sporadic_workbook
 
     return ok(sporadic_workbook.listing(db, p, sheet_id=sheet, keyword=keyword, page=page, size=size), headers=HEADERS)
+
+
+class CollectionEditIn(DeletionIn):
+    revision: str = Field(min_length=1, max_length=64)
+    edit_token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    changes: dict[str, str] = Field(default_factory=dict, max_length=8)
+    restore: bool = False
+
+
+@router.put("/collections/items/{sheet}/{row_number}/correction")
+def edit_collection_project(sheet: str, row_number: int, body: CollectionEditIn, request: Request,
+                            p: Principal = Depends(require_menu("collections")), db: Session = Depends(get_db)):
+    from app.services.collection_project_edits import save
+    return ok(save(db, p, sheet, row_number, body, ip=client_ip(request)), headers=HEADERS)
 
 
 @router.get('/collections/items/{sheet}/{row_number}/report')

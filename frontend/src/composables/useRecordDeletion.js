@@ -11,17 +11,18 @@ export function deleteRecord(descriptor) {
   deletionRequest.value = descriptor
 }
 
-export function deleteMenu(event, descriptor) {
-  if (!descriptor || deletionRequest.value) return
+export function deleteMenu(event, descriptor, actions = []) {
+  if ((!descriptor && !actions.length) || deletionRequest.value) return
   event.preventDefault()
   event.stopPropagation()
   const anchor = event.target.closest('tr, button, [tabindex]') || event.currentTarget
   const bounds = anchor?.getBoundingClientRect?.()
   deletionMenu.value = {
     descriptor,
+    actions,
     anchor,
     x: Math.max(8, Math.min(event.type === 'keydown' ? (bounds?.left || 8) : event.clientX, innerWidth - 188)),
-    y: Math.max(8, Math.min(event.type === 'keydown' ? (bounds?.bottom || 8) : event.clientY, innerHeight - 86)),
+    y: Math.max(8, Math.min(event.type === 'keydown' ? (bounds?.bottom || 8) : event.clientY, innerHeight - 86 - 44 * actions.length)),
   }
 }
 

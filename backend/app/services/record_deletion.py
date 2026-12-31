@@ -161,6 +161,12 @@ def _delete_book_row(db, p, kind, reference, ip):
     source = _row(db, m.ContractWorkbook, m.ContractWorkbook.id == item.workbook, "企微来源")
     if source.revision != item.revision:
         raise conflict("原表已更新，请重新打开列表后再操作")
+    if kind in {"workbook-collections", "workbook-contracts"}:
+        # The owner may have changed while waiting for a simultaneous project edit.
+        current = records.resolve(db, p, kind, reference)
+        if current.workbook != item.workbook or current.identity != item.identity:
+            raise conflict("项目已更新，请刷新列表后再操作")
+        item = current
     sheet = records.workbook_sheet(source, kind.removeprefix("workbook-"), item.sheet)
     if not sheet or sum(business_workbook.workbook_identity(row) == item.identity
                         for row in sheet.rows.values() if not row.get("parent")) != 1:
@@ -179,7 +185,7 @@ def _delete_book_receipt(db, p, reference, ip):
     wb = _row(db, m.ContractWorkbook, m.ContractWorkbook.id == wb.id, "企微回款来源")
     if reference["revision"] != wb.revision:
         raise conflict("原表已更新，请重新打开列表后再操作")
-    business_workbook._load_workbook_deletions(db, wb)
+    business_workbook.load_workbook_changes(db, wb)
     allowed = business_workbook.collection_row_scope(db, wb, p)
     receipt = next((row for period in workbook_metrics.collection_periods(wb).values()
                     for row in period["rows"] if row["id"] == reference["id"] and row["sheet_id"] == reference["sheet"]

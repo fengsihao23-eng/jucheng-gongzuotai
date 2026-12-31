@@ -565,7 +565,14 @@ def collection_periods(wb, *, period=None):
             bucket["review_items"].extend(issues)
             bucket["dated"] |= dated
             ready &= sheet_ready
-            bucket["rows"].extend(r for r in rows if r["row"] not in sheet.removed_rows and r["deletion_key"] not in removed)
+            for row in rows:
+                if row["row"] in sheet.removed_rows or row["deletion_key"] in removed:
+                    continue
+                # Only relabel after the unmodified receipt evidence has been reconciled.
+                edit = sheet.edited_items.get(row["row"])
+                if edit:
+                    row = {**row, **{k: edit.get(k) for k in ("name", "owner", "customer", "note", "_search")}}
+                bucket["rows"].append(row)
         bucket["available"] = ready and bool(bucket["controls"] or bucket["dated"] or bucket["rows"])
         periods[month] = bucket
     return periods

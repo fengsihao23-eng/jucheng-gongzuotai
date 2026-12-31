@@ -12,7 +12,7 @@ from app.models.ext_operations_delay import OpsTaskDelay  # noqa: F401
 from app.models.ext_workbench import (BizCollectionEntry, BizCollectionFollowup, BizProjectFollowSetting,  # noqa: F401
                                       OpsTaskAudience, OpsTaskPolicy)
 from app.models.ext_personal_permissions import SysUserPermission  # noqa: F401
-from app.models.ext_contract_workbook import ContractWorkbook, ContractWorkbookLink  # noqa: F401
+from app.models.ext_contract_workbook import ContractWorkbook, ContractWorkbookLink, WorkbookCollectionEdit  # noqa: F401
 from app.models.ext_operations_iteration import *  # noqa: F401,F403
 from app.models.ext_operations_workspace import *  # noqa: F401,F403
 from app.models.ext_collection_followup import WorkbookCollectionRequest  # noqa: F401

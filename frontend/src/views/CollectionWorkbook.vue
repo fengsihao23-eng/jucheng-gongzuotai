@@ -180,6 +180,9 @@
               <template #default="{ row }">
                 <router-link v-if="receipts" :to="detailLink(row)" :title="row.name" class="contract-link jc-ellipsis" @click.stop>{{ row.name }}</router-link>
                 <CollectionContractName v-else :name="row.name" @open="showFeedback(row)" />
+                <el-tag v-if="!receipts && row.edited_fields?.length" size="small" :type="row.source_changed ? 'warning' : 'info'">
+                  {{ row.source_changed ? '已修改 · 原表有更新' : '已修改' }}
+                </el-tag>
                 <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
               </template>
             </el-table-column>
@@ -219,7 +222,11 @@
                   <el-button link type="primary" @click.stop="openExecution(row)">执行情况</el-button>
                   <router-link :to="reportLink(row)" @click.stop>项目报告</router-link>
                 </div>
-                <el-button v-else link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row)">跟踪反馈</el-button>
+                <template v-else>
+                  <el-button link type="primary" aria-haspopup="dialog" @click.stop="showFeedback(row)">跟踪反馈</el-button>
+                  <el-button v-if="canEdit && row.edit" link type="primary" class="touch-edit"
+                    aria-haspopup="dialog" @click.stop="editProject(row)">修改项目</el-button>
+                </template>
               </template>
             </el-table-column>
           </el-table>
@@ -228,18 +235,20 @@
           </div>
         </Panel>
       </section>
-      <p v-if="!receipts" class="jc-small jc-muted ledger-note">清单仅列未收余额及待核对记录；未收金额按原表读取，合并金额只计一次。</p>
+      <p v-if="!receipts" class="jc-small jc-muted ledger-note">合并金额只计一次。{{ canEdit ? "右键点击项目可修改数据，已结清的修改可在「未收情况 → 已修改（含结清）」中查看。" : "" }}</p>
     </template>
     <el-skeleton v-else-if="loading" :rows="8" animated />
 
   </div>
+  <CollectionProjectEditor v-if="editing && canEdit" :row="editing.row" :revision="editing.revision"
+    :owners="data?.filter_options.owners || []" @close="editing = null" @refresh="load()" />
   <CollectionReceiptReview v-if="reviewMonth" :period="reviewMonth" @close="reviewMonth = ''" @saved="load({ quiet: true })" />
   <CollectionExecution v-if="feedbackTarget" :target="feedbackTarget" :model-value="true"
     @update:model-value="feedbackTarget = null" />
 </template>
 
 <script setup>
-import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { deleteMenu, recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -253,6 +262,7 @@ import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRe
 import { useAuth } from '@/store/auth'
 import { datetime } from '@/utils/format'
 
+const CollectionProjectEditor = defineAsyncComponent(() => import('@/components/CollectionProjectEditor.vue'))
 const LegacyCollections = defineAsyncComponent(() => import('./Collections.vue'))
 const CollectionExecution = defineAsyncComponent(() => import('./CollectionExecution.vue'))
 const CollectionReceiptReview = defineAsyncComponent(() => import('@/components/CollectionReceiptReview.vue'))
@@ -264,7 +274,18 @@ const collectionRemoval = (row, revision) =>
     description: `确认从工作台移除「${row.name}」？企微原表及历史记录保留供核对。`,
   })
 const planMenu = rowDeletion(row => collectionRemoval(row, periodData.value?.source.revision))
-const contractMenu = rowDeletion(row => collectionRemoval(row, data.value?.source.revision))
+const editing = ref(null)
+const canEdit = computed(() => auth.can('collections:edit_project'))
+function editProject(row, revision = data.value?.source.revision) {
+  if (canEdit.value && row.edit) editing.value = { row, revision }
+}
+function contractMenu(row, _column, event) {
+  const revision = data.value?.source.revision
+  const actions = canEdit.value && row.edit
+    ? [{ label: '修改项目数据', open: () => editProject(row, revision) }] : []
+  deleteMenu(event, collectionRemoval(row, revision), actions)
+}
+watch(() => auth.profile?.permission_revision, () => { editing.value = null })
 const receiptMenu = rowDeletion(row => row.deletion_key && auth.canDelete('contracts:write', 'receivables:correct') &&
   recordRemoval('workbook-receipt', row.id, row.name, () => load(), {
     query: { sheet: row.sheet_id, revision: data.value?.source.revision }, title: '删除工作台到账记录',
@@ -297,7 +318,8 @@ const currentReceiptsHint = computed(() => {
   return `${summary.count} 笔实际回款`
 })
 const overall = computed(() => data.value?.overall_summary || data.value?.summary)
-const listTitle = computed(() => currentReceipts.value ? '当月回款清单' : receipts.value ? '实际回款清单' : '未收项目清单')
+const listTitle = computed(() => currentReceipts.value ? '当月回款清单' : receipts.value ? '实际回款清单'
+  : query('collection_state') === 'edited' ? '已修改项目清单' : '未收项目清单')
 const listSubtitle = computed(() => {
   const report = data.value
   if (!receipts.value) return `共 ${report.total} 条 · 金额单位：元`
@@ -457,6 +479,7 @@ async function syncNow() {
   finally { syncing.value = false; await load() }
 }
 watch(() => route.fullPath, () => {
+  editing.value = null
   if (route.name !== 'collections') return
   Object.assign(draft, Object.fromEntries(Object.keys(defaults).map(key => [key, query(key) || defaults[key]])))
   const scroll = scrollOnLoad
@@ -469,6 +492,10 @@ onBeforeUnmount(() => { requestId++; periodRequest++ })
 </script>
 
 <style scoped>
+.collection-table :deep(.touch-edit) { display: none; }
+@media (pointer: coarse), (max-width: 760px) {
+  .collection-table :deep(.touch-edit) { display: block; margin: 6px auto 0; }
+}
 .mb-16 { margin-bottom: 16px; }
 .sync-status { padding: 14px 18px; }.sync-status p { margin: 6px 0 0; }
 .collection-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }

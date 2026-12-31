@@ -131,6 +131,7 @@ class Sheet:
             matches = [c for c in self.columns if layout.norm(self.label(c)) in names]
             if len(matches) == 1:
                 self.extra_fields[field] = matches[0]
+        self.edited_items = {}
         self.items = []
         if not self.warning:
             for row in self.source["rows"]:
@@ -174,6 +175,8 @@ class Sheet:
 
     def project(self, row):
         n = row["row"]
+        if n in self.edited_items:
+            return dict(self.edited_items[n])
         result = {"id": f"{self.id}:{n}", "row": n, "sheet_id": self.id, "sheet_name": self.name,
                   "profile": self.profile, "group_row": row.get("parent") or n, "issues": []}
         for field, col in self.fields.items():
@@ -300,14 +303,16 @@ def configured_source(db):
         raise bad_request("固定来源尚无完整数据，请管理员检查同步状态")
     if config.get("docid") and wb.config.get("docid") != config["docid"]:
         raise bad_request("固定来源标识不一致，请管理员检查；未展示其他来源")
-    _load_workbook_deletions(db, wb)
+    load_workbook_changes(db, wb)
     return wb
 
 
-def _load_workbook_deletions(db, wb):
+def load_workbook_changes(db, wb):
     removals = list(db.execute(select(BusinessRecordDeletion.resource, BusinessRecordDeletion.record_key).where(
         BusinessRecordDeletion.resource.in_(("workbook-row", "workbook-receipt")),
         BusinessRecordDeletion.record_key.startswith(f"{wb.id}:"))))
+    from app.services import collection_project_edits
+    collection_project_edits.load(db, wb)
     wb._removed_workbook_keys = frozenset(key for resource, key in removals if resource == "workbook-row")
     wb._removed_receipt_keys = frozenset(key for resource, key in removals if resource == "workbook-receipt")
 
@@ -355,7 +360,9 @@ def source_info(wb, p):
 
 def projected_sheets(wb):
     removed = getattr(wb, "_removed_workbook_keys", frozenset())
-    cache_key = (wb.revision, id(wb.sheets), tuple(sorted(wb.config.get("profiles", {}).items())), removed)
+    edits = getattr(wb, "_collection_edits", {})
+    cache_key = (wb.revision, id(wb.sheets), tuple(sorted(wb.config.get("profiles", {}).items())), removed,
+                 tuple(sorted((key, edit.version) for key, edit in edits.items())))
     cached = getattr(wb, "_business_projection", None)
     if not cached or cached[0] != cache_key:
         sheets = sheets_for(wb.sheets, wb.config)
@@ -368,6 +375,13 @@ def projected_sheets(wb):
                 sheet.removed_rows = frozenset(number for number, row in sheet.rows.items()
                                                if number in roots or row.get("parent") in roots)
                 sheet.items = [row for row in sheet.source_items if row["row"] not in sheet.removed_rows]
+        if edits:
+            from app.services import collection_project_edits
+            for sheet in sheets:
+                if sheet.profile in VIEWS["collections"]:
+                    # source_items, source cells and record keys stay immutable for bank checks and follow-ups.
+                    sheet.items = [collection_project_edits.project(wb, sheet, item) for item in sheet.items]
+                    sheet.edited_items = {item["row"]: item for item in sheet.items if item.get("edited_fields")}
         cached = (cache_key, sheets)
         wb._business_projection = cached
     return cached[1]

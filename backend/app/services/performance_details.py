@@ -92,7 +92,9 @@ def detail(db, p, sheet_id, number, revision='', *, view='contracts'):
     if not access.unrestricted(p):
         numbers = [r["row"] for r in access.workbook_rows(db, p, [sheet.project(sheet.rows[n]) for n in numbers])]
     note_col = sheet.fields['note']
-    notes = list(dict.fromkeys(text for n in numbers if (text := sheet.display(n, note_col))))
+    note_values = (item.get("note") if n == number and "note" in item.get("edited_fields", ())
+                   else sheet.display(n, note_col) for n in numbers)
+    notes = list(dict.fromkeys(text for text in note_values if text))
     collection = []
     for col in sheet.columns:
         label = sheet.label(col)
