@@ -19,6 +19,7 @@ func readPortal(root string, cfg configuration, state *patrolState) results {
 		return failAll("巡检运行环境缺失，请重新运行安装程序。")
 	}
 	input, err := json.Marshal(map[string]any{
+		"supportsStatusDurationTime": true,
 		"settings": map[string]any{
 			"portal_url": cfg.PortalURL, "account": cfg.Account, "password": cfg.Password,
 			"allow_http": true, "web_headers": cfg.WebHeaders,

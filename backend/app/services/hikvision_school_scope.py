@@ -21,6 +21,7 @@ _DEVICE_SUFFIX = re.compile(
 )
 _CITY_PREFIX = re.compile(r"^(?:广东省?)?阳江市?")
 _ENDPOINT_SEPARATOR = re.compile(r"[:/,，;；\s]")
+IP_COLUMNS = ((10, "camera", "摄像头IP"), (11, "recorder", "录像机IP"), (12, "alarm_box", "报警盒IP"))
 
 
 def _text(value):
@@ -72,6 +73,7 @@ def parse_workbook(content):
         if not header[3].startswith("学校名称") or header[8] != "结果判定":
             raise bad_request("学校台账的「全量」D 列须为学校名称，I 列须为结果判定")
         names, ips = defaultdict(set), defaultdict(set)
+        schools = []
         installed = 0
         for row in source:
             school = _name(row[3])
@@ -82,12 +84,19 @@ def parse_workbook(content):
             names[school].add(allowed)
             if header[6] == "其他名称" and (alias := _name(row[6])):
                 names[alias].add(allowed)
-            for column, label in ((10, "摄像头IP"), (11, "录像机IP"), (12, "报警盒IP")):
+            addresses = {}
+            for column, kind, label in IP_COLUMNS:
                 if header[column] == label and (address := _ip(row[column])):
                     ips[address].add(allowed)
+                    addresses[kind] = address
+            if allowed and addresses:
+                schools.append({"name": str(row[3]).strip(), "region": _text(row[2]),
+                                "alias": _text(row[6]) if header[6] == "其他名称" else "",
+                                "ips": addresses})
         if not names:
             raise bad_request("学校台账没有可识别的学校")
         identities = {
+            "schools": schools,
             "names": {name: values == {True} for name, values in names.items()},
             "ips": {address: values == {True} for address, values in ips.items()},
             "codes": {},
@@ -121,9 +130,14 @@ def publish(db, content, file_name, revision):
     installed, identities = parse_workbook(content)
     monitor._lock(db)
     scope = current(db, reload=True)
-    if scope is not None and scope.revision == revision:
+    if scope is not None and scope.revision == revision and "schools" in scope.identities:
         return scope, False
-    scope_changed = scope is None or scope.identities != identities
+    # Adding the original school names and typed IPs to an existing cache must
+    # not reset the last successful feed or the notification watermark.
+    if scope is not None and scope.revision == revision:
+        scope.identities = {**scope.identities, "schools": identities["schools"]}
+        return scope, True
+    scope_changed = scope is None or any(scope.identities.get(k) != identities[k] for k in ("names", "ips", "codes"))
     if scope is None:
         scope = HikvisionSchoolScope(id=1)
         db.add(scope)
@@ -168,7 +182,7 @@ def refresh(db):
     latest = files[0]
     revision = f"{latest['file_id']}:{latest['update_time']}"
     previous = current(db)
-    if previous is not None and previous.revision == revision:
+    if previous is not None and previous.revision == revision and "schools" in previous.identities:
         return {"changed": False, "message": "学校台账已是最新一期"}
     content = source._download(fetch, reader, request, latest["file_id"])
     scope, changed = publish(db, content, latest["file_name"], revision)

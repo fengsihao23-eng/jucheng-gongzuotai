@@ -57,13 +57,14 @@ type configuration struct {
 }
 
 type device struct {
-	Code        string `json:"code"`
-	Name        string `json:"name"`
-	Region      string `json:"region"`
-	IP          string `json:"ip"`
-	Online      string `json:"online"`
-	Recording   string `json:"recording"`
-	CollectedAt string `json:"collectedAt"`
+	Code               string `json:"code"`
+	Name               string `json:"name"`
+	Region             string `json:"region"`
+	IP                 string `json:"ip"`
+	Online             string `json:"online"`
+	Recording          string `json:"recording"`
+	CollectedAt        string `json:"collectedAt"`
+	StatusDurationTime string `json:"statusDurationTime,omitempty"`
 }
 
 type feed struct {

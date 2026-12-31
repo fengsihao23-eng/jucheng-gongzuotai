@@ -5,12 +5,14 @@ from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 from app.core.timeutil import TZ, utcnow
 from app.models import HikvisionIncident, SysUser
 from app.services import hikvision_school_scope
+from app.services.hikvision_school_rows import school_rows
 from app.services.hikvision_monitor import (
     DEVICE_SUBTYPE_LABELS, DISPLAY_LABELS, LABELS, SOURCE_LABELS, clean_time, device_subtype,
     feed_map, incident_status, read_status, visible_incidents,
@@ -24,6 +26,13 @@ INCIDENT_HEADERS = ["类型", "数据来源", "状态", "名称", "所在区域"
                     "接单人", "接单时间", "撤回状态"]
 INCIDENT_WIDTHS = [15, 18, 13, 38, 38, 31, 21, 22, 22, 22, 15, 15, 15, 15, 18, 22, 15]
 EXCEL_ROWS = 1_048_576
+SCHOOL_COLUMNS = (
+    ("region", "所在区域", 16), ("school_name", "学校名称（底表）", 40), ("platform_name", "学校名称（平台）", 40),
+    ("camera_ip", "摄像头IP", 19), ("recorder_ip", "录像机IP", 19), ("alarm_box_ip", "报警盒IP", 19),
+    ("camera_status", "摄像头状态", 15), ("recorder_status", "录像机状态", 15), ("alarm_box_status", "报警盒状态", 15),
+    ("offline_count", "离线数量", 13), ("recording_status", "录制状态", 14),
+    ("found_at", "首次发现时间", 24), ("duration", "持续时间", 34),
+)
 
 
 def _sheet(workbook, title, headers, widths):
@@ -42,7 +51,7 @@ def _sheet(workbook, title, headers, widths):
     return sheet
 
 
-def _append(sheet, values):
+def _append(sheet, values, *, wrap=False, duration_at=None):
     cells = []
     for value in values:
         if isinstance(value, datetime):
@@ -53,7 +62,12 @@ def _append(sheet, values):
             cell.data_type = "s"
         else:
             cell = WriteOnlyCell(sheet, value)
+        if wrap:
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
         cells.append(cell)
+    if duration_at:
+        when = clean_time(duration_at).astimezone(TZ)
+        cells[-1].comment = Comment(f"平台状态持续时长，采集于 {when:%Y-%m-%d %H:%M:%S}。", "巡检工作台")
     sheet.append(cells)
 
 
@@ -61,10 +75,22 @@ def _filter(sheet, columns, rows):
     sheet.auto_filter.ref = f"A1:{get_column_letter(columns)}{max(1, rows)}"
 
 
-def build_workbook(db):
+def _school_sheet(workbook, rows):
+    keys, headers, widths = zip(*SCHOOL_COLUMNS)
+    sheet = _sheet(workbook, "巡检明细", headers, widths)
+    sheet.freeze_panes = "D2"
+    for number, row in enumerate(rows, 2):
+        lines = max(2, 1 + row["duration"].count("\n"))
+        sheet.row_dimensions[number].height = 17 * lines
+        _append(sheet, (row[key] for key in keys), wrap=True, duration_at=row["duration_at"])
+    _filter(sheet, len(keys), len(rows) + 1)
+
+
+def build_workbook(db, **filters):
     scope = hikvision_school_scope.current(db)
     feeds = feed_map(db) if scope else {}
     workbook = Workbook(write_only=True)
+    _school_sheet(workbook, school_rows(db, **filters))
     health = _sheet(workbook, "巡检状态", ["类型", "采集结果", "本轮返回", "本轮离线", "未检测或未知",
                                            "最近尝试（北京时间）", "最近成功（北京时间）", "说明"],
                     [17, 17, 15, 15, 18, 27, 27, 55])

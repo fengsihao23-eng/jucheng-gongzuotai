@@ -120,11 +120,18 @@ def _query_records(records):
         code = str(row.get("code") or "").strip()
         if not code or len(code) > 160 or code in valid:
             raise ValueError("duplicate or missing asset code")
+        stamp = row.get("collectedAt")
+        duration = row.get("statusDurationTime")
+        if isinstance(stamp, str) and "|" in stamp:
+            # Compatibility with the original Windows forwarder's fixed schema.
+            stamp, _, embedded = stamp.partition("|")
+            duration = duration or embedded
         valid[code] = {
             "asset_code": code, "name": str(row.get("name") or code)[:300],
             "region": str(row.get("region") or "")[:400], "ip": str(row.get("ip") or "")[:100],
             "online": str(row.get("online", "")), "recording": str(row.get("recording", "")),
-            "platform_at": clean_time(row.get("collectedAt")),
+            "platform_at": clean_time(stamp),
+            "platform_duration": str(duration or "").strip()[:64],
         }
     return valid
 
@@ -195,6 +202,53 @@ def _record_offline(db, kind, batch, seen_at, initial):
     return new_count
 
 
+def _snapshot(kind, row, previous, seen_at):
+    result = {key: row[key] for key in ("asset_code", "name", "region", "ip", "online", "recording")}
+    result["platform_at"] = row["platform_at"].isoformat() if row["platform_at"] else None
+    if kind in OFFLINE_KINDS:
+        result["subtype"] = device_subtype(kind, row["name"])
+    if row["platform_duration"] and row["platform_duration"] not in ("--", "—", "-"):
+        result["platform_duration"] = row["platform_duration"]
+        result["duration_at"] = seen_at.isoformat()
+    elif (previous and previous.get("platform_duration") and previous.get("online") == row["online"]
+          and previous.get("ip") == row["ip"]):
+        # Older clients omit duration. Preserve only the last platform reading
+        # for the very same state, including its original acquisition time.
+        result["platform_duration"] = previous["platform_duration"]
+        result["duration_at"] = previous.get("duration_at")
+        result["duration_cached"] = True
+    return result
+
+
+def supplement_platform_readings(db, result, captured_at):
+    """Fill missing platform fields without changing incidents, counters or the collector sequence."""
+    _lock(db)
+    updated = {}
+    for kind in LABELS:
+        feed = db.get(HikvisionFeed, kind)
+        if not feed or not feed.succeeded_at or not result.get(kind, {}).get("records"):
+            continue
+        samples = _query_records(result[kind]["records"])
+        records = []
+        updated[kind] = 0
+        for item in feed.records:
+            row = samples.get(item["asset_code"])
+            previous_at = clean_time(item.get("duration_at"))
+            platform_at = clean_time(item.get("platform_at"))
+            online = item.get("online", "1" if kind == "unrecorded" else "")
+            if (row and in_target_platform(row) and row["ip"] == item["ip"]
+                    and row["online"] == online and row["platform_duration"]
+                    and (not previous_at or previous_at < captured_at)
+                    and (not platform_at or row["platform_at"] and row["platform_at"] >= platform_at)):
+                item = {**item, "platform_duration": row["platform_duration"], "duration_at": captured_at.isoformat(),
+                        "duration_cached": False, "recording": row["recording"], "online": online}
+                updated[kind] += 1
+            records.append(item)
+        if updated[kind]:
+            feed.records = records
+    return updated
+
+
 def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="server"):
     """Commit through the caller. Failed feeds keep the last known data and cannot create recoveries."""
     seen_at = seen_at or utcnow()
@@ -233,21 +287,13 @@ def apply_poll(db, result, *, seen_at=None, send_notifications=True, source="ser
         batch = accepted
         count = Counter(row["online"] for row in batch.values())
         feed.succeeded_at, feed.error, feed.total = seen_at, None, len(batch)
+        previous = {r["asset_code"]: r for r in feed.records}
+        feed.records = [_snapshot(kind, item, previous.get(code), seen_at) for code, item in batch.items()]
         if kind == "unrecorded":
             totals[kind] = len(batch)
-            feed.records = [{
-                **{key: row[key] for key in ("asset_code", "name", "region", "ip")},
-                "platform_at": row["platform_at"].isoformat() if row["platform_at"] else None,
-            } for row in batch.values()]
             continue
         feed.offline, feed.unknown = count["0"], len(batch) - count["0"] - count["1"]
         totals[kind] = feed.offline
-        if kind in OFFLINE_KINDS:
-            feed.records = [{
-                **{key: row[key] for key in ("asset_code", "name", "region", "ip", "online")},
-                "subtype": device_subtype(kind, row["name"]),
-                "platform_at": row["platform_at"].isoformat() if row["platform_at"] else None,
-            } for row in batch.values()]
         if rejected:
             db.execute(update(HikvisionIncident).where(
                 HikvisionIncident.kind == kind, HikvisionIncident.asset_code.in_(rejected),
@@ -364,11 +410,6 @@ def _workflow_matches(row, status):
     if status == "unrecovered":
         return row.recovered_at is None and row.recovery_confirmed_at is None
     return True
-
-
-def _duration_seconds(row):
-    end = row.recovered_at or row.recovery_confirmed_at or utcnow()
-    return max(0, int((end - row.last_offline_at).total_seconds()))
 
 
 def change_incident_claim(db, p, incident_id, claimed, expected_claimed_at, ip):
@@ -573,7 +614,7 @@ def _claim_matches(row, status):
     return True
 
 
-def _incident_item(row, feeds, claim=None, workflow=None):
+def _incident_item(row, feeds, claim=None, workflow=None, platform_duration=None):
     return {
         "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
         "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
@@ -582,7 +623,7 @@ def _incident_item(row, feeds, claim=None, workflow=None):
         "subtype": device_subtype(row.kind, row.name),
         "subtype_label": DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)],
         "source_label": SOURCE_LABELS[row.kind],
-        "duration_seconds": _duration_seconds(row),
+        "platform_duration": platform_duration,
         "workflow": workflow,
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
@@ -609,6 +650,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
     claimant_ids = {row.claimed_by_id for row in rows if row.claimed_by_id is not None}
     names = dict(db.execute(select(SysUser.id, SysUser.name).where(SysUser.id.in_(claimant_ids))).all()) if claimant_ids else {}
 
+    durations = {(kind, item["asset_code"]): item.get("platform_duration")
+                 for kind, feed in feeds.items() for item in feed.records if item.get("online") == "0"}
     incidents = []
     for row in rows:
         if keyword and not any(keyword in str(value or "").casefold()
@@ -622,7 +665,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
         if row.recovered_at is not None:
             claim["can_claim"] = claim["can_withdraw"] = False
         workflow = _workflow_state(row, p, manager, may_claim, names.get(row.claimed_by_id))
-        incidents.append(_incident_item(row, feeds, claim, workflow))
+        duration = durations.get((row.kind, row.asset_code)) if row.recovered_at is None else None
+        incidents.append(_incident_item(row, feeds, claim, workflow, duration))
 
     if tab in ("current", "history"):
         items = incidents

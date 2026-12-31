@@ -10,9 +10,10 @@ from starlette.concurrency import run_in_threadpool
 from app.core.audit import log_op
 from app.core.db import SessionLocal, get_db
 from app.core.deps import Principal, client_ip, require_menu
-from app.core.response import BizError, bad_request, forbidden, ok
+from app.core.response import BizError, bad_request, forbidden, ok, page_data
 from app.services import hikvision_collector as collector, hikvision_monitor as monitor, notify_service
 from app.services.hikvision_workbook import build_workbook
+from app.services.hikvision_school_rows import duration_notice, school_rows
 
 router = APIRouter(prefix="/technical-orders/hikvision", tags=["一键报警无人值守"])
 Access = Depends(require_menu("technical_orders"))
@@ -61,6 +62,7 @@ class DeviceReading(BaseModel):
     online: str = Field(max_length=16)
     recording: str = Field(default="", max_length=16)
     collectedAt: str = Field(default="", max_length=80)
+    statusDurationTime: str = Field(default="", max_length=64)
 
 
 class FeedReading(BaseModel):
@@ -161,6 +163,28 @@ async def receive_patrol(request: Request, background: BackgroundTasks):
     return ok(result, headers=PRIVATE)
 
 
+def school_filters(
+    category: Literal["all", "current", "history", "unrecorded"] = "all",
+    claim: Literal["ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"] | None = None,
+    device_type: Literal["camera", "recorder", "alarm_box"] | None = None,
+    keyword: str = Query(default="", max_length=100),
+):
+    return dict(category=category, claim=claim or "", device_type=device_type or "", keyword=keyword.strip())
+
+
+@router.get("/schools")
+def schools(
+    filters: dict = Depends(school_filters),
+    page: int = Query(default=1, ge=1, le=50_000),
+    size: int = Query(default=20, ge=1, le=100),
+    p: Principal = Access, db: Session = Depends(get_db),
+):
+    monitor.require_view(db, p)
+    rows = school_rows(db, p=p, **filters)
+    return ok(page_data(rows[(page - 1) * size:page * size], len(rows), page, size,
+                        duration_notice=duration_notice(rows)), headers=PRIVATE)
+
+
 @router.get("/records")
 def records(
     category: Literal["all", "current", "history", "unrecorded"] = "all",
@@ -201,12 +225,12 @@ def workflow_record(body: IncidentWorkflowIn, request: Request, incident_id: int
 
 
 @router.get("/report.xlsx")
-def workbook(p: Principal = Access, db: Session = Depends(get_db)):
+def workbook(filters: dict = Depends(school_filters), p: Principal = Access, db: Session = Depends(get_db)):
     monitor.require_view(db, p)
     with db.get_bind().connect().execution_options(isolation_level="REPEATABLE READ") as connection:
         with Session(bind=connection) as snapshot:
             monitor.require_view(snapshot, p)
-            data = build_workbook(snapshot)
+            data = build_workbook(snapshot, **filters)
     return Response(
         data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={**PRIVATE, "Content-Disposition": "attachment; filename*=UTF-8''" + quote("海康离线巡检.xlsx")},

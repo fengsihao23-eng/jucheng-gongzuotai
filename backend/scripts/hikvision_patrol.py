@@ -2,10 +2,12 @@
 import argparse
 import json
 import sys
+from datetime import timedelta
 
 from sqlalchemy import func, select
 
 from app.core.db import SessionLocal
+from app.core.timeutil import utcnow
 from app.models import HikvisionFeed, HikvisionIncident
 from app.services import hikvision_monitor as monitor, hikvision_school_scope as school_scope, notify_service
 
@@ -57,9 +59,18 @@ def load_archive(db, payload):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("collect", "import-archive", "status", "import-school-scope", "refresh-school-scope"))
+    parser.add_argument("command", choices=("collect", "import-archive", "status", "import-school-scope", "refresh-school-scope", "supplement"))
     args = parser.parse_args()
     with SessionLocal() as db:
+        if args.command == "supplement":
+            data = json.load(sys.stdin)
+            stamp = monitor.clean_time(data["captured_at"])
+            if not stamp or stamp > utcnow() + timedelta(minutes=5):
+                raise ValueError("Invalid platform snapshot time")
+            updated = monitor.supplement_platform_readings(db, data["feeds"], stamp)
+            db.commit()
+            print(json.dumps(updated))
+            return
         if args.command == "status":
             for feed in monitor.feed_map(db).values():
                 info = monitor.read_status(feed, monitor.utcnow())

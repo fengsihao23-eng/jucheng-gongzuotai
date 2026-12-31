@@ -57,6 +57,7 @@ function asset(row) {
     region: (scalar(row.fullOrgPath) || scalar(row.orgName)).slice(0, 400),
     ip: (scalar(row.resourceIp) || scalar(row.complexIp)).slice(0, 100), online: scalar(row.status).slice(0, 16),
     recording: scalar(row.recordStatus).slice(0, 16), collectedAt: scalar(row.collectTime).slice(0, 80),
+    statusDurationTime: scalar(row.statusDurationTime).slice(0, 64),
   };
 }
 
@@ -275,6 +276,16 @@ if (process.argv[2] === "--stdio-state") {
       write: async (name, value) => { state[name] = value; },
     };
     result = await collect(payload.settings, storage);
+    // Previously installed Windows hosts only forward the original seven fields.
+    // Keep their timestamp intact as the first part of the 80-character field.
+    if (!payload.supportsStatusDurationTime) {
+      for (const feed of Object.values(result)) {
+        for (const device of feed.records || []) {
+          const stamp = device.collectedAt + "|" + device.statusDurationTime;
+          if (device.statusDurationTime && stamp.length <= 80) device.collectedAt = stamp;
+        }
+      }
+    }
   } catch {
     result = errorsForAll("网页巡检程序遇到错误，请检查巡检电脑。");
   }
