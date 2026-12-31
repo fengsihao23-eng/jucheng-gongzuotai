@@ -1,5 +1,5 @@
 """Monthly cash profit, separate from the accrual-based weekly project profit."""
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
@@ -11,7 +11,7 @@ from app.models import (BizContract, BizExpenseReport, BizPayment, BizProjectCos
                         FinOperatingAmount, FinProjectReportEntry, FinSalesInvoice, OpsDailyReceipt,
                         SyncWecomApproval)
 from app.services import operating_approvals as approvals, operations_daily_income as daily
-from app.services import operating_review
+from app.services import operating_equipment, operating_review
 from app.services.finance_ledger_fields import can_read
 from app.services.operating_approvals import clean
 
@@ -114,6 +114,18 @@ def can_assign(p, directory):
 
 
 def _expenses(db, directory, project, start, end, add, review, unmatched):
+    candidates = []
+    booked = defaultdict(list)
+
+    def payment(approval, index, on, amount, metric, assignment_id=None):
+        item = operating_equipment.candidate(approval, index, on, amount, assignment_id)
+        if metric == "equipment" and approval.sp_name in (approvals.PURCHASE, approvals.PAYMENT):
+            candidates.append(item)
+            return
+        if add(on, metric, amount, item.template, item.identity, item.note,
+               "assignment" if assignment_id else "auto", assignment_id):
+            booked[amount].append(item)
+
     cost = BizProjectCost
     subject = select(FinProjectReportEntry.data["subject"].as_string()).where(
         FinProjectReportEntry.cost_id == cost.id).limit(1).scalar_subquery()
@@ -140,12 +152,11 @@ def _expenses(db, directory, project, start, end, add, review, unmatched):
             if not label and on and amount and approval.status == 2 and approval.dispatch_status != 2:
                 assigned = assignments.get(key)
                 if assigned and assigned.project_key == project.key:
-                    add(on, assigned.metric, amount, approval.sp_name, f"assigned:{assigned.id}", note,
-                        "assignment", assigned.id)
+                    payment(approval, index, on, amount, assigned.metric, assigned.id)
                 elif not assigned and unmatched is not None:
                     unmatched.append({"key": key, "source": approval.sp_name, "note": note, "date": on,
                                       "amount": amount, "category": category,
-                                      "choices": approvals.choices(approval.sp_name, metric)})
+                                      "choices": approvals.choices(approval.sp_name, metric, category)})
                 continue
             if target != project.key:
                 continue
@@ -154,7 +165,7 @@ def _expenses(db, directory, project, start, end, add, review, unmatched):
             elif not metric or not on or not amount or approval.dispatch_status == 2:
                 review["invalid"] += 1
             else:
-                add(on, metric, amount, approval.sp_name, f"approval:{approval.sp_no}:{index}", note)
+                payment(approval, index, on, amount, metric)
     # Workbench-only allocations without a raw approval record. Do not resurrect deleted sources.
     existing = select(a.__table__.c.sp_no).where(a.__table__.c.sp_no == expense.approval_no).exists()
     for row in db.scalars(select(expense).where(expense.status == 4, expense.project_code.in_(project.codes),
@@ -164,6 +175,7 @@ def _expenses(db, directory, project, start, end, add, review, unmatched):
             add(row.expense_date, metric, row.amount, "报销归集", f"expense:{row.id}", row.approval_no)
         else:
             review["invalid"] += 1
+    return candidates, booked
 
 
 def report(db, p, directory, project, year, *, details=False):
@@ -173,45 +185,63 @@ def report(db, p, directory, project, year, *, details=False):
     counts = Counter()
     review = {"pending": 0, "invalid": 0, "excluded": 0}
     entries = []
+    primary_equipment = set()
+    withheld_entries = []
     saved = stored_amounts(db, project, end)
     excluded = {r.entry_key for r in saved if r.kind == "exclude"}
     opening = ZERO
 
-    def add(on, metric, amount, source, identity, note="", kind="auto", stored_id=None):
+    def add(on, metric, amount, source, identity, note="", kind="auto", stored_id=None, *,
+            fallback=False, withheld=""):
         nonlocal opening
         if on > end or (on < start and metric not in ("invoiced", "received")):
-            return
+            return False
+        if metric == "equipment" and not fallback:
+            # 冲减到零或人工移除的原账也不能通过另一来源自动补回。
+            primary_equipment.add(on.month)
         # A changed source value is a new review decision. Exclusions are scoped to this report only.
         key = sha256(f"{identity}|{on}|{metric}|{amount:.2f}".encode()).hexdigest()
         hidden = key in excluded
         if start <= on and details:
-            entries.append({"key": key, "date": on, "metric": metric, "amount": amount, "source": source,
-                            "kind": kind, "note": note, "excluded": hidden, "stored_id": stored_id})
+            entry = {"key": key, "date": on, "metric": metric, "amount": amount, "source": source,
+                     "kind": kind, "note": note, "excluded": hidden, "stored_id": stored_id}
+            if fallback:
+                entry["equipment_fallback"] = True
+            if withheld and not hidden:
+                withheld_entries.append({**entry, "reason": withheld})
+            else:
+                entries.append(entry)
         if hidden:
             review["excluded"] += int(on >= start)
+            return False
+        if withheld:
+            return False
         elif on < start:
             opening += amount if metric == "invoiced" else -amount
         else:
             rows[on.month - 1][metric] += amount
             supplied.add((on.month, metric))
             counts[source] += 1
+        return True
 
     _income(db, p, directory, project, end, add)
     unmatched = [] if details and can_assign(p, directory) else None
-    _expenses(db, directory, project, start, end, add, review, unmatched)
+    payments = _expenses(db, directory, project, start, end, add, review, unmatched)
     for row in saved:
         if row.kind in {"manual", "upload"}:
             add(row.entry_date, row.metric, row.amount, "Excel 导入" if row.kind == "upload" else "手工新增",
                 f"local:{row.id}:{row.updated_at.isoformat()}", row.note, row.kind, row.id)
 
     versions = operating_review.history(db, project, year)
+    fallback, equipment_basis = operating_equipment.resolve(payments, primary_equipment, versions, add)
     opening += operating_review.prior_balance(versions, year)
     balance = opening
     reconciliation = []
     total = dict.fromkeys([*LABELS, "profit"], ZERO)
     for month, row in enumerate(rows, 1):
         period = f"{year}-{month:02d}"
-        review_info = operating_review.apply_month(project, period, row, supplied, balance, versions.get(period, []))
+        review_info = operating_review.apply_month(project, period, row, supplied, balance, versions.get(period, []),
+                                                   equipment_basis[month])
         reconciliation.append(review_info)
         row["profit_adjustment"] = Decimal(review_info["adjustments"].get("profit", 0))
         row["profit"] = cash_profit(row) + row["profit_adjustment"]
@@ -230,10 +260,12 @@ def report(db, p, directory, project, year, *, details=False):
         if all(row[key] is None for row in rows):
             total[key] = None
     result = {"project": project.brief(), "year": year, "rows": rows, "total": total, "opening": opening,
+              "equipment_fallback": fallback,
               "review": review, "counts": counts, "generated_at": now(), "daily": bool(project.operation),
               "reconciliation": reconciliation, "ledger": can_read(p, "invoice"),
               "has_data": bool(counts or opening or any(r["adjustments"] for r in reconciliation))}
     if details:
+        result["withheld_equipment"] = withheld_entries
         result["entries"] = sorted(entries, key=lambda row: (row["date"], row["source"], row["key"]), reverse=True)
         if unmatched is not None:
             result["unmatched"] = sorted(unmatched, key=lambda row: (row["date"], row["note"]), reverse=True)

@@ -56,6 +56,12 @@ def normalize_contents(contents: list[dict], *, vehicle=False) -> dict[str, str]
             val = location.get("title") or location.get("address") or ""
         elif ctl == "Table":
             val = str(v.get("children", ""))
+        elif title in {"关联申请单", "关联申请", "关联审批单号", "关联审批编号"} and v.get("related_approval"):
+            refs = v["related_approval"]
+            if isinstance(refs, dict):
+                refs = [refs]
+            val = ",".join(str(ref["sp_no"]) for ref in refs if isinstance(ref, dict) and ref.get("sp_no")) if isinstance(refs, list) else ""
+            val = val or str(v.get("text") or "")
         else:
             val = str(v.get("text") or "")
         out[title] = val

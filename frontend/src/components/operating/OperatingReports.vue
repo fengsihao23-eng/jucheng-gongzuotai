@@ -41,6 +41,8 @@
               <span v-if="report.reconciliation?.some(m => m.revision)">已含财务核对差额 · {{ report.reconciliation.filter(m => m.revision).length }} 个月已核对</span>
               <span v-if="report.reconciliation?.some(m => m.stale)" class="jc-warn">来源有变化，请进入财务核对复核。</span>
               <span>单位为元 · {{ datetime(report.generated_at) }} 生成</span>
+              <span v-if="report.equipment_fallback?.count">设备成本中有 {{ report.equipment_fallback.count }} 条企微审批补充，共 {{ yuanAmount(report.equipment_fallback.amount) }} 元</span>
+              <span v-if="report.equipment_fallback?.skipped" class="jc-warn">{{ report.equipment_fallback.skipped }} 条设备审批未重复计入，可在数据管理核对</span>
               <span v-if="!report.has_data" class="jc-warn">本年暂无已归集金额</span>
               <span v-if="incomplete" class="jc-warn">工资社保或税费尚未填齐，利润暂按已登记金额计算</span>
               <span v-if="report.review.invalid" class="jc-warn">{{ report.review.invalid }} 条费用明细待核对</span>
@@ -73,8 +75,9 @@
             <p>从 2026 年 12 月 9 日零时起，按北京时间筛选提交时间，持续接收回调并每两小时对账。只统计已通过且能唯一匹配项目的明细。已归集的同一审批单只算一次，以工作台归集项目为准。没有填写项目的单据由财务在数据管理里核对归属，行政和公共支出不分摊。</p>
             <p>付款取付款日期，个人报销逐项取发生时间和费用金额。未填日期时依次使用工作台费用日、审批通过日和提交日。</p>
             <dl>
-              <dt>采购付款申请</dt><dd>设备/平台采购、项目设备相关零配件、其他均计入设备。</dd>
-              <dt>费用支付申请</dt><dd>施工费对公付款计入其他成本，现金支付计入项目费用。快递费单列。人工费、安装费、项目费用（配件、耗材零星采购、杂费）和其他计入项目费用。</dd>
+              <dt>设备成本兜底</dt><dd>同一项目同一月份，优先使用项目采购成本、报销归集和手工录入。缺少这些记录时，再取已通过的采购付款申请、费用支付申请。财务已调整的设备金额不会再叠加新审批。两类审批若单号关联且同额，或同日同额付给同一收款人，优先采用采购付款申请。被跳过的记录可在数据管理查看。</dd>
+              <dt>采购付款申请</dt><dd>设备、平台采购、项目设备相关零配件及原有采购类别“其他”可补充设备成本。</dd>
+              <dt>费用支付申请</dt><dd>设备采购、设备费等明确设备类目可补充设备成本。施工费对公付款计入其他成本，现金支付计入项目费用。快递费单列。人工费、安装费、项目费用（配件、耗材零星采购、杂费）和其他计入项目费用。没有填项目和类别的付款单，须由财务核实原单后归集。</dd>
               <dt>个人报销</dt><dd>交通费（含加油、充电）、外出餐费、招待费和快递费分别计入对应列。项目支出、人工费、安装费、项目专线或话费和其他计入项目费用。快递费包含运输、搬运、邮寄和跑腿费。</dd>
               <dt>招待费</dt><dd>含茶叶/酒/其他和奖金池，两列只展示其中金额。审批单独选择的“其他”仍按其模板归类。</dd>
             </dl>

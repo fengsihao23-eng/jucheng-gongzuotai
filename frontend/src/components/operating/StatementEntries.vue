@@ -1,5 +1,24 @@
 <template>
   <section>
+    <el-collapse v-if="report.withheld_equipment?.length" class="unmatched">
+      <el-collapse-item name="equipment" :title="'设备成本 · ' + report.withheld_equipment.length + ' 条企微审批未计入'">
+        <p>已有设备成本或已核对的月份优先保留原金额。下列审批未加入支出和利润计算，请按审批编号核实。</p>
+        <el-table :data="report.withheld_equipment" row-key="key" max-height="280">
+          <el-table-column label="付款日" prop="date" width="115" />
+          <el-table-column label="来源" prop="source" width="135" />
+          <el-table-column label="审批编号" prop="note" min-width="190" />
+          <el-table-column label="金额（元）" min-width="128" align="right">
+            <template #default="{ row }">{{ yuanAmount(row.amount) }}</template>
+          </el-table-column>
+          <el-table-column label="未计入原因" prop="reason" min-width="240" />
+          <el-table-column v-if="report.unmatched" width="112">
+            <template #default="{ row }">
+              <el-button v-if="row.kind === 'assignment'" link type="danger" :disabled="busy" @click="remove(row)">取消归集</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-collapse-item>
+    </el-collapse>
     <el-collapse v-if="report.unmatched?.length" class="unmatched">
       <el-collapse-item name="unmatched" :title="'待归集 · ' + report.unmatched.length + ' 条已通过的企微明细未填项目'">
         <p>这里列出本年度各项目尚未归集的明细。请按审批单号核实原单，再归入「{{ report.project.name }}」。行政支出不在此列。</p>
@@ -51,7 +70,9 @@
       <el-table-column label="金额（元）" min-width="135" align="right">
         <template #default="{ row }"><span class="jc-num">{{ yuanAmount(row.amount) }}</span></template>
       </el-table-column>
-      <el-table-column label="来源" prop="source" min-width="145" />
+      <el-table-column label="来源" prop="source" min-width="145">
+        <template #default="{ row }">{{ row.source }} <el-tag v-if="row.equipment_fallback" size="small" type="info">设备兜底</el-tag></template>
+      </el-table-column>
       <el-table-column label="来源编号或说明" prop="note" min-width="220" show-overflow-tooltip />
       <el-table-column label="操作" width="100" fixed="right" align="center">
         <template #default="{ row }">

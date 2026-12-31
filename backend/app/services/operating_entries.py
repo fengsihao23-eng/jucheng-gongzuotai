@@ -202,7 +202,8 @@ def assign(db, p, directory, project, year, key, metric, ip):
 
 def change(db, p, directory, project, year, key, ip, *, restore=False):
     lock(db, project)
-    entries = report(db, p, directory, project, year, details=True)["entries"]
+    result = report(db, p, directory, project, year, details=True)
+    entries = result["entries"] + [r for r in result["withheld_equipment"] if r["kind"] == "assignment"]
     item = next((e for e in entries if e["key"] == key and e["excluded"] == restore), None)
     if not item:
         raise conflict("明细已发生变化，请刷新后重试")

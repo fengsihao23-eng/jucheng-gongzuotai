@@ -28,6 +28,7 @@ class FinOperatingReview(Base):
     period: Mapped[str] = mapped_column(String(7))
     revision: Mapped[int]
     adjustments: Mapped[dict] = mapped_column(JSON)
+    equipment_basis: Mapped[list | None] = mapped_column(JSON)
     source_hash: Mapped[str] = mapped_column(String(64))
     note: Mapped[str] = mapped_column(String(300))
     operator_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"))

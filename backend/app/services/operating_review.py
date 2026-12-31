@@ -45,12 +45,14 @@ def prior_balance(items, year):
     return delta
 
 
-def apply_month(project, period, row, supplied, opening, versions):
+def apply_month(project, period, row, supplied, opening, versions, equipment_basis):
     from app.services.operating_report import UPLOAD
     month = int(period[-2:])
     original = {k: None if k in UPLOAD and (month, k) not in supplied else v for k, v in row.items()}
     fingerprint = [project.key, period, format(opening, ".2f"),
                    {k: format(v, ".2f") if v is not None else None for k, v in original.items()}]
+    if equipment_basis:
+        fingerprint.append(equipment_basis)
     digest = sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     latest = versions[0][0] if versions else None
     changes = latest.adjustments if latest else {}
@@ -59,6 +61,7 @@ def apply_month(project, period, row, supplied, opening, versions):
             row[key] += Decimal(change)
             supplied.add((month, key))
     return {"source": original, "source_hash": digest, "revision": latest.revision if latest else 0,
+            "equipment_basis": equipment_basis,
             "stale": bool(latest and latest.source_hash != digest), "adjustments": changes,
             "opening": opening, "history": [
                 {"revision": review.revision, "author": name, "note": review.note, "at": review.created_at,
@@ -103,6 +106,7 @@ def reconcile(db, p, directory, project, year, body, ip):
     period = f"{year}-{body.month:02d}"
     revision = body.revision + 1
     db.add(FinOperatingReview(project_key=project.key, period=period, revision=revision,
+                              equipment_basis=month["equipment_basis"] if "equipment" in adjustments else None,
                               adjustments=adjustments, source_hash=body.source_hash, note=body.note, operator_id=p.id))
     db.flush()
     log_op(db, p.id, "operating.reconcile", "fin_operating_review", project.key,

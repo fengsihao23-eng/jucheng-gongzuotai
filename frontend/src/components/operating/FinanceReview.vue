@@ -14,6 +14,7 @@
         </button>
       </nav>
       <el-alert v-if="info.stale" title="来源金额或期初余额已变动，原核对差额已保留，请重新核实。" type="warning" :closable="false" />
+      <p v-if="info.equipment_basis?.length" class="checked">本月设备成本由 {{ info.equipment_basis.length }} 条企微付款审批补充，可在“数据管理”按设备科目核对原单。</p>
       <div class="metrics" aria-live="polite">
         <div><span>本月已收</span><b>{{ show(value('received')) }}</b></div>
         <div><span>本月支出</span><b>{{ show(expense) }}</b></div>

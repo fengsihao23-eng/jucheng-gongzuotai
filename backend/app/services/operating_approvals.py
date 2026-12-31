@@ -16,6 +16,10 @@ PURCHASE = "采购付款申请"
 PAYMENT = "费用支付申请"
 PERSONAL = ("个人报销", "个人报销报销")
 TEMPLATES = (PURCHASE, PAYMENT, *PERSONAL)
+EQUIPMENT_TYPES = {
+    "设备", "设备费", "设备款", "设备成本", "设备采购", "设备采购款", "设备采购费", "采购设备",
+    "设备/平台采购", "平台采购", "项目设备相关零配件", "设备配件", "设备零配件", "硬件采购",
+}
 PROJECT_FIELDS = ("项目编码", "项目编号", "所属项目", "项目名称", "归属项目", "项目")
 EXPENSES = {
     "快递费": "courier", "人工费": "project_expense", "安装费": "project_expense",
@@ -46,10 +50,10 @@ def pick(values, *keys):
 def category(template, label, method=""):
     label = clean(label)
     head = label.partition("(")[0]
+    if template in (PURCHASE, PAYMENT) and head in EQUIPMENT_TYPES:
+        return "equipment"
     if template == PURCHASE:
-        if head in {"设备/平台采购", "设备采购", "平台采购", "项目设备相关零配件", "其他"}:
-            return "equipment"
-        return None
+        return "equipment" if head == "其他" else None
     if template not in (*PERSONAL, PAYMENT):
         return None
     if head in HOSPITALITY:
@@ -100,7 +104,7 @@ def lines(approval, allocated=None):
     if purpose.startswith("行政") or clean(project) in {"公共费用", "公共", "无", "public"} or (
             allocated is not None and not project):
         return
-    table = fields.get("报销明细") if template in PERSONAL else fields.get("付款明细")
+    table = fields.get("报销明细") if template in PERSONAL else fields.get("付款明细") or fields.get("费用明细")
     try:
         items = _table(table) if table else [fields]
     except (ValueError, TypeError, KeyError, AttributeError, SyntaxError, OverflowError, RecursionError, OSError):
@@ -110,13 +114,19 @@ def lines(approval, allocated=None):
         row = {str(k).strip(): v for k, v in row.items()}
         target = project if allocated is not None else pick(row, *PROJECT_FIELDS) or project
         keys = ("项目报销类型", "费用类型", "采购类别", "报销类型", "费用类别")
+        if template in (PURCHASE, PAYMENT):
+            keys += ("采购类型", "支出类型", "付款类别")
         label = pick(row, *keys) or pick(fields, *keys)
         if not label and allocated is not None:
             label = allocated.category
+        if not label and category(template, purpose) == "equipment":
+            label = purpose
         method = pick(row, "付款方式", "支付方式") or pick(fields, "付款方式", "支付方式")
         metric = category(template, label, method)
         raw = pick(row, "费用金额", "付款金额", "报销金额", "支付金额", "金额")
         day = pick(row, "发生时间", "费用日期", "发生日期", "付款日期", "支付日期", "报销日期", "日期")
+        if not day and table and metric == "equipment":
+            day = pick(fields, "付款日期", "支付日期", "费用日期", "发生日期", "日期")
         try:
             amount = Decimal(parse_money(unicodedata.normalize("NFKC", raw))) if raw else (
                 allocated.amount if allocated is not None and not table else None)
@@ -134,12 +144,15 @@ def lines(approval, allocated=None):
         yield target, metric, on, amount, label, sha256(identity.encode()).hexdigest()
 
 
-def choices(template, metric):
+def choices(template, metric, label=""):
     """A finance review may fill an empty type but cannot override a known mapping."""
     if metric:
         return [metric]
     if template == PURCHASE:
         return ["equipment"]
     if template == PAYMENT:
-        return ["other_cost", "courier", "project_expense"]
+        options = ["other_cost", "courier", "project_expense"]
+        if not label:
+            options.append("equipment")
+        return options
     return ["traffic", "meals", "courier", "entertainment", "project_expense", "tea_wine", "bonus"]
