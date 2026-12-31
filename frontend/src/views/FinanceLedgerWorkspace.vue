@@ -9,7 +9,7 @@
       <el-button v-if="isJournal" text @click="go('reconciliation')">流水核对与补录</el-button>
       <el-button v-if="activeLedger" text :icon="Connection" @click="openOrigins">数据来源</el-button>
       <el-button v-if="tabs.length" text :icon="Clock" @click="openHistory">导入记录</el-button>
-      <el-button v-if="activeLedger?.can_import" type="primary" :icon="Upload" @click="openImport">导入财务账表</el-button>
+      <el-button v-if="activeLedger?.can_import && !invoiceSource" type="primary" :icon="Upload" @click="openImport">导入财务账表</el-button>
     </PageHeader>
 
     <template v-if="activeLedger">
@@ -53,6 +53,11 @@
             :placeholder="searchLabels[activeKind]" aria-label="搜索台账"
             @change="search" @keyup.enter="search" />
           <el-checkbox v-if="showsExpense" v-model="filters.unassigned" @change="search">待归集支出</el-checkbox>
+          <button v-if="invoiceSource" class="invoice-origin" type="button" @click="openOrigins">
+            <span :class="{ warn: invoiceSource.stale || !invoiceSource.ready }"></span>
+            {{ invoiceSource.title }} · {{ !invoiceSource.ready ? '等待首次同步' : invoiceSource.stale ? '上次有效清单' : '企微原表' }}
+            <small v-if="invoiceSource.checked_at">最近核对 {{ datetime(invoiceSource.checked_at) }}</small>
+          </button>
         </div>
         <el-table :key="activeKind" :data="result.items" row-key="id" :row-class-name="rowClass" stripe @row-contextmenu="entryMenu">
           <el-table-column v-for="field in mainFields" :key="field.key" :label="field.label"
@@ -78,8 +83,8 @@
           <template #empty>
             <div class="ledger-empty">
               <el-icon><component :is="icons[activeKind]" /></el-icon>
-              <strong>{{ hasFilter ? '没有符合筛选条件的记录' : '暂无台账记录' }}</strong>
-              <el-button v-if="!hasFilter && activeLedger.can_import" link type="primary" @click="openImport">导入第一份账表</el-button>
+              <strong>{{ hasFilter ? '没有符合筛选条件的记录' : invoiceSource ? (invoiceSource.ready ? '原表暂无开票应收明细' : '等待企微原表同步') : '暂无台账记录' }}</strong>
+              <el-button v-if="!invoiceSource && !hasFilter && activeLedger.can_import" link type="primary" @click="openImport">导入第一份账表</el-button>
             </div>
           </template>
         </el-table>
@@ -102,7 +107,11 @@
             <p>{{ item.enabled ? `每 ${item.interval_minutes / 60} 小时检查` : '企微在线原表' }} · 最近检查 {{ datetime(item.checked_at) }}</p>
             <p v-if="item.last_error" class="jc-muted">{{ item.last_error }}。当前显示上次可用数据。</p>
             <template v-if="item.summary.counts">
-              <p>{{ item.summary.counts.sheets }} 张子表 · 上次原表版本新增 {{ item.summary.counts.new || 0 }} 笔</p>
+              <template v-if="invoiceSource">
+                <p>当前清单 {{ item.summary.counts.rows }} 笔 · 最近更新 {{ datetime(item.synced_at) }}</p>
+                <p class="jc-muted">仅显示企微原表中的开票应收明细。请在原表中维护增删和金额变更，历史导入记录与跟踪反馈继续保留。</p>
+              </template>
+              <p v-else>{{ item.summary.counts.sheets }} 张子表 · 上次原表版本新增 {{ item.summary.counts.new || 0 }} 笔</p>
               <details v-if="item.summary.issues?.length">
                 <summary>查看本次核对事项</summary>
                 <ul>
@@ -158,8 +167,8 @@
       </template>
       <template #workspace>
         <el-descriptions :column="2" border size="small">
-          <el-descriptions-item v-for="field in schema.invoice.fields" :key="field.key" :label="field.label">
-            {{ field.type === 'money' ? money(invoiceFeedback.values[field.key]) : invoiceFeedback.values[field.key] || '—' }}
+          <el-descriptions-item v-for="field in invoiceFields" :key="field.key" :label="field.label">
+            {{ field.type === 'money' ? exactAmount(invoiceFeedback.values[field.key]) : invoiceFeedback.values[field.key] || '—' }}
           </el-descriptions-item>
         </el-descriptions>
         <div class="ledger-source">
@@ -167,8 +176,10 @@
             <a :href="invoiceFeedback.source.online.url" target="_blank" rel="noopener noreferrer">{{ invoiceFeedback.source.online.title }}</a>
             · {{ invoiceFeedback.source.online.sheet }} · 第 {{ invoiceFeedback.source.online.row }} 行
           </span>
-          <b>导入来源</b><span>{{ invoiceFeedback.source.filename }} · {{ invoiceFeedback.source.sheet }} · 第 {{ invoiceFeedback.source.row }} 行</span>
-          <span>{{ datetime(invoiceFeedback.source.imported_at) }}</span>
+          <template v-if="!invoiceSource">
+            <b>导入来源</b><span>{{ invoiceFeedback.source.filename }} · {{ invoiceFeedback.source.sheet }} · 第 {{ invoiceFeedback.source.row }} 行</span>
+            <span>{{ datetime(invoiceFeedback.source.imported_at) }}</span>
+          </template>
         </div>
       </template>
     </RecordDetailDialog>
@@ -287,7 +298,12 @@ const showReconciliation = computed(() => isJournal.value
   ? route.query.ledger === 'reconciliation' || Boolean(route.query.new) || (!loadingSchema.value && !tabs.value.length)
   : !route.query.ledger && ['tab', 'contract_no', 'state', 'keyword', 'period'].some((key) => key in route.query))
 const tracksInvoices = computed(() => activeKind.value === 'invoice')
-const mainFields = computed(() => activeLedger.value.fields.filter(field => field.visible && (!tracksInvoices.value || field.key !== 'note')))
+const invoiceSource = computed(() => tracksInvoices.value ? result.value.invoice_source : null)
+const invoiceFields = computed(() => schema.value.invoice.fields.filter(field =>
+  !invoiceSource.value?.columns?.length || invoiceSource.value.columns.includes(field.key)))
+const mainFields = computed(() => invoiceSource.value ? invoiceFields.value :
+  activeLedger.value.fields.filter(field => field.visible && (!tracksInvoices.value || field.key !== 'note')))
+const exactAmount = v => money(v, Math.min(6, Math.max(2, String(v).split('.')[1]?.length || 0)))
 const importOpen = ref(false), importKind = ref(''), resumeId = ref(''), importedKind = ref(''), selected = ref(null)
 const invoiceFeedback = ref(null)
 const historyOpen = ref(false), historyLoading = ref(false), historyPage = ref(1)
@@ -420,7 +436,15 @@ async function loadEntries() {
       account: filters.account, keyword: filters.keyword,
       project: filters.unassigned ? 'unassigned' : '', direction: cashDirection.value || undefined, page: page.value,
     })
-    if (request === requestId) result.value = data
+    if (request !== requestId) return
+    if (data.invoice_source && !data.items.length && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(data.total / 30))
+      return loadEntries()
+    }
+    result.value = data
+    if (data.invoice_source && invoiceFeedback.value) {
+      invoiceFeedback.value = data.items.find(item => item.id === invoiceFeedback.value.id) || null
+    }
   } catch { /* API client reports the error. */ }
   finally { if (request === requestId) loadingEntries.value = false }
 }
@@ -550,6 +574,11 @@ async function saveRemoval() {
 .ledger-toolbar :is(.el-input, .el-select) { width: 220px; }
 .ledger-toolbar :deep(.el-date-editor) { width: 135px; }
 .ledger-toolbar .ledger-month { width: 95px; }
+.invoice-origin { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-left: auto; border: 0; background: none; color: var(--jc-ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+.invoice-origin:hover { color: var(--jc-brand); }
+.invoice-origin span { width: 7px; height: 7px; border-radius: 50%; background: #218061; }
+.invoice-origin span.warn { background: #b57617; }
+.invoice-origin small { font-size: 12px; color: var(--jc-ink-3); }
 .history-count { display: block; font-size: 12px; color: var(--jc-ink-3); }
 .ledger-sheet :deep(.el-table) { --el-table-header-bg-color: #eef2f9; --el-table-header-text-color: #37456a; }
 .ledger-sheet :deep(.el-table__cell) { padding: 9px 0; }

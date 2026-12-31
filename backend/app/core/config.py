@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     sports_after_sales_feed_key: SecretStr = SecretStr("")
     profit_feed_key: SecretStr = SecretStr("")
     profit_statement_key: SecretStr = SecretStr("")
+    invoice_register_key: SecretStr = SecretStr("")
     approval_reconcile_enabled: bool = True  # 企微审批接口未授权时可关闭兜底对账
     timezone: str = "Asia/Shanghai"
 

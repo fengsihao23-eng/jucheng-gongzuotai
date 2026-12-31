@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deletion import DeletionIn, verify_deletion
+from app.core.deletion import DeletionIn, NO_STORE, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
 from app.core.response import bad_request, ok
 from app.services import finance_ledger_fields as f, finance_ledger_sync as sync, finance_ledgers as service
@@ -69,6 +69,12 @@ def schema(p: PrincipalDep):
                "can_allocate": p.can("expense:allocate") and f.can_read(p, "bank_expense")})
 
 
+@router.get("/invoice-feed", include_in_schema=False)
+def invoice_feed(request: Request, db: DB):
+    from app.services import invoice_register
+    return ok(invoice_register.feed(db, request.headers.get("X-Invoice-Register-Key", "")), headers=NO_STORE)
+
+
 @router.get("/sources")
 def sources(kind: Kind, p: PrincipalDep, db: DB):
     service.require_access(p, kind)
@@ -82,7 +88,8 @@ def entries(kind: Kind, p: PrincipalDep, db: DB, period: str = Query("", pattern
     service.require_access(p, kind)
     if direction and kind != "cash_journal":
         raise bad_request("收支方向筛选适用于现金日记账")
-    return ok(service.list_entries(db, p, kind, period, account, keyword.strip(), project, page, size, direction))
+    return ok(service.list_entries(db, p, kind, period, account, keyword.strip(), project, page, size, direction),
+              headers=NO_STORE)
 
 
 @router.delete("/entries/{ident}")

@@ -250,17 +250,21 @@ def resolve(db, p, kind, ref, *, lock=False):
     if kind in {"workbook-contracts", "workbook-collections", "workbook-opportunities", "workbook-tender", sporadic_workbook.KIND}:
         return workbook_record(db, p, kind, ref)
     if kind == finance_ledgers.INVOICE_FOLLOWUP_KIND:
+        from app.services import invoice_register
         finance_ledgers.require_access(p, "invoice")
-        entry = m.FinLedgerEntry
-        query = select(entry).where(entry.id == number(ident), entry.kind == "invoice", entry.deleted_at.is_(None))
-        if lock:
-            query = query.with_for_update().execution_options(populate_existing=True)
-        row = db.scalar(query)
-        if row is None:
-            raise not_found("开票台账记录")
-        values = row.values
+        values = invoice_register.find(db, ident, lock=lock)
+        if values is None:
+            entry = m.FinLedgerEntry
+            query = select(entry).where(entry.id == number(ident), entry.kind == "invoice", entry.deleted_at.is_(None))
+            if lock:
+                query = query.with_for_update().execution_options(populate_existing=True)
+            row = db.scalar(query)
+            if row is None:
+                raise not_found("开票台账记录")
+            values = row.values
+            ident = str(row.id)
         fields = [("客户", "customer"), ("开票日期", "date"), ("借方（元）", "net")]
-        return Record(kind, str(row.id), "开票台账跟踪反馈", values.get("project") or values["customer"], "开票回款",
+        return Record(kind, ident, "开票台账跟踪反馈", values.get("project") or values["customer"] or "开票明细", "开票回款",
                       writer=can_import_ledger(p, "invoice"), path="/receivables?ledger=invoice",
                       context=values.get("note") or "",
                       facts=[{"label": label, "value": values[key]} for label, key in fields if values.get(key)])

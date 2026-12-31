@@ -169,7 +169,7 @@ def parse_date(text):
     return date(*map(int, match.groups()))
 
 
-def parse_money(text):
+def parse_money(text, *, source_precision=False):
     text = re.sub(r"(?i)人民币|CNY|RMB|[¥元\s]", "", text)
     if text.startswith("(") and text.endswith(")"):
         text = "-" + text[1:-1]
@@ -182,6 +182,9 @@ def parse_money(text):
     if rounded.copy_abs() >= MONEY_LIMIT:
         raise ValueError("金额须小于一万亿元")
     if abs(amount - rounded) > MONEY_TAIL_TOLERANCE:
+        # Online receivables can contain a fractional cent. Preserve it only for the live view.
+        if source_precision:
+            return format(amount, "f")
         raise ValueError("金额须精确到分，请核对原表小数")
     return format(rounded if rounded else ZERO, "f")
 

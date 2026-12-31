@@ -12,6 +12,7 @@ from app.core.timeutil import utcnow
 from app.models import FinLedgerEntry, FinLedgerImport, FinLedgerOnlineSource
 from app.services import finance_ledger_fields as fields
 from app.services import finance_ledger_online as online, finance_ledgers as ledger
+from app.services import invoice_register
 
 log = logging.getLogger(__name__)
 JOB = "finance_ledger_wecom_sync"
@@ -178,6 +179,8 @@ def prepare(db, source, tabs, *, bank_projects=None):
 
 def publish(db, source, version, tabs, *, first=False):
     ledger.lock_ledger(db)
+    # Respect the historical posting rules independently of the current receivables view.
+    current = invoice_register.parse(source, tabs) if source.kind == "invoice" else None
     bank_projects = {} if source.kind == "bank_receipt" else None
     additions, summary = prepare(db, source, tabs, bank_projects=bank_projects)
     counts = summary["counts"]
@@ -200,12 +203,15 @@ def publish(db, source, version, tabs, *, first=False):
                                      "title": source.title, "url": source_url(source)}
             db.add(entry)
 
+    if current is not None:
+        db.flush()
+        summary = invoice_register.snapshot(db, source, *current)
     source.checked_at = source.synced_at = utcnow()
     source.source_version, source.last_error = version, None
     source.summary = {**summary, "bank_projects": bank_projects} if bank_projects is not None else summary
     log_op(db, source.reader_id, "finance_ledger.online_sync", "fin_ledger_online_source", source.id,
            after={"version": version, **counts})
-    return summary
+    return public_summary(source)
 
 
 def refresh(db, ident):
@@ -213,15 +219,26 @@ def refresh(db, ident):
     if not source or not source.enabled:
         return {}
     previous = source.source_version
+    if source.kind == "invoice" and source.config.get("invoice_replica"):
+        return invoice_register.pull(db, source)
     # Existing installations also need the latest labels when the document
     # revision has not changed since the last accounting sync.
     backfill = bool(previous and source.kind == "bank_receipt" and "bank_projects" not in source.summary)
-    version, tabs = online.read(db, source, force=backfill)
+    invoice_backfill = source.kind == "invoice" and previous and invoice_register.VIEW not in (source.summary or {})
+    version, tabs = online.read(db, source, force=bool(backfill or invoice_backfill))
     db.refresh(source, with_for_update=True)
     if not source.enabled or source.source_version != previous:
         db.rollback()
         return {}
-    if tabs is not None and backfill and version == previous:
+    if tabs is not None and invoice_backfill and version == previous:
+        ledger.lock_ledger(db)
+        source.summary = invoice_register.snapshot(db, source, *invoice_register.parse(source, tabs))
+        source.checked_at = source.synced_at = utcnow()
+        source.last_error = None
+        summary = public_summary(source)
+        log_op(db, None, "finance_ledger.invoice_view", "fin_ledger_online_source", source.id,
+               after={"version": version, **summary["counts"]})
+    elif tabs is not None and backfill and version == previous:
         ledger.lock_ledger(db)
         projects = {}
         prepare(db, source, tabs, bank_projects=projects)
@@ -264,7 +281,8 @@ def scheduled(db, source_id=None):
 
 
 def public_summary(source):
-    return {key: value for key, value in source.summary.items() if key != "bank_projects"}
+    return {key: value for key, value in (source.summary or {}).items()
+            if key not in {"bank_projects", invoice_register.VIEW}}
 
 
 def source_views(db, kind):

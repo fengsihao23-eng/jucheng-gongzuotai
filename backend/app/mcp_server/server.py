@@ -717,7 +717,7 @@ def t_jc_finance_ledger_summary(db, p, period: str | None = None):
     from sqlalchemy import func
     from app.core.timeutil import month_range, today
     from app.models import FinLedgerEntry, FinVoucher, SyncLemonBatch
-    from app.services import collection_service, finance_ledger_fields as flf
+    from app.services import collection_service, finance_ledger_fields as flf, invoice_register
 
     has_fin_data = p.has_menu("finance_data")
     has_collections = p.has_menu("collections")
@@ -770,6 +770,13 @@ def t_jc_finance_ledger_summary(db, p, period: str | None = None):
         total_inflow = Decimal("0")
         total_outflow = Decimal("0")
         for kind in readable_kinds:
+            if kind == "invoice" and (bound := invoice_register.sources(db)):
+                current = invoice_register.listing(db, bound, per, "", "", "", 1, 0)
+                amount = current["totals"]["inflow"]
+                ledgers[kind] = {"label": flf.LEDGERS[kind].label, "count": current["total"],
+                                 "inflow": amount, "outflow": Decimal("0")}
+                total_inflow += amount
+                continue
             cnt, inflow, outflow = db.execute(
                 select(
                     func.count(FinLedgerEntry.id),

@@ -13,6 +13,115 @@ from conftest import data, deletion_body
 from test_finance_ledgers import API, confirm, show, upload, workbook
 
 BANK_COLUMNS = ["序号", "收款日期", "收款银行", "汇款公司", "收入金额", "摘要", "项目"]
+INVOICE_COLUMNS = ["开票日期", "开票单位", "客户", "项目名称", "借方", "备注"]
+
+
+def test_invoice_view_replaces_entire_sheet_preserves_postings_and_feedback(db, client, login, monkeypatch):
+    from uuid import uuid4
+    from app.models import FinLedgerEntry
+    from app.services import invoice_register as current
+    finance = login("chenjing")
+    user = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
+    name = "动态应收清单.xlsx"
+    sheet = "已开票应收"
+    original = ["2026-03-04", "甲方", "清单客户甲", "项目A", "120.00", "发票备注"]
+    paid = ["2025-02-05", "甲方", "已收款旧客户", "项目B", "91.00", ""]
+    import_legacy(client, finance, name, "invoice", {sheet: [INVOICE_COLUMNS, original, paid]})
+    import_legacy(client, finance, "不应进入清单.xlsx", "invoice", {sheet: [
+        INVOICE_COLUMNS, ["2026-01-01", "甲方", "局部粘贴", "项目C", "545.00"]]})
+    query = lambda **kw: show(client, finance, "invoice", **kw)
+    ident = query(keyword="清单客户甲")["items"][0]["id"]
+    old_id = query(keyword="已收款旧客户")["items"][0]["id"]
+    feedback = f"/api/v1/record-followups/finance-ledger-invoice/{ident}"
+    data(client.post(feedback, headers=finance, json={"action": "progress", "status": "doing", "content": "已复核",
+        "client_id": str(uuid4()), "expected_progress": data(client.get(feedback, headers=finance))["progress_revision"]}))
+    source = configured(db, name, "invoice", user)
+    source.config = {"tabs":[sheet]}
+    source.source_version = "110"
+    db.commit()
+    other = ["2026-02-02", "乙方", "精度客户", "项目D", 37.708, ""]
+    version = "110"
+    rows = [INVOICE_COLUMNS, ["科目编码","","科目名称"], ["","","应收账款合计","",157.708], other, original, ["",""," "]]
+    def read(db, row, force=False):
+        return version, [tab(sheet, rows)] if force or row.source_version != version else None
+    monkeypatch.setattr(online, "read", read)
+    try:
+        sync.refresh(db, source.id)
+        result = query()
+        assert result["total"] == 2 and result["totals"]["inflow"] == "157.71"
+        assert result["items"][0]["values"]["net"] == "37.708"
+        assert result["items"][1]["latest_feedback"]["content"] == "已复核"
+        assert all(not i["can_delete"] for i in result["items"])
+        assert query(keyword="局部粘贴")["total"] == query(period="2025")["total"] == 0
+        assert query(period="2026-02", size=1)["totals"]["inflow"] == "37.71"
+        assert client.get(f"/api/v1/record-followups/finance-ledger-invoice/{old_id}", headers=finance).status_code == 404
+        assert client.get(f"/api/v1/record-followups/finance-ledger-invoice/{result['items'][0]['id']}", headers=finance).status_code == 200
+        assert client.get(f"{API}/entries/invoice", headers=login("xiekai")).status_code == 403
+        origins = data(client.get(f"{API}/sources", params={"kind":"invoice"}, headers=finance))
+        assert not origins["imports"] and current.VIEW not in origins["online"][0]["summary"]
+        version, rows = "111", [INVOICE_COLUMNS, [*original[:4], 100, "最新备注"], other, other]
+        sync.refresh(db, source.id)
+        changed = query()
+        assert changed["total"] == 3 and changed["totals"]["inflow"] == "175.42"
+        assert len({item["id"] for item in changed["items"]}) == 3
+        assert changed["items"][0]["id"] == ident and changed["items"][0]["latest_feedback"]["content"] == "已复核"
+        assert query(keyword="最新备注")["total"] == 1 and query(size=1, page=2)["total"] == 3
+        assert db.get(FinLedgerEntry, ident).inflow == 120 and db.get(FinLedgerEntry, old_id).deleted_at is None
+        version, rows = "112", [INVOICE_COLUMNS, [*original[:4], "#VALUE!"]]
+        assert sync.scheduled(db, source.id)["status"] == "failed"
+        assert query()["total"] == 3 and query()["invoice_source"]["stale"]
+        version, rows = "113", [INVOICE_COLUMNS, ["","","应收账款合计","",0]]
+        sync.refresh(db, source.id)
+        assert not query()["items"] and query()["totals"]["inflow"] == "0.00"
+        assert client.get(feedback, headers=finance).status_code == 404
+    finally:
+        db.rollback()
+        db.delete(source)
+        db.commit()
+
+
+def test_invoice_replica_reads_only_the_verified_current_rows(db, client, login, monkeypatch):
+    from pydantic import SecretStr
+    from app.core.config import settings
+    from app.core.timeutil import utcnow
+    from app.services import invoice_register as current
+    user = db.scalar(select(SysUser.id).where(SysUser.wecom_userid == "chenjing"))
+    source = configured(db, "仅核对.xlsx", "invoice", user)
+    sheet = "应收清单"
+    source.config = {"tabs":[sheet]}
+    source.source_version = "123"
+    source.checked_at = utcnow()
+    source.summary = current.snapshot(db, source, *current.parse(source, [tab(sheet, [
+        INVOICE_COLUMNS, ["2026-01-15", "单位", "应收客户", "应收项目", 0.405, "往来"]])]))
+    db.commit()
+    key = "invoice-tests" * 4
+    headers = {"X-Invoice-Register-Key":key}
+    monkeypatch.setattr(settings, "invoice_register_key", SecretStr(key))
+    try:
+        assert client.get(API + "/invoice-feed", headers=login("admin")).status_code == 403
+        payload = data(client.get(API + "/invoice-feed", headers=headers))
+        assert len(payload["rows"]) == 1 and "id" not in payload["rows"][0] and "binding_id" not in payload
+        monkeypatch.setattr(settings, "scheduler_sync_only", True)
+        assert client.get(API + "/invoice-feed", headers=headers).status_code == 403
+        source.config = {**source.config, "invoice_replica":True}
+        source.source_version, source.summary = None, {}
+        db.commit()
+        monkeypatch.setattr(current, "fetch", lambda: deepcopy(payload))
+        assert sync.refresh(db, source.id)["counts"]["rows"] == 1
+        assert not sync.refresh(db, source.id)
+        page = show(client, login("chenjing"), "invoice")
+        assert page["total"] == 1 and page["totals"]["inflow"] == "0.41"
+        payload["version"] = "122"
+        payload["rows"] = []
+        assert sync.scheduled(db, source.id)["status"] == "failed"
+        assert show(client, login("chenjing"), "invoice")["total"] == 1
+        payload["version"] = "124"
+        assert sync.refresh(db, source.id)["counts"]["rows"] == 0
+        assert show(client, login("chenjing"), "invoice")["total"] == 0
+    finally:
+        db.rollback()
+        db.delete(source)
+        db.commit()
 
 
 def tab(name, rows, ident=None):

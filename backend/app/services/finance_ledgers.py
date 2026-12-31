@@ -355,6 +355,10 @@ def entry_row(row, batch, principal):
 
 
 def import_origins(db, kind):
+    if kind == "invoice":
+        from app.services import invoice_register
+        if invoice_register.sources(db):
+            return []
     m, batch = FinLedgerEntry, FinLedgerImport
     count = func.count(m.id).label("rows")
     stmt = (select(batch.filename, count, func.max(m.created_at))
@@ -366,6 +370,10 @@ def import_origins(db, kind):
 
 
 def list_entries(db, principal, kind, period, account, keyword, project, page, size, direction=None):
+    if kind == "invoice":
+        from app.services import invoice_register
+        if bound := invoice_register.sources(db):
+            return invoice_register.listing(db, bound, period, account, keyword, project, page, size)
     m, batch = FinLedgerEntry, FinLedgerImport
     base = [m.kind == kind, m.deleted_at.is_(None)]
     filters = [*base]
@@ -392,18 +400,22 @@ def list_entries(db, principal, kind, period, account, keyword, project, page, s
                       .order_by(*order).offset((page - 1) * size).limit(size))
     items = [entry_row(r, b, principal) for r, b in rows]
     if kind == "invoice":
-        from app.services.record_followup_targets import record_key
-        from app.services.record_followups import latest_progress_by_key
-
-        keys = {item["id"]: record_key(str(item["id"])) for item in items}
-        latest = latest_progress_by_key(db, INVOICE_FOLLOWUP_KIND, keys.values())
-        for item in items:
-            progress = latest.get(keys[item["id"]])
-            item["latest_feedback"] = {"created_at": progress.created_at, "content": progress.content} if progress else None
+        attach_invoice_feedback(db, items)
     return page_data(items, total, page, size, totals={
         "inflow": (inflow or f.ZERO) if direction != "expense" else f.ZERO,
         "outflow": (outflow or f.ZERO) if direction != "income" else f.ZERO, "fee": fee or f.ZERO},
         accounts=list(db.scalars(select(m.account).where(*base, m.account.is_not(None)).distinct().order_by(m.account).limit(300))))
+
+
+def attach_invoice_feedback(db, items):
+    from app.services.record_followup_targets import record_key
+    from app.services.record_followups import latest_progress_by_key
+
+    keys = {item["id"]: record_key(str(item["id"])) for item in items}
+    latest = latest_progress_by_key(db, INVOICE_FOLLOWUP_KIND, keys.values())
+    for item in items:
+        progress = latest.get(keys[item["id"]])
+        item["latest_feedback"] = {"created_at": progress.created_at, "content": progress.content} if progress else None
 
 
 def assign_project(db, principal, ident, project, ip):
@@ -432,6 +444,10 @@ def delete_entry(db, principal, ident, reason, ip):
     row, batch = found
     if not can_remove(principal, row.kind, batch.owner_id):
         raise forbidden("没有此笔台账记录的删除权限")
+    if row.kind == "invoice":
+        from app.services import invoice_register
+        if invoice_register.sources(db):
+            raise conflict("开票台账随企微原表更新，请在原表维护明细")
     if row.deleted_at is not None:
         return {"removed": 0}
     row.deleted_at, row.deleted_by, row.delete_reason = utcnow(), principal.id, reason or None

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app import models as m
 from app.core.deps import owner_scope
 from app.core.timeutil import today
-from app.services import expense_service, finance_ledger_fields as fields
+from app.services import expense_service, finance_ledger_fields as fields, invoice_register
 from .base import Edge, Target
 from .finance import contract_target, digest, group, project_target, text
 
@@ -191,6 +191,11 @@ class Ledger:
                            [], digest(s.source_version, summary, s.last_error), native=True,
                            reviewer=bool(ctx.p and fields.can_import(ctx.p, s.kind)), kind="来源校验")
         rows = []
+        if ("invoice" in kinds and (bound := invoice_register.sources(ctx.db))
+                and all(invoice_register.VIEW in (s.summary or {}) for s in bound)):
+            kinds.discard("invoice")
+            verified = [s for s in bound if s.enabled and not s.last_error]
+            rows.extend(r for r in invoice_register.current_entries(verified) if r.ledger_date <= today())
         batches = defaultdict(list)
         imported = m.FinLedgerImport
         q = select(entry, imported.filename, imported.result["selection"]).join(
