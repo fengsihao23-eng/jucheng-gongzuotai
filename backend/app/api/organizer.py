@@ -6,11 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import Principal, get_principal
+from app.core.deps import Principal, get_principal, require_section
 from app.core.response import ok
 from app.services.organizer import engine
 
-router = APIRouter(prefix="/organizer", tags=["小聚整理"])
+router = APIRouter(prefix="/organizer", tags=["小聚整理"],
+                   dependencies=[Depends(require_section("workspace", "organizer"))])
 USER = Depends(get_principal)
 DB = Depends(get_db)
 PRIVATE = {"Cache-Control": "private, no-store"}

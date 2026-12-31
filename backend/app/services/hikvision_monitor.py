@@ -31,6 +31,8 @@ def can_manage(db, p):
 
 
 def require_view(db, p):
+    if not p.has_section("technical_orders", "hikvision"):
+        raise forbidden("当前账号无权查看一键报警无人值守")
     if not (can_manage(db, p) or can_view_team(p) or p.can("technical_orders:department")
             or db.get(HikvisionParticipant, p.id)):
         raise forbidden("仅项目参与人和技术部工单管理人员可查看海康巡检")
@@ -51,7 +53,7 @@ def _notify_eligible(user: SysUser) -> bool:
 
 
 def _eligible_user(user):
-    return _notify_eligible(user) and build_principal(user).has_menu("technical_orders")
+    return _notify_eligible(user) and build_principal(user).has_section("technical_orders", "hikvision")
 
 
 def eligible_notice(db, user, row):

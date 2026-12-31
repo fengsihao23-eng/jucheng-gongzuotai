@@ -60,7 +60,8 @@ const auth = useAuth()
 const nav = ref(null)
 const query = ref('')
 const visibleChildren = (m) => m.children.filter(c =>
-  c.alarm ? Boolean(props.alarmEntry?.accessible && props.alarmEntry?.project_id) : auth.hasMenu(c.key))
+  c.alarm ? Boolean(props.alarmEntry?.accessible && props.alarmEntry?.project_id)
+    : c.section ? auth.hasSection(c.key, c.section) : auth.hasMenu(c.key))
 
 function hasAccess(key) {
   if (key === 'general_projects') return auth.canAccessGeneralProjects
@@ -72,8 +73,10 @@ function hasAccess(key) {
 const groups = computed(() => MENU_GROUPS.map(group => ({
   ...group,
   items: group.items
-    .filter(item => !item.permissionOnly && canSeeMenu(item, hasAccess, auth.profile?.is_admin))
-    .map(item => item.children ? { ...item, children: visibleChildren(item) } : item),
+    .filter(item => !item.permissionOnly && canSeeMenu(item, hasAccess, auth.profile?.is_admin, auth.hasSection))
+    .map(item => item.children ? { ...item, children: visibleChildren(item),
+      path: !item.section || auth.hasSection(item.key, item.section) ? item.path : null } : item)
+    .filter(item => item.path || item.children?.length),
 })).filter(group => group.items.length))
 const isAlarmActive = computed(() => route.name === 'operation-detail' && route.query.tab === 'arrears')
 const isActive = (m) => {

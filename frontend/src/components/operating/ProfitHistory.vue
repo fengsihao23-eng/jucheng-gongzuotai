@@ -27,9 +27,9 @@
       <el-table-column :label="archivedView ? '归档时间' : '删除时间'" width="147">
         <template #default="{ row }">{{ datetime(row.position_at) }}</template>
       </el-table-column>
-      <el-table-column v-if="canManage || archivedView" label="操作" :width="archivedView && canManage ? 165 : 95" fixed="right">
+      <el-table-column v-if="canManage || (archivedView && canReport)" label="操作" :width="archivedView && canManage ? 165 : 95" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="archivedView" link type="primary" @click.stop="emit('operating', row)">经营报表</el-button>
+          <el-button v-if="archivedView && canReport" link type="primary" @click.stop="emit('operating', row)">经营报表</el-button>
           <el-button v-if="canManage" link type="primary" @click.stop="emit('restore', row)">恢复</el-button>
         </template>
       </el-table-column>
@@ -38,9 +38,12 @@
 </template>
 <script setup>
 import { computed, ref } from 'vue'
+import { useAuth } from '@/store/auth'
 import { BUSINESS_LINES, datetime, money, percent } from '@/utils/format'
 import ProjectReportSources from '@/components/ProjectReportSources.vue'
 const props = defineProps({ archived: Array, removed: Array, canManage: Boolean })
+const auth = useAuth()
+const canReport = computed(() => auth.hasSection('profit', 'operating'))
 const emit = defineEmits(['detail', 'operating', 'restore'])
 const columns = { income: '累计收入', cost: '累计成本', cost_payable: '含待支付', gross_profit: '毛利' }
 const view = ref(props.archived.length ? 'archived' : 'sources'), query = ref('')

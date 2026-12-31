@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.assistant import assistant_access
 from app.core.audit import log_op
 from app.core.db import get_db
-from app.core.deps import Principal, client_ip, get_principal
+from app.core.deps import Principal, client_ip, get_principal, require_section
 from app.core.response import ok
 from app.services import xiaoju_personas, xiaoju_proactive
 
@@ -25,7 +25,7 @@ personas_router = APIRouter(
 proactive_router = APIRouter(
     prefix="/assistant/proactive",
     tags=["小聚主动早报"],
-    dependencies=[Depends(assistant_access)],
+    dependencies=[Depends(assistant_access), Depends(require_section("workspace", "xiaoju_governance"))],
 )
 
 

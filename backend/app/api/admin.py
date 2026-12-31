@@ -198,7 +198,7 @@ def roles(source: AccountSource = "", p: Principal = Admin, db: Session = Depend
         eff = {**d, **(override or {})}
         out.append({"code": code, "name": d["name"], "dept": d["dept"], "menus": eff["menus"], "buttons": eff["buttons"],
                     "data_scope": eff["data_scope"], "portal": eff["portal"], "users": counts.get(code, 0),
-                    "customized": bool(override), "revision": personal.role_revision(code, override)})
+                    "sections": eff.get("sections"), "customized": bool(override), "revision": personal.role_revision(code, override)})
     return ok({"roles": out, "menus": MENUS, "buttons": personal.options(db),
                "permission_groups": permission_groups(MENUS, personal.options(db)),
                "public_menus": PUBLIC_MENUS, "departments": departments, "unassigned_defaults": ROLE_DEFS["EMP"],
@@ -251,6 +251,16 @@ def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depe
         access_notes.append("当前账号无法查看和使用工作台；请单独配置权限并开启工作台使用权限。")
     if xiaoju_enabled:
         access_notes.append("小聚已启用，按本账号的业务权限办理。")
+    if active and target.has_section("technical_orders", "hikvision"):
+        from app.services import hikvision_monitor
+        try:
+            hikvision_monitor.require_view(db, target)
+        except BizError:
+            access_notes.append("一键报警无人值守已勾选，查看数据还需巡检参与人或工单管理资格。")
+    if active and target.has_section("profit", "review") and not (target.can("cost:write") or target.can("tax:upload")):
+        access_notes.append("财务核对已勾选，还需授权登记项目成本或上传税务资料，才能核对相应科目。")
+    if active and target.has_section("profit", "position") and not (target.has_section("profit", "history") and target.can("cost:write")):
+        access_notes.append("利润表归档、删除与恢复还需历史项目报表和登记项目成本权限。")
     if active and target.has_menu("operations") and "operations" not in runtime["menus"]:
         access_notes.append("尚未加入运营项目，侧栏暂时隐藏运营入口。可在个人权限中明确勾选该菜单。")
     if active and ops.can_manage_all(target) and target.sections is not None and "operations" in target.sections:
@@ -298,6 +308,7 @@ class RolePermIn(BaseModel):
     buttons: list[str] = Field(max_length=200)
     data_scope: str
     expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    sections: dict[str, list[str]] | None = None
 
 
 @router.put("/roles/{code}")
@@ -322,6 +333,14 @@ def update_role(code: str, body: RolePermIn, request: Request, p: Principal = Ad
         raise bad_request("系统管理入口仅可通过系统管理授权角色开通")
     updated = {**(role.permissions or {}), "menus": sorted(set(body.menus)),
                "buttons": sorted(set(body.buttons)), "data_scope": body.data_scope}
+    if "sections" in body.model_fields_set:
+        if code == "ADMIN-01" and body.sections:
+            raise bad_request("平台管理员保留完整功能权限")
+        limits = personal.normalize_sections(body.sections, updated["menus"])
+        if limits:
+            updated["sections"] = limits
+        else:
+            updated.pop("sections", None)
     log_op(db, p.id, "role.update", "role", code, role.permissions, updated, client_ip(request))
     role.permissions = updated
     db.commit()

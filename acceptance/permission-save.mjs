@@ -54,7 +54,7 @@ try {
       response.request().method() === 'PUT' && response.status() === 200)
     await verification.getByRole('button', { name: '核验并保存' }).click()
     await saved
-    await card().getByRole('status').getByText('已保存 ' + member.name + ' 的权限', { exact: true }).waitFor()
+    await card().getByRole('status').getByText('已保存 ' + member.name + ' 的权限，账号页面将在 15 秒内同步', { exact: true }).waitFor()
     assert.equal(await card().getByRole('button', { name: '保存此人权限' }).isDisabled(), false)
     const actual = await call('admin', 'GET', path + '/effective-permissions')
     assert.ok(!actual.individual_permissions.menus.includes('flows'))
@@ -101,7 +101,7 @@ try {
       response.request().method() === 'PUT' && response.status() === 200)
     await card().getByRole('button', { name: '保存此人权限' }).click()
     await saved
-    await card().getByRole('status').getByText('已保存 ' + member.name + ' 的权限', { exact: true }).waitFor()
+    await card().getByRole('status').getByText('已保存 ' + member.name + ' 的权限，账号页面将在 15 秒内同步', { exact: true }).waitFor()
     await page.unroute('**/api/v1' + path + '/permissions')
     assert.ok((await call('admin', 'GET', path + '/effective-permissions')).individual_permissions.menus.includes('opportunities'))
   })

@@ -55,7 +55,9 @@ def _principal(db, user_id):
 def modules_for(db, p):
     xiaoju_access.require_access(p)
     keys = {page["key"] for page in xiaoju_access.pages(db, p)}
-    keys.update({"account", "notifications", "record_followups", "xiaoju", "wecom_sync"})
+    keys.update({"account", "notifications", "record_followups", "xiaoju"})
+    if p.has_section("workspace", "wecom_sync"):
+        keys.add("wecom_sync")
     if p.has_menu("admin"):
         keys.add("wecom_api")
     return {k: label for k, label in LABELS.items() if k in keys}

@@ -9,6 +9,7 @@ from app.core.db import get_db
 from app.core.permissions import (MENUS, PROJECT_MENUS, PUBLIC_MENUS, RECORD_DELETE_BUTTON, ROLE_DEFS, STARTER_ROLE,
                                   SYSTEM_MANAGEMENT_ROLE, TECHNICAL_DEPARTMENT)
 from app.core.response import BizError, forbidden
+from app.core.permission_catalog import PRIMARY_SECTIONS, combined_sections
 from app.core.security import decode_jwt, password_version
 from app.models import SysUser
 
@@ -70,10 +71,17 @@ class Principal:
     def has_menu(self, menu: str) -> bool:
         if menu == "admin":
             return self.is_system_manager
-        return self.workbench_enabled and menu in self.menus
+        if not self.workbench_enabled or menu not in self.menus:
+            return False
+        # 原工单接口、工具和记录级检查只对应工单本身，不能随独立子页一起放开。
+        return (menu not in PRIMARY_SECTIONS or not self.sections or menu not in self.sections
+                or PRIMARY_SECTIONS[menu] in self.sections[menu])
 
     def has_section(self, menu: str, section: str) -> bool:
-        return self.has_menu(menu) and (self.sections is None or menu not in self.sections or section in self.sections[menu])
+        parent = self.workbench_enabled and (menu == "workspace" or menu in self.menus)
+        if menu == "admin":
+            parent = self.is_system_manager
+        return parent and (self.sections is None or menu not in self.sections or section in self.sections[menu])
 
 
 def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
@@ -81,6 +89,7 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
     starter = STARTER_ROLE in codes
     menus, buttons, scope, portal = (set() if starter else set(PUBLIC_MENUS)), set(), "self", "employee"
     best_portal_rank = -1
+    rules = []
     for code in codes:
         perm = ROLE_DEFS.get(code)
         role = next((r for r in user.roles if r.role_code == code), None)
@@ -88,6 +97,7 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
             perm = {**(perm or {}), **role.permissions}
         if not perm:
             continue
+        rules.append(perm)
         menus.update(perm.get("menus", []))
         buttons.update(perm.get("buttons", []))
         if _SCOPE_ORDER[perm.get("data_scope", "self")] > _SCOPE_ORDER[scope]:
@@ -95,7 +105,7 @@ def build_principal(user: SysUser, *, inherit_only: bool = False) -> Principal:
         rank = list(ROLE_DEFS).index(code) if code in ROLE_DEFS else 99
         if best_portal_rank == -1 or rank < best_portal_rank:
             best_portal_rank, portal = rank, perm.get("portal", portal)
-    sections = None
+    sections = combined_sections(rules) if "ADMIN-01" not in codes else None
     individual = user.permission_override if not inherit_only and "ADMIN-01" not in codes else None
     if not starter and user.department and user.department.name == TECHNICAL_DEPARTMENT:
         menus.add("technical_orders")
@@ -170,6 +180,16 @@ def require_menu(*menus: str):
         if not any(p.has_menu(m) for m in menus):
             raise forbidden()
         return p
+    return dep
+
+
+def require_section(menu: str, *sections: str):
+    """分项在页面、业务接口和小聚目录使用同一判断。"""
+    def dep(p: Principal = Depends(get_principal)) -> Principal:
+        if not any(p.has_section(menu, key) for key in sections):
+            raise forbidden("当前账号未开通此功能")
+        return p
+    dep.section_grant = (menu, sections)
     return dep
 
 

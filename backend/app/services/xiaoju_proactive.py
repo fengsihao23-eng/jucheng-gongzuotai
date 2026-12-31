@@ -974,7 +974,7 @@ def run_scheduled_proactive_dispatch(
                 skipped += 1
                 continue
             principal = build_principal(user)
-            if not xiaoju_access.can_access(principal):
+            if not xiaoju_access.can_access(principal) or not principal.has_section("workspace", "xiaoju_governance"):
                 skipped += 1
                 continue
             if not sub.channel_workbench and not sub.channel_wecom:

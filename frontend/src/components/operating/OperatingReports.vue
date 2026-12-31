@@ -1,11 +1,11 @@
 <template>
-  <section class="operating-bar mt-16">
+  <section v-if="canReport || canManage || canReview" class="operating-bar mt-16">
     <div class="bar-title"><b>项目经营报表</b><span>按月查看收款、成本、费用和利润</span></div>
     <div class="tools">
-      <el-button type="primary" :icon="DataAnalysis" @click="open('card')">生成经营报表</el-button>
-      <el-button @click="open('manage')">数据管理</el-button>
+      <el-button v-if="canReport" type="primary" :icon="DataAnalysis" @click="open('card')">生成经营报表</el-button>
+      <el-button v-if="canManage" @click="open('manage')">数据管理</el-button>
       <el-button v-if="canReview" :icon="Checked" @click="open('review')">财务核对</el-button>
-      <el-button link type="primary" @click="open('source')">数据来源说明</el-button>
+      <el-button v-if="canReport" link type="primary" @click="open('source')">数据来源说明</el-button>
     </div>
   </section>
   <el-dialog v-model="visible" title="项目经营报表" width="min(1680px, 97vw)" top="3vh" append-to-body
@@ -26,10 +26,10 @@
         <el-button v-if="tab === 'card' && report" :icon="Download" @click="card?.save()">保存卡片图片</el-button>
       </div>
       <el-tabs :model-value="tab" :before-leave="() => !busy && !dirty" @update:model-value="switchTab">
-        <el-tab-pane label="经营分析表" name="card" />
-        <el-tab-pane label="数据管理" name="manage" />
+        <el-tab-pane v-if="canReport" label="经营分析表" name="card" />
+        <el-tab-pane v-if="canManage" label="数据管理" name="manage" />
         <el-tab-pane v-if="canReview" label="财务核对" name="review" />
-        <el-tab-pane label="数据来源说明" name="source" />
+        <el-tab-pane v-if="canReport" label="数据来源说明" name="source" />
       </el-tabs>
       <div v-loading="loading" class="content">
         <el-empty v-if="error" :description="error"><el-button @click="open(tab)">重试</el-button></el-empty>
@@ -104,7 +104,9 @@ import FinanceReview from './FinanceReview.vue'
 import { ElMessageBox } from 'element-plus'
 
 const auth = useAuth()
-const canReview = computed(() => auth.can('cost:write') || auth.can('tax:upload'))
+const canReport = computed(() => auth.hasSection('profit', 'operating'))
+const canManage = computed(() => auth.hasSection('profit', 'management'))
+const canReview = computed(() => auth.hasSection('profit', 'review') && (auth.can('cost:write') || auth.can('tax:upload')))
 const url = '/reports/profit/operating'
 const visible = ref(false), busy = ref(false), loading = ref(false), catalogLoading = ref(false)
 const dirty = ref(false), reviewMonth = ref(new Date().getMonth() + 1)
@@ -167,7 +169,8 @@ async function load() {
   error.value = ''
   report.value = null
   try {
-    const result = await api.get(url, { ...params.value, details: tab.value === 'manage' })
+    const result = await api.get(url, { ...params.value, details: tab.value === 'manage',
+      view: tab.value === 'review' ? 'review' : 'operating' })
     if (ticket === version) report.value = result
   } catch (e) {
     if (ticket === version) error.value = e.message

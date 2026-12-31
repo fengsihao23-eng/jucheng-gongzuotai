@@ -9,14 +9,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.audit import log_op
 from app.core.db import SessionLocal, get_db
-from app.core.deps import Principal, client_ip, require_menu
+from app.core.deps import Principal, client_ip, require_section
 from app.core.response import BizError, bad_request, forbidden, ok, page_data
 from app.services import hikvision_collector as collector, hikvision_monitor as monitor, notify_service
 from app.services.hikvision_workbook import build_workbook
 from app.services.hikvision_school_rows import duration_notice, school_rows
 
 router = APIRouter(prefix="/technical-orders/hikvision", tags=["一键报警无人值守"])
-Access = Depends(require_menu("technical_orders"))
+Access = Depends(require_section("technical_orders", "hikvision"))
 PRIVATE = {"Cache-Control": "private, no-store"}
 
 

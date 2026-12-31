@@ -450,6 +450,8 @@ def t_milestone(db, p, project_code: str, node_name: str | None = None, action: 
 def t_ticket(db, p, text: str | None = None, customer_name: str | None = None, problem: str | None = None,
              channel: str | None = None, device: str | None = None):
     from app.services import cs_service
+    if not p.has_menu("service") or not p.can("ticket:write"):
+        raise ToolDenied("denied", "无权登记客服工单")
     payload = text or {"customer_name": customer_name, "problem_desc": problem, "channel": channel or "企微", "device": device}
     r = cs_service.register_ticket(db, payload, p.user)
     db.commit()
@@ -528,7 +530,7 @@ def t_jc_vehicle_summary(db, p, start: str | None = None, end: str | None = None
     from app.models import HrVehicle, HrVehicleEvent
     from app.services import vehicle_report, vehicle_service
 
-    if not (p.is_admin or p.has_menu("vehicles") or p.has_section("hr", "vehicles")):
+    if not (p.is_admin or p.has_section("hr", "vehicles")):
         raise ToolDenied("denied", "无权查看车辆管理汇总（缺少 vehicles 权限）")
 
     start_d = _d(start)
@@ -834,14 +836,10 @@ def t_jc_hikvision_patrol(db, p, include_incidents: bool = True, limit: int = 10
     """海康离线巡检最新态势与告警汇总（只读，校验 hikvision_monitor 权限）。"""
     from app.services import hikvision_collector, hikvision_monitor
 
-    has_direct_menu = p.has_menu("hikvision_monitor")
-    if not has_direct_menu:
-        if not p.has_menu("technical_orders"):
-            raise ToolDenied("denied", "无权查看海康离线巡检态势（缺少 hikvision_monitor / 技术部工单巡检权限）")
-        try:
-            hikvision_monitor.require_view(db, p)
-        except BizError as exc:
-            raise ToolDenied("denied", exc.message) from exc
+    try:
+        hikvision_monitor.require_view(db, p)
+    except BizError as exc:
+        raise ToolDenied("denied", exc.message) from exc
 
     lim = max(1, min(int(limit or 10), 50))
     try:

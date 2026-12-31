@@ -16,7 +16,7 @@ from app.services.project_report_parser import COST_KINDS, ZERO, decimal, money,
 
 
 def finance_viewer(p):
-    return p.is_admin or p.has_menu("profit") or p.has_menu("board")
+    return p.is_admin or p.has_section("profit", "history") or p.has_menu("board")
 
 
 def contract_rows(db, report):

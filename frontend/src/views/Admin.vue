@@ -262,9 +262,21 @@
         <el-form-item label="菜单">
           <el-checkbox :model-value="true" disabled>小聚</el-checkbox>
           <el-checkbox-group v-model="roleForm.menus">
-            <el-checkbox v-for="(v, k) in editableRoleMenus" :key="k" :value="k">{{ v }}</el-checkbox>
+            <el-checkbox v-for="(v, k) in editableRoleMenus" :key="k" :value="k">{{ k === 'service' ? '客服部' : v }}</el-checkbox>
           </el-checkbox-group>
           <p class="jc-muted jc-small">小聚随工作台账号启用，不增加工作台首页、业务操作或数据权限。</p>
+        </el-form-item>
+        <el-form-item v-if="roleForm.code !== 'ADMIN-01'" label="功能小项">
+          <div class="role-sections">
+            <p class="jc-small jc-muted">未限制时包含该模块全部功能。取消某项后，仍需核对其他角色是否授予该项。</p>
+            <section v-for="group in roleGroups" :key="group.key || group.id">
+              <b>{{ group.key === 'service' ? '客服部' : group.label }}</b>
+              <el-checkbox-group :model-value="roleForm.sections[group.key || group.id] || Object.keys(group.sections)"
+                :aria-label="group.label + '功能'" @change="values => roleForm.sections[group.key || group.id] = values">
+                <el-checkbox v-for="(label, key) in group.sections" :key="key" :value="key">{{ label }}</el-checkbox>
+              </el-checkbox-group>
+            </section>
+          </div>
         </el-form-item>
         <el-form-item label="按钮权限">
           <p v-if="roleForm.code === 'ADMIN-01'" class="jc-muted jc-small">平台管理员保留全部操作权限。跨记录删除仍需单独授权。</p>
@@ -437,6 +449,8 @@ const dictDlg = ref(false)
 const dictForm = ref({})
 const roleDlg = ref(false)
 const roleForm = ref({})
+const roleGroups = computed(() => (roles.value.permission_groups || []).filter(group =>
+  Object.keys(group.sections).length && (group.id === 'workspace' || roleForm.value.menus?.includes(group.key))))
 const roleSaving = ref(false)
 const editableRoleMenus = computed(() => Object.fromEntries(Object.entries(roles.value.menus).filter(([key]) => !['admin', 'xiaoju'].includes(key))))
 const editableRoleButtons = computed(() => Object.fromEntries(Object.entries(roles.value.buttons).filter(([key]) =>
@@ -518,7 +532,7 @@ async function toggleUser(row) {
   loadUsers(); loadRoles()
 }
 function editRole(r) {
-  roleForm.value = { ...r, menus: [...r.menus], buttons: r.buttons.filter(key => key !== '*') }
+  roleForm.value = { ...r, menus: [...r.menus], buttons: r.buttons.filter(key => key !== '*'), sections: { ...r.sections } }
   roleDlg.value = true
 }
 async function saveRole() {
@@ -527,7 +541,9 @@ async function saveRole() {
   roleSaving.value = true
   try {
     await api.put(`/admin/roles/${f.code}`, { menus: f.menus, buttons: f.code === 'ADMIN-01' ? [...f.buttons, '*'] : f.buttons,
-      data_scope: f.data_scope, expected_revision: f.revision })
+      data_scope: f.data_scope, expected_revision: f.revision,
+      sections: f.code === 'ADMIN-01' ? null : Object.fromEntries(Object.entries(f.sections)
+        .filter(([key]) => key === 'workspace' || f.menus.includes(key))) })
     roleDlg.value = false
     ElMessage.success('已保存，沿用此角色的账号将在 15 秒内同步')
     announcePermissionChange()
@@ -670,6 +686,10 @@ onMounted(() => { loaders[tab.value]?.(); api.get('/admin/addressbook/status').t
 </script>
 
 <style scoped>
+.role-sections { display: grid; gap: 8px; width: 100%; }
+.role-sections section { border: 1px solid var(--jc-line); border-radius: 8px; padding: 8px 12px; }
+.role-sections :deep(.el-checkbox) { margin-right: 14px; height: auto; min-height: 30px; }
+.role-sections :deep(.el-checkbox__label) { white-space: normal; line-height: 1.5; }
 .departments { padding: 15px 18px 17px; border-bottom: 1px solid var(--jc-line-2); }
 .departments header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 12px; }
 .departments h4 { margin: 0; font-size: 14px; }

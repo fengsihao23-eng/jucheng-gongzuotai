@@ -10,6 +10,7 @@ export function permittedModule(auth, key) {
   if (!auth.profile || auth.profile.workbench_enabled === false || !key) return false
   if (key === 'xiaoju') return auth.canUseXiaoju
   if (key === 'wecom_api') return auth.hasMenu('admin')
+  if (key === 'wecom_sync') return auth.hasSection('workspace', 'wecom_sync')
   if (personal.has(key)) return true
   if (key === 'general_projects') return auth.canAccessGeneralProjects
   if (key === 'projects') return auth.canAccessProjectLedger

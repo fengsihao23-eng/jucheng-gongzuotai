@@ -16,7 +16,32 @@ HR_SECTIONS = {
     "docs": "文书中心", "recruit": "招聘", "analysis": "人力分析", "qa": "员工答疑",
 }
 
-MENU_SECTIONS = {"operations": OPERATION_SECTIONS, "hr": HR_SECTIONS}
+# 未保存分项限制的旧授权仍按整个模块生效。公共功能跟随工作台开关，不依赖首页菜单。
+WORKSPACE_SECTIONS = {
+    "meetings": "共享会议库", "xiaoju_governance": "小聚治理与早报",
+    "organizer": "小聚整理", "wecom_sync": "企业微信同步",
+}
+MENU_SECTIONS = {
+    "operations": OPERATION_SECTIONS, "hr": HR_SECTIONS,
+    "service": {"tickets": "客服工单", "consult": "日常咨询总汇", "xft": "校付通咨询总汇", "performance": "客服绩效"},
+    "technical_orders": {"orders": "工单明细与售后汇总", "hikvision": "一键报警无人值守"},
+    "profit": {"operating": "生成经营报表", "management": "经营数据管理", "review": "财务核对",
+               "history": "历史项目报表", "position": "归档、删除与恢复利润表项目"},
+    "workspace": WORKSPACE_SECTIONS,
+}
+PRIMARY_SECTIONS = {"service": "tickets", "technical_orders": "orders"}
+
+
+def combined_sections(rules):
+    """合并角色时，只合并授予该模块的角色。个人配置随后整体替代角色授权。"""
+    limits = {}
+    for key, options in MENU_SECTIONS.items():
+        granting = [r for r in rules if key in r.get("menus", ()) or key in (r.get("sections") or {})]
+        if not granting or any(key not in (r.get("sections") or {}) for r in granting):
+            continue
+        chosen = {item for r in granting for item in r["sections"][key]}
+        limits[key] = sorted(chosen & options.keys())
+    return limits or None
 
 BUTTON_MENUS = {
     "portal": ["record:manage", "record:delete"],
@@ -27,8 +52,8 @@ BUTTON_MENUS = {
     "collections": ["collections:request", COLLECTION_RECEIPT_REVIEW],
     "receivables": ["receivables:invoice", "receivables:receipt", "receivables:correct", "receivables:source"],
     "expenses": ["expense:allocate"], "flows": ["flows:import", "flows:match"],
-    "journal": ["journal:write"], "finance_data": ["finance:sync", "tax:upload"],
-    "profit": ["cost:write"], "reports": ["report:generate"], "board": ["board:target"],
+    "journal": ["journal:write"], "finance_data": ["finance:sync", "tax:upload", "cost:write"],
+    "profit": ["cost:write", "tax:upload"], "reports": ["report:generate"], "board": ["board:target"],
     "opportunities": ["opp:write"], "submissions": ["submissions:remind"], "clean": ["clean:import"],
     "imports": ["imports:handle"], "tender": ["tender:write"], "kb": ["kb:manage"],
     "hr": ["hr:write", "hr:attendance"], "service": ["ticket:write"],
@@ -43,6 +68,8 @@ def permission_groups(menus, buttons):
     groups = [{"key": key, "label": label, "sections": MENU_SECTIONS.get(key, {}),
                "buttons": {button: buttons[button] for button in BUTTON_MENUS.get(key, []) if button in buttons}}
               for key, label in menus.items()]
+    groups.append({"key": None, "id": "workspace", "label": "公共功能", "sections": WORKSPACE_SECTIONS,
+                   "buttons": {}, "hint": "未单独限制时随工作台开通。同步只读取已授权模块，治理观测与审计仍限平台管理员。"})
     project = {key: buttons[key] for key in PROJECT_ACTIONS if key in buttons}
     if project:
         groups.append({"key": None, "id": "project-actions", "label": "项目流程操作", "sections": {}, "buttons": project,

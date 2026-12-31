@@ -62,6 +62,8 @@ export const useAuth = defineStore('auth', {
     },
     canOpenRoute({ meta, name }) {
       if (this.profile?.workbench_enabled === false && name !== 'forbidden') return false
+      if (meta.workspace) return this.hasSection('workspace', meta.workspace)
+      if (meta.section) return this.hasSection(meta.menu, meta.section)
       if (name === 'xiaoju' && !this.canUseXiaoju) return false
       if (meta.adminOnly && !this.profile?.is_admin) return false
       if (meta.keyProjects && !this.canAccessKeyProjects && !(name === 'key-project-detail' && this.hasMenu('projects'))) return false
@@ -70,7 +72,8 @@ export const useAuth = defineStore('auth', {
         (meta.projectLedger && this.canAccessProjectLedger) || (meta.legacyLedgerLink && this.profile?.ledger_project_team === true)
     },
     hasSection(menu, section) {
-      return this.hasMenu(menu) && (!this.profile?.sections?.[menu] || this.profile.sections[menu].includes(section))
+      const enabled = menu === 'workspace' ? !!this.profile && this.profile.workbench_enabled !== false : this.hasMenu(menu)
+      return enabled && (!this.profile?.sections?.[menu] || this.profile.sections[menu].includes(section))
     },
   },
 })

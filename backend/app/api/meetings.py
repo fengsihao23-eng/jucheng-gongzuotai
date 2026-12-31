@@ -12,13 +12,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.deps import get_principal
+from app.core.deps import get_principal, require_section
 from app.core.response import not_found, ok
 from app.core.storage import file_path
 from app.models import SysDepartment, SysFile, SysUser
 from app.services import meeting_anarlog, meeting_archive, meeting_service as service
 
-router = APIRouter(prefix="/meetings", tags=["共享会议库"])
+router = APIRouter(prefix="/meetings", tags=["共享会议库"],
+                   dependencies=[Depends(require_section("workspace", "meetings"))])
 
 
 class MeetingIn(BaseModel):

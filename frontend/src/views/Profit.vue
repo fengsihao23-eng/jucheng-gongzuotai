@@ -18,7 +18,7 @@
       <Kpi label="项目利润" :value="wanNum(profitNet)" unit="万元" :hint="`已扣除公共费用 ${wan(k.public_expense)}`" />
     </div>
 
-    <OperatingReports ref="operating" />
+    <OperatingReports :key="auth.profile?.permission_revision" ref="operating" />
     <ProfitActions ref="profitActions" :week="res?.period" />
 
     <Panel class="mt-16" :padding="false" :loading="loading">
@@ -40,8 +40,8 @@
             <div class="pn">{{ row.name }}<StatusPill v-if="row.is_key" text="重点" tone="brand" /></div>
             <div class="jc-small jc-muted jc-mono">{{ row.project_code }} · {{ row.line_name }} · {{ row.status_name }}</div>
             <div class="row-tools">
-              <el-button size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
-              <el-button v-if="row.can_manage" size="small" link type="primary" @click.stop="operating.open('review', row.project_code)">财务核对</el-button>
+              <el-button v-if="auth.hasSection('profit', 'operating')" size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
+              <el-button v-if="auth.hasSection('profit', 'review') && (auth.can('cost:write') || auth.can('tax:upload'))" size="small" link type="primary" @click.stop="operating.open('review', row.project_code)">财务核对</el-button>
               <el-button v-if="row.can_manage" size="small" link @click.stop="profitActions.show(row, $event)">更多</el-button>
             </div>
             <div v-if="row.group_note" class="jc-small jc-muted">{{ row.group_note }}</div>
@@ -64,7 +64,7 @@
         <el-table-column label="本周费用" min-width="100" align="right" prop="period_expense"><template #default="{ row }"><span class="jc-num">{{ money(row.period_expense, 0) }}</span></template></el-table-column>
       </el-table>
         </el-tab-pane>
-        <el-tab-pane label="历史项目报表" name="sources" lazy>
+        <el-tab-pane v-if="auth.hasSection('profit', 'history')" label="历史项目报表" name="sources" lazy>
           <ProfitHistory v-if="res && tableTab === 'sources'" :archived="res.archived || []" :removed="res.removed || []" :can-manage="res.can_manage"
             @detail="openDetail" @operating="row => operating.open('card', row.project_code)"
             @restore="row => profitActions.choose(row, 'restore')" />
@@ -187,7 +187,7 @@
 
 <script setup>
 import RecordDetailDialog from '@/components/records/RecordDetailDialog.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import dayjs from 'dayjs'
 import isoWeek from 'dayjs/plugin/isoWeek'
@@ -215,6 +215,7 @@ const weekDate = ref('')
 const lineFilter = ref('')
 const onlyLow = ref(false)
 const tableTab = ref('profit')
+watch(() => auth.hasSection('profit', 'history'), enabled => { if (!enabled) tableTab.value = 'profit' })
 const drawer = ref(false)
 const current = ref(null)
 const detailData = ref(null)

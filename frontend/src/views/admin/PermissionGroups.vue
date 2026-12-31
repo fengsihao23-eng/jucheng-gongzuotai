@@ -1,6 +1,8 @@
 <template>
   <div class="permission-groups" aria-label="按模块配置权限">
-    <div v-for="section in sections" :key="section.title" class="permission-section">
+    <el-input v-model="search" clearable placeholder="搜索模块、功能或操作，如财务核对" aria-label="搜索权限" />
+    <p v-if="!filtered.length" class="jc-muted">没有找到匹配的权限，请换个关键词。</p>
+    <div v-for="section in filtered" :key="section.title" class="permission-section">
       <h5 v-if="section.title">{{ section.title }}</h5>
       <div class="permission-grid">
         <section v-for="group in section.items" :key="group.path || group.key || group.id || 'other'" class="permission-group">
@@ -15,20 +17,23 @@
             <span v-if="group.key === 'xiaoju'" class="assistant-state jc-small" aria-live="polite">{{ assistantState }}</span>
           </div>
           <p v-if="group.hint" class="jc-muted jc-small group-hint">{{ group.hint }}</p>
+          <p v-if="group.details?.length" class="jc-muted jc-small group-hint">含{{ group.details.join('、') }}，沿用本模块数据范围。</p>
           <div v-if="Object.keys(group.sections).length" class="group-options">
             <el-checkbox v-for="(label, key) in group.sections" :key="key"
                          :model-value="hasSection(group, key)"
-                         :disabled="!menuChecked(group)"
                          @change="value => toggleSection(group, key, value)">{{ label }}</el-checkbox>
           </div>
           <p v-if="group.key === 'operations'" class="jc-muted jc-small group-hint">项目查看按团队和「允许查看所有项目」授权。项目团队成员默认可反馈其可见的任务，可单独取消反馈权限。</p>
           <p v-if="group.sections.funds" class="jc-muted jc-small group-hint">经费与审批还需「报销归集」和「项目台账」查看权限。</p>
           <div v-if="Object.keys(group.buttons).length" class="group-options actions">
             <el-checkbox v-for="(label, key) in group.buttons" :key="key"
-                         :model-value="modelValue.buttons.includes(key)"
+                         :model-value="(!group.key || menuChecked(group)) && modelValue.buttons.includes(key)"
                          :disabled="Boolean(group.key) && !menuChecked(group)"
                          @change="value => toggleButton(key, value)">{{ label }}</el-checkbox>
           </div>
+          <p v-if="['profit', 'finance_data'].includes(group.key) && Object.keys(group.buttons).length" class="jc-muted jc-small group-hint">
+            项目成本登记与税务上传是两页共用的操作。直接更改操作勾选会同时影响已开通的两页。
+          </p>
           <p v-if="!childCount(group) && !group.hint" class="jc-muted jc-small group-hint">勾选后可查看此模块</p>
         </section>
       </div>
@@ -36,7 +41,7 @@
   </div>
 </template>
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MENU_GROUPS } from '@/config/menu'
 
@@ -51,14 +56,17 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 const catalog = computed(() => new Map(props.groups.map(group => [group.key, group])))
 
-// Include routes reached from page actions as well as the sidebar.
-const extraEntries = useRouter().getRoutes().filter(({ name, meta }) => meta.permissionGroup && name !== 'xiaoju').map(({ path, meta }) => ({
+// 侧栏子入口由父模块的分项控制，避免同一路径再从路由目录重复生成。
+const routes = useRouter().getRoutes()
+const covered = new Set(MENU_GROUPS.flatMap(g => g.items.flatMap(item => [item.path, ...(item.children || []).map(c => c.path)])))
+const extraEntries = routes.filter(({ path, name, meta }) =>
+  meta.permissionGroup && !meta.workspace && name !== 'xiaoju' && !covered.has(path)).map(({ path, meta }) => ({
   path, key: meta.menu, anyMenu: meta.anyMenu, label: meta.title, title: meta.permissionGroup,
   account: !meta.menu && !meta.anyMenu && !meta.feedbackOverlay,
   recordScope: meta.feedbackOverlay,
 }))
 const navigationGroups = MENU_GROUPS.map(({ title, items }) => ({
-  title, items: [...items, ...extraEntries.filter(entry => entry.title === title)],
+  title, items: [...items.filter(item => !item.workspace), ...extraEntries.filter(entry => entry.title === title)],
 }))
 const entriesByKey = new Map()
 for (const { items } of navigationGroups) {
@@ -72,6 +80,7 @@ const menuLabel = key => entriesByKey.get(key)?.[0].label || catalog.value.get(k
 const quoted = label => `「${label}」`
 const sections = computed(() => {
   const projectActions = props.groups.find(group => group.id === 'project-actions')
+  const workspace = props.groups.find(group => group.id === 'workspace')
   const navigation = navigationGroups.map(({ title, items }) => ({
     title,
     items: [...items.map(item => {
@@ -80,22 +89,38 @@ const sections = computed(() => {
       const config = ownsControls ? catalog.value.get(item.key) : null
       const linked = siblings.filter(peer => peer !== item).map(peer => quoted(peer.label))
       let hint = item.hint || ''
-      if (item.key === 'admin') hint = '由「系统管理授权」角色开通。'
+      if (item.key === 'admin') hint = item.path === '/admin'
+        ? '由「系统管理授权」角色开通，含账号与角色、删除密码、字典与口径、数据源、机器人授权续期、定时任务和操作审计。'
+        : '使用系统管理授权，实际可用接口还取决于企业微信应用授权。'
       else if (item.key === 'xiaoju') hint = '工作台启用后默认可用，查询和操作沿用此账号的业务权限。'
-      else if (item.key === 'kb') hint = '工作台启用后可使用部门知识库。'
+      else if (item.key === 'kb') hint = '工作台启用后可使用部门知识库、知识图谱和跨部门资料申请，具体文档沿用部门和共享范围。'
       else if (item.account) hint = '账号启用工作台后可使用。'
       else if (item.recordScope) hint = '按业务记录权限及参与人范围开放。'
       else if (item.anyMenu) hint = `随${item.anyMenu.map(key => quoted(menuLabel(key))).join('或')}开通。`
       else if (linked.length) hint = `与${linked.join('、')}共用查看权限。`
       else if (item.key === 'market') hint = '项目团队成员还可查看本人参与的重点项目。'
-      return { ...item, sections: config?.sections || {}, buttons: config?.buttons || {}, hint }
-    }), ...(title === '市场与项目' && projectActions ? [projectActions] : [])],
+      const details = ownsControls ? routes.filter(r => r.meta.menu === item.key && !covered.has(r.path)
+        && !r.meta.permissionGroup && r.meta.title).map(r => r.meta.title) : []
+      return { ...item, sections: config?.sections || {}, buttons: config?.buttons || {}, hint, details }
+    }), ...(title === '市场与项目' && projectActions ? [projectActions] : []),
+    ...(title === '公共' && workspace ? [workspace] : [])],
   }))
-  const extra = props.groups.filter(group => group !== projectActions && !entriesByKey.has(group.key))
+  const extra = props.groups.filter(group => group !== projectActions && group !== workspace && !entriesByKey.has(group.key))
   if (extra.length) navigation.push({ title: '其他权限', items: extra })
   return navigation
 })
+const search = ref('')
+const filtered = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term) return sections.value
+  return sections.value.map(({ title, items }) => ({
+    title, items: items.filter(g => [title, g.label, g.hint, ...(g.details || []),
+      ...Object.values(g.sections), ...Object.values(g.buttons)].some(v => v?.toLowerCase().includes(term))),
+  })).filter(group => group.items.length)
+})
+const sectionKey = group => group.key || group.id
 function menuChecked(group) {
+  if (group.id === 'workspace') return true
   if (group.key === 'kb') return props.workbenchEnabled
   if (group.key === 'admin') return props.workbenchEnabled && props.systemManagement
   if (group.key === 'xiaoju') return props.workbenchEnabled
@@ -106,35 +131,44 @@ const menuLocked = group => (group.key === 'portal' && !props.starter) || group.
   group.key === 'admin' || group.key === 'kb' || !!group.anyMenu || !catalog.value.has(group.key)
 const childCount = group => Object.keys(group.sections).length + Object.keys(group.buttons).length
 const hasSection = (group, key) => menuChecked(group) &&
-  (props.modelValue.sections?.[group.key] || Object.keys(group.sections)).includes(key)
+  (props.modelValue.sections?.[sectionKey(group)] || Object.keys(group.sections)).includes(key)
 const selectedCount = group => Object.keys(group.sections).filter(key => hasSection(group, key)).length +
-  Object.keys(group.buttons).filter(key => props.modelValue.buttons.includes(key)).length
+  Object.keys(group.buttons).filter(key => (!group.key || menuChecked(group)) && props.modelValue.buttons.includes(key)).length
 const someSelected = group => selectedCount(group) > 0
 const allSelected = group => selectedCount(group) === childCount(group) && (!group.key || menuChecked(group))
 const change = patch => emit('update:modelValue', { ...props.modelValue, ...patch })
+function sharedWithEnabledMenu(group, key, menus) {
+  return props.groups.some(peer => peer.key && peer.key !== group.key && menus.has(peer.key) && Object.hasOwn(peer.buttons, key))
+}
 function toggleMenu(group, value) {
   if (menuLocked(group)) return
   const menus = new Set(props.modelValue.menus)
   const buttons = catalog.value.get(group.key).buttons
   value ? menus.add(group.key) : menus.delete(group.key)
-  change({ menus: [...menus], ...(value ? {} : {
-    buttons: props.modelValue.buttons.filter(key => !Object.hasOwn(buttons, key)),
-    sections: props.modelValue.sections && Object.hasOwn(props.modelValue.sections, group.key)
-      ? { ...props.modelValue.sections, [group.key]: [] } : props.modelValue.sections,
-  }) })
+  const sections = { ...props.modelValue.sections }
+  delete sections[group.key]
+  change({ menus: [...menus], sections: Object.keys(sections).length ? sections : null,
+    buttons: props.modelValue.buttons.filter(key => value || !Object.hasOwn(buttons, key) || sharedWithEnabledMenu(group, key, menus)) })
 }
 function selectAll(group, value) {
   const menus = new Set(props.modelValue.menus), buttons = new Set(props.modelValue.buttons)
   if (group.key && value) menus.add(group.key)
   else if (group.key && !['portal', 'kb', 'xiaoju'].includes(group.key)) menus.delete(group.key)
-  Object.keys(group.buttons).forEach(key => value ? buttons.add(key) : buttons.delete(key))
+  Object.keys(group.buttons).forEach(key => {
+    if (value) buttons.add(key)
+    else if (!sharedWithEnabledMenu(group, key, menus)) buttons.delete(key)
+  })
   change({ menus: [...menus], buttons: [...buttons], sections: Object.keys(group.sections).length
-    ? { ...props.modelValue.sections, [group.key]: value ? Object.keys(group.sections) : [] } : props.modelValue.sections })
+    ? { ...props.modelValue.sections, [sectionKey(group)]: value ? Object.keys(group.sections) : [] } : props.modelValue.sections })
 }
 function toggleSection(group, key, value) {
-  const selected = new Set(props.modelValue.sections?.[group.key] || Object.keys(group.sections))
+  const parent = sectionKey(group)
+  const selected = new Set(menuChecked(group) ? props.modelValue.sections?.[parent] || Object.keys(group.sections) : [])
   value ? selected.add(key) : selected.delete(key)
-  change({ sections: { ...props.modelValue.sections, [group.key]: [...selected] } })
+  const menus = new Set(props.modelValue.menus)
+  if (group.key && value) menus.add(group.key)
+  if (!selected.size && ['service', 'technical_orders'].includes(group.key)) return toggleMenu(group, false)
+  change({ menus: [...menus], sections: { ...props.modelValue.sections, [parent]: [...selected] } })
 }
 function toggleButton(key, value) {
   const selected = new Set(props.modelValue.buttons)
@@ -146,6 +180,7 @@ function toggleButton(key, value) {
 .permission-groups { display: grid; gap: 18px; width: 100%; }
 .permission-section h5 { margin: 0 0 6px; font-size: 14px; line-height: 24px; }
 .permission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.permission-group:only-child { grid-column: 1 / -1; }
 .permission-group { min-width: 0; border: 1px solid var(--jc-line); border-radius: 8px; padding: 12px 14px; }
 .group-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .assistant-state { color: var(--jc-brand); white-space: nowrap; }

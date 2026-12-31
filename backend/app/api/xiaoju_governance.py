@@ -7,11 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import log_op
 from app.core.db import get_db
-from app.core.deps import Principal, client_ip, get_principal
+from app.core.deps import Principal, client_ip, get_principal, require_section
 from app.core.response import forbidden, ok
 from app.services import audit_chain, xiaoju_telemetry
 
-governance_router = APIRouter(prefix="/assistant/governance", tags=["小聚AI治理"])
+governance_router = APIRouter(prefix="/assistant/governance", tags=["小聚AI治理"],
+                              dependencies=[Depends(require_section("workspace", "xiaoju_governance"))])
 router = governance_router
 
 

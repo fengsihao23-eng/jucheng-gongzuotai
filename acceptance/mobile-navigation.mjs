@@ -85,7 +85,8 @@ try {
   assert.equal(await drawer.getByText('模块同步管理').getAttribute('href'), '/wecom-sync/portal')
   assert.ok(await drawer.getByText('全屏小聚').isVisible())
   await search.fill('客服')
-  assert.equal(await menu.getByRole('link').count(), 3)
+  assert.deepEqual((await menu.getByRole('link').allTextContents()).map(s => s.trim()),
+    ['客服工单', '日常咨询总汇', '校付通咨询总汇', '客服绩效'])
   await search.fill('无匹配项')
   await menu.getByRole('status').waitFor()
   await search.fill('运营项目')

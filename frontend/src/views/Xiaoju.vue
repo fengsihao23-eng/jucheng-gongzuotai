@@ -52,7 +52,7 @@
         <WecomImport v-else-if="catalog.wecom_cli" v-slot="{ open }" destination="connect" @connected="x.connectedWecom" @blocked="x.connectedWecom">
           <button type="button" class="cli" @click="open"><i />核对企业微信<span>{{ personalStatus }}</span></button>
         </WecomImport>
-        <button type="button" class="side-link" @click="router.push('/xiaoju-governance')">
+        <button v-if="auth.hasSection('workspace', 'xiaoju_governance')" type="button" class="side-link" @click="router.push('/xiaoju-governance')">
           <el-icon><DataAnalysis /></el-icon>
           <span>{{ auth.profile?.is_admin ? '治理观测与早报' : '我的主动早报' }}</span>
         </button>
@@ -93,7 +93,7 @@
               <el-dropdown-item v-if="auth.hasMenu('kb')" command="wiki">
                 <span class="xj-dd-row"><el-icon><Share /></el-icon>知识图谱 Wiki 与体检</span>
               </el-dropdown-item>
-              <el-dropdown-item command="organize">
+              <el-dropdown-item v-if="auth.hasSection('workspace', 'organizer')" command="organize">
                 <span class="xj-dd-row"><el-icon><MagicStick /></el-icon>小聚整理<small v-if="organizer?.pending" class="xj-dd-sub warn">{{ organizer.pending }} 待处理</small></span>
               </el-dropdown-item>
               <el-dropdown-item v-if="auth.hasMenu('kb')" command="share" divided>
@@ -120,7 +120,7 @@
         :disabled="composerBusy"
         @select="onSelectPersona"
       />
-      <Organizer ref="organizer" module-key="xiaoju" :quiet="!!messages.length || panelOpen" />
+      <Organizer v-if="auth.hasSection('workspace', 'organizer')" ref="organizer" module-key="xiaoju" :quiet="!!messages.length || panelOpen" />
       <div class="stage">
         <div class="stage-center" :inert="panelOpen && x.expanded.value">
           <div ref="scrollArea" class="scroll" @scroll="onScroll">

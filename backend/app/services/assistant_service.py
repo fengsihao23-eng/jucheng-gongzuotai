@@ -123,7 +123,7 @@ def chat(message: str, context: list[str], p: Principal, *, db=None) -> dict:
         providers = list(PROVIDERS)
     if not providers and context and any(x in text for x in ("下一步", "继续", "怎么弄", "检测", "测试", "连接失败", "接入", "配置", "授权")):
         providers = [x for x in context if x in PROVIDERS]
-    available_pages = access.pages(db, p) if not providers else []
+    available_pages = access.pages(db, p) + access.subpages(p) if not providers else []
     links = access.match_pages(available_pages, message)
     if not providers and not links and _llm_enabled():
         from app.integration.llm import complete

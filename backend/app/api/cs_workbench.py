@@ -1,7 +1,7 @@
 """客服部工作台接口（C1 日常咨询记录 / C2 校付通咨询总汇 / C3 客服绩效 / C4 一键报警欠费催收入口）。
 
 权限（PRD 3.6）：
-- A1~A3、B1~B2、C1、D1 检查「客服工单」菜单键（``service``），跟随客服工单权限；
+- A1~A3、B1~B2、C1 分别检查客服部的日常咨询、校付通和绩效分项；
 - A4/A5 检查「系统管理」菜单键（``admin``），只有系统管理员能读取/修改数据来源配置；
 - D1 内部复用欠款维护的同一段权限检查（``app.api.arrears._alarm_project``），
   保证「菜单入口可见」与「页面可访问」用的是同一套规则（技术方案 5.6）。
@@ -11,12 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import Principal, require_menu
+from app.core.deps import Principal, require_menu, require_section
 from app.core.response import BizError, ok
 from app.services import cs_consult_service, cs_consult_source, cs_xft_service, cs_xft_source
 
 router = APIRouter(prefix="/cs-workbench", tags=["客服工作台"])
 menu = require_menu("service")
+consult_access = require_section("service", "consult")
+xft_access = require_section("service", "xft")
+performance_access = require_section("service", "performance")
 admin_menu = require_menu("admin")
 
 
@@ -33,7 +36,7 @@ def _page(page: int, page_size: int) -> tuple[int, int]:
 
 @router.get("/consult/summary")
 def consult_summary(year: int | None = Query(None), month: int | None = Query(None),
-                    p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                    p: Principal = Depends(consult_access), db: Session = Depends(get_db)):
     checked_year, checked_month = cs_consult_service.check_period(year, month)
     return ok(cs_consult_service.summary(db, checked_year, checked_month))
 
@@ -41,7 +44,7 @@ def consult_summary(year: int | None = Query(None), month: int | None = Query(No
 @router.get("/consult/records")
 def consult_records(year: int | None = Query(None), month: int | None = Query(None),
                     page: int = Query(1), page_size: int = Query(20),
-                    p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                    p: Principal = Depends(consult_access), db: Session = Depends(get_db)):
     checked_year, checked_month = cs_consult_service.check_period(year, month)
     page, page_size = _page(page, page_size)
     return ok(cs_consult_service.records(db, checked_year, checked_month, page, page_size))
@@ -49,7 +52,7 @@ def consult_records(year: int | None = Query(None), month: int | None = Query(No
 
 @router.get("/consult/pending")
 def consult_pending(page: int = Query(1), page_size: int = Query(20),
-                    p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                    p: Principal = Depends(consult_access), db: Session = Depends(get_db)):
     page, page_size = _page(page, page_size)
     return ok(cs_consult_service.pending(db, page, page_size))
 
@@ -79,7 +82,7 @@ def consult_source_put(body: SourceIn, p: Principal = Depends(admin_menu), db: S
 
 @router.get("/xft/summary")
 def xft_summary(year: int | None = Query(None), month: int | None = Query(None),
-                p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                p: Principal = Depends(xft_access), db: Session = Depends(get_db)):
     checked_year, checked_month = cs_xft_service.check_period(year, month)
     return ok(cs_xft_service.summary(db, checked_year, checked_month))
 
@@ -87,7 +90,7 @@ def xft_summary(year: int | None = Query(None), month: int | None = Query(None),
 @router.get("/xft/records")
 def xft_records(year: int | None = Query(None), month: int | None = Query(None),
                 page: int = Query(1), page_size: int = Query(20), pending: bool = Query(False),
-                p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                p: Principal = Depends(xft_access), db: Session = Depends(get_db)):
     page, page_size = _page(page, page_size)
     return ok(cs_xft_service.records(db, year, month, page, page_size, pending=pending))
 
@@ -107,7 +110,7 @@ def xft_source_put(body: SourceIn, p: Principal = Depends(admin_menu), db: Sessi
 
 @router.get("/performance")
 def performance(year: int | None = Query(None), month: int | None = Query(None),
-                p: Principal = Depends(menu), db: Session = Depends(get_db)):
+                p: Principal = Depends(performance_access), db: Session = Depends(get_db)):
     checked_year, checked_month = cs_consult_service.check_period(year, month)
     return ok(cs_consult_service.performance(db, checked_year, checked_month))
 

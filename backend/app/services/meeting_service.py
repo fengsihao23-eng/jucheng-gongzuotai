@@ -187,7 +187,7 @@ def _transcribe_audio_file(
 
 
 def can_read(p, row: MeetingRecord) -> bool:
-    if not p.workbench_enabled:
+    if not p.has_section("workspace", "meetings"):
         return False
     if p.is_admin or row.owner_id == p.id or row.visibility == "company":
         return True
@@ -197,13 +197,13 @@ def can_read(p, row: MeetingRecord) -> bool:
 
 
 def can_edit(p, row: MeetingRecord) -> bool:
-    if not p.workbench_enabled:
+    if not p.has_section("workspace", "meetings"):
         return False
     return bool(p.is_admin or row.owner_id == p.id)
 
 
 def can_review(p, row: MeetingRecord) -> bool:
-    if not p.workbench_enabled:
+    if not p.has_section("workspace", "meetings"):
         return False
     return bool(p.is_admin or row.owner_id == p.id or row.reviewer_id == p.id)
 

@@ -131,7 +131,7 @@ import { money } from '@/utils/format'
 
 const props = defineProps({ projectCode: String, contractId: Number, bare: Boolean })
 const auth = useAuth()
-const allowed = computed(() => auth.hasMenu('profit') || auth.hasMenu('board'))
+const allowed = computed(() => auth.hasSection('profit', 'history') || auth.hasMenu('board'))
 const items = ref([]), total = ref(0), page = ref(1), loading = ref(false)
 const opened = ref(false), detail = ref(null), detailLoading = ref(false), activeTab = ref('cost'), rawSheet = ref('主表')
 const STATES = { posted: '已入账', reused: '已挂接，未重复入账', held: '暂缓待核对', snapshot: '历史快照', linked: '已挂接', reference: '仅保留来源' }

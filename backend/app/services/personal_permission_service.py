@@ -43,6 +43,17 @@ def options(db):
     return result
 
 
+def normalize_sections(sections, menus):
+    if sections is None:
+        return None
+    for menu, selected in sections.items():
+        if menu not in MENU_SECTIONS or set(selected) - MENU_SECTIONS[menu].keys():
+            raise bad_request("功能小项无效，请重新读取可选权限")
+        if selected and menu != "workspace" and menu not in menus:
+            raise bad_request("请先勾选功能小项所属的菜单")
+    return {menu: sorted(set(selected)) for menu, selected in sections.items()}
+
+
 def role_revision(code, overrides):
     rule = {**ROLE_DEFS[code], **(overrides or {})}
     return hashlib.sha256(json.dumps(rule, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -97,14 +108,7 @@ def update(db, actor, user, body, keep_admin, ip):
         unknown_buttons = set(body.permissions.buttons) - allowed_buttons.keys()
         if unknown_menus or unknown_buttons:
             raise bad_request("菜单或操作权限无效，请重新读取可选权限")
-        sections = body.permissions.sections
-        if sections is not None:
-            for menu, selected in sections.items():
-                if menu not in MENU_SECTIONS or set(selected) - MENU_SECTIONS[menu].keys():
-                    raise bad_request("功能小项无效，请重新读取可选权限")
-                if selected and menu not in body.permissions.menus:
-                    raise bad_request("请先勾选功能小项所属的菜单")
-            sections = {menu: sorted(set(selected)) for menu, selected in sections.items()}
+        sections = normalize_sections(body.permissions.sections, body.permissions.menus)
         menus = set(body.permissions.menus)
         if STARTER_ROLE not in codes:
             menus.add("portal")

@@ -270,6 +270,9 @@ def resolve(db, p, kind, ref, *, lock=False):
             menu(p, "profit", "reports")
             _profit_principal(p)
             scope = _scope_codes(p, db)
+            if not p.has_section("profit", "history"):
+                from app.services.profit_positions import active_scope
+                scope = active_scope(db, scope)
             if scope is not None and ident not in scope:
                 raise forbidden()
             row = db.scalar(select(m.BizProject).where(m.BizProject.project_code == ident, m.BizProject.is_deleted.is_(False)))

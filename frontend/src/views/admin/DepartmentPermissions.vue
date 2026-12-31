@@ -155,7 +155,7 @@
             <div class="role-tags"><span v-for="label in effectiveMenuLabels" :key="label" class="jc-pill">{{ label }}</span></div>
             <p v-if="effective.team_menu_keys?.length" class="jc-small jc-muted">参与项目后额外可用的入口有{{ effective.team_menu_keys.map(key => menus[key]).join('、') }}，仅限本人参与的项目。</p>
             <p class="jc-small jc-muted">已授权按钮 · {{ effective.buttons.map(key => privileges[key] || key).join('、') || '基础查看操作' }}</p>
-            <p v-for="(selected, menu) in effectiveSections" :key="menu" class="jc-small jc-muted">{{ menus[menu] }}功能 · {{ sectionLabels(menu, selected).join('、') || '未授权任何小项' }}</p>
+            <p v-for="(selected, menu) in effectiveSections" :key="menu" class="jc-small jc-muted">{{ menu === 'workspace' ? '公共' : menus[menu] }}功能 · {{ sectionLabels(menu, selected).join('、') || '未授权任何小项' }}</p>
             <p v-for="note in effective.access_notes || []" :key="note" class="jc-small access-note">{{ note }}</p>
             <details v-if="effective.projects.length" class="projects">
               <summary>该员工加入的运营项目（仅列出你可见的 {{ effective.projects.length }} 个）</summary>
@@ -251,14 +251,14 @@ const departmentRoles = computed(() => {
   const counts = props.departments.find(dept => dept.code === roster.value?.code)?.role_counts || {}
   return props.roles.filter(role => counts[role.code] || role.code === roleFilter.value).map(role => ({
     ...role, count: counts[role.code] || 0,
-    labels: visibleMenuLabels(role.menus.filter(key => key !== 'admin' || role.code === 'SYS-MGMT'), role.code === 'ADMIN-01'),
+    labels: visibleMenuLabels(role.menus.filter(key => key !== 'admin' || role.code === 'SYS-MGMT'), role.code === 'ADMIN-01', role.sections),
   }))
 })
 const added = computed(() => draft.value.filter(code => !effective.value?.assigned_roles.includes(code)))
 const removed = computed(() => (effective.value?.assigned_roles || []).filter(code => !draft.value.includes(code)))
 const normalized = value => value ? ({ menus: [...new Set(value.menus)].sort(), buttons: [...new Set(value.buttons)].sort(), data_scope: value.data_scope,
   sections: value.sections ? Object.fromEntries(Object.entries(value.sections).sort(([a], [b]) => a.localeCompare(b)).map(([key, items]) => [key, [...new Set(items)].sort()])) : null }) : null
-const sectionLabels = (menu, selected) => selected.map(key => props.permissionGroups.find(group => group.key === menu)?.sections[key] || key)
+const sectionLabels = (menu, selected) => selected.map(key => props.permissionGroups.find(group => (group.key || group.id) === menu)?.sections[key] || key)
 const administrator = computed(() => draft.value.includes('ADMIN-01'))
 watch(administrator, value => { if (value) mode.value = 'role' })
 const roleDefaults = computed(() => {
@@ -278,19 +278,37 @@ const roleDefaults = computed(() => {
   if (administrator.value) ['operation_records', 'technical_orders', 'competitor_projects'].forEach(key => menus.add(key))
   if (!draft.value.includes('SYS-MGMT')) menus.delete('admin')
   if (allProjectAccess.value) PROJECT_MENUS.forEach(key => menus.add(key))
-  return normalized({ menus: [...menus], buttons: [...buttons], data_scope })
+  const sections = {}
+  for (const group of props.permissionGroups) {
+    const key = group.key || group.id
+    if (administrator.value || !Object.keys(group.sections).length || (key !== 'workspace' && !menus.has(key))) continue
+    const granted = rules.filter(r => r && (r.menus.includes(key) || r.sections?.[key]))
+    if (granted.length && granted.every(r => r.sections?.[key])) {
+      sections[key] = [...new Set(granted.flatMap(r => r.sections[key]))]
+    }
+  }
+  return normalized({ menus: [...menus], buttons: [...buttons], data_scope, sections: Object.keys(sections).length ? sections : null })
 })
 const manageAllOperations = computed(() => {
   const rules = mode.value === 'personal' ? permissionDraft : roleDefaults.value
   return workbenchEnabled.value && allProjectAccess.value && rules.menus.includes('operations') &&
     (administrator.value || rules.buttons.includes('operations:manage'))
 })
-const roleMenuLabels = computed(() => visibleMenuLabels(roleDefaults.value.menus, administrator.value))
-const effectiveMenuLabels = computed(() => visibleMenuLabels(effective.value?.menu_keys || [], effective.value?.roles.includes('ADMIN-01')))
+const roleMenuLabels = computed(() => visibleMenuLabels(roleDefaults.value.menus, administrator.value, roleDefaults.value.sections, workbenchEnabled.value))
+const effectiveMenuLabels = computed(() => visibleMenuLabels(effective.value?.menu_keys || [], effective.value?.roles.includes('ADMIN-01'),
+  effective.value?.sections, effective.value?.active))
 const businessModules = computed(() => (effective.value?.menu_keys || [])
   .filter(key => ['collections', 'tender_projects', 'opportunities'].includes(key)).map(key => props.menus[key]))
-const effectiveSections = computed(() => Object.fromEntries(Object.entries(effective.value?.sections || {})
-  .filter(([key]) => effective.value.menu_keys.includes(key) && !(key === 'operations' && effective.value.operations_manage_all))))
+const effectiveSections = computed(() => {
+  const result = {}
+  for (const group of props.permissionGroups) {
+    const key = group.key || group.id
+    if (!Object.keys(group.sections).length || (key !== 'workspace' && !effective.value?.menu_keys.includes(key))) continue
+    if (key === 'operations' && effective.value.operations_manage_all) continue
+    result[key] = effective.value?.sections?.[key] ?? Object.keys(group.sections)
+  }
+  return result
+})
 const changed = computed(() => Boolean(added.value.length || removed.value.length) || Boolean(effective.value && workbenchEnabled.value !== effective.value.workbench_enabled) ||
   Boolean(effective.value && allProjectAccess.value !== effective.value.all_project_access) ||
   Boolean(effective.value && allBusinessAccess.value !== effective.value.all_business_access) ||
@@ -299,7 +317,8 @@ const changed = computed(() => Boolean(added.value.length || removed.value.lengt
 watch([draft, mode, permissionDraft, workbenchEnabled, allProjectAccess, allBusinessAccess], () => { saveNotice.value = '' }, { deep: true, flush: 'sync' })
 function copyRoleDefaults() {
   const value = roleDefaults.value
-  Object.assign(permissionDraft, { menus: [...value.menus], buttons: value.buttons.filter(key => key !== '*'), data_scope: value.data_scope, sections: null })
+  Object.assign(permissionDraft, { menus: [...value.menus], buttons: value.buttons.filter(key => key !== '*'),
+    data_scope: value.data_scope, sections: value.sections ? structuredClone(value.sections) : null })
 }
 let hasPersonalDraft = false
 function changeMode(value) {

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.deps import get_principal
+from app.core.deps import get_principal, require_section
 from app.core.response import bad_request, ok, page_data
 from app.core.timeutil import utcnow
 from app.models import SysDepartment, WecomSyncRun, WecomSyncSource
@@ -17,7 +17,8 @@ from app.services import wecom_cli_service as cli, wecom_sync as sync
 from app.services import wecom_sync_agent as agent, wecom_sync_catalog as catalog
 from app.services import wecom_sync_mapping as mapping, wecom_sync_reader as reader
 
-router = APIRouter(prefix="/wecom-sync", tags=["企业微信资料同步"])
+router = APIRouter(prefix="/wecom-sync", tags=["企业微信资料同步"],
+                   dependencies=[Depends(require_section("workspace", "wecom_sync"))])
 RelationKey = Literal["project", "operations_project", "contract", "opportunity", "expense", "employee", "vehicle"]
 ColumnID = Annotated[str, Field(min_length=1, max_length=200)]
 PositiveID = Annotated[int, Field(ge=1)]

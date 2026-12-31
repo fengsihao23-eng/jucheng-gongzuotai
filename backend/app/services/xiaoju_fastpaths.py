@@ -448,7 +448,7 @@ def _attendance_exceptions_overview(p, tools, when: str | None) -> str:
 
 # ---------- (d2) 海康视频巡检告警概览快查 ----------
 def _patrol_alerts_overview(p, tools) -> str:
-    if not p.has_menu("technical_orders"):
+    if not p.has_section("technical_orders", "hikvision"):
         return "当前账号未开通「技术部工单 / 海康视频巡检」权限，无法查询巡检告警概览。"
     try:
         data, mode = _read_full(tools, p, "hikvision_monitor.dashboard")

@@ -35,7 +35,7 @@ def active_scope(db, codes):
 
 
 def can_manage(p):
-    return p.has_menu("profit") and p.can("cost:write")
+    return p.has_section("profit", "position") and p.has_section("profit", "history") and p.can("cost:write")
 
 
 def sections(db, p, scope, rows):
@@ -46,6 +46,8 @@ def sections(db, p, scope, rows):
         if not set(pos.members) <= visible:
             continue
         versions[pos.project_code] = pos.revision
+        if not p.has_section("profit", "history"):
+            continue
         if pos.state == "active" or (pos.state == "removed" and not can_manage(p)):
             continue
         data = {**pos.snapshot, "archive_week": pos.period, "position_at": pos.updated_at,

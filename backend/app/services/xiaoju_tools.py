@@ -652,8 +652,8 @@ class XiaoJuTools:
     def find_page(self, query):
         with SessionLocal() as db:
             p = build_principal(db.get(SysUser, self.user_id))
-            from app.services.xiaoju_access import match_pages, pages
-            found = match_pages(pages(db, p), query)
+            from app.services.xiaoju_access import match_pages, pages, subpages
+            found = match_pages(pages(db, p) + subpages(p), query)
         with self._state_lock:
             self.links.extend(link for link in found if link not in self.links)
         return {"ok": bool(found), "links": found, "message": "仅返回当前账号可访问的页面"}

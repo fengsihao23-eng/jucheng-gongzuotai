@@ -296,6 +296,8 @@ def profit_project(project_code: str, week: str | None = None, start: date | Non
     """单项目下钻：归集报销清单、采购成本清单、合同清单（及柠檬云辅助核算，口径启用时）。"""
     _profit_principal(p)
     scope = _scope_codes(p, db)
+    if not p.has_section("profit", "history"):
+        scope = profit_positions.active_scope(db, scope)
     if scope is not None and project_code not in scope:
         raise forbidden("无权查看该项目")
     proj = db.scalar(select(BizProject).where(BizProject.project_code == project_code))

@@ -4,12 +4,12 @@
                size="min(356px, calc(100vw - 44px))" :with-header="false" append-to-body destroy-on-close
                id="workspace-menu" class="jc-menu-drawer" modal-class="jc-menu-overlay">
       <MainSidebar mobile :mode="mode" :alarm-entry="alarmEntry" @close="menuOpen = false">
-        <div v-if="syncModule || assistant.available" class="menu-tools">
-          <button v-if="assistant.available" type="button" class="menu-organizer" @click="openOrganizer">
+        <div v-if="(syncModule && canSync) || assistant.available" class="menu-tools">
+          <button v-if="canOrganize" type="button" class="menu-organizer" @click="openOrganizer">
             <el-icon :size="17"><MagicStick /></el-icon>{{ organizerLabel }}
             <span v-if="pendingCount">{{ pendingCount }}</span>
           </button>
-          <router-link v-if="syncModule" :to="syncTarget" @click="menuOpen = false">
+          <router-link v-if="syncModule && canSync" :to="syncTarget" @click="menuOpen = false">
             <el-icon :size="18"><Connection /></el-icon>模块同步管理
           </router-link>
           <button v-if="assistant.available" type="button" @click="assistant.open()">
@@ -45,13 +45,13 @@
         </div>
         <div class="jc-spacer" />
         <span class="jc-muted jc-small today">{{ today }}</span>
-        <button v-if="assistant.available" type="button" class="organizer-entry" :aria-label="organizerLabel"
+        <button v-if="canOrganize" type="button" class="organizer-entry" :aria-label="organizerLabel"
           :title="pendingCount ? organizerLabel + ' · ' + pendingCount + ' 项待核对' : organizerLabel" @click="openOrganizer">
           <el-icon><MagicStick /></el-icon>
           <span>{{ organizerLabel }}</span>
           <b v-if="pendingCount" aria-hidden="true">{{ pendingCount > 99 ? '99+' : pendingCount }}</b>
         </button>
-        <WecomImport v-if="enabled" :key="profile?.permission_revision" v-slot="{ open }" destination="sync"
+        <WecomImport v-if="enabled && canSync" :key="profile?.permission_revision" v-slot="{ open }" destination="sync"
           @connected="personal?.begin()" @blocked="personal?.reset()" @imported="personal?.track($event)"
           @visible="personal?.setPicker($event)" @records="personal?.showRecords()">
           <button type="button" class="sync-entry" aria-label="企微同步" @click="open">
@@ -112,15 +112,15 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="account">个人中心</el-dropdown-item>
-              <el-dropdown-item v-if="syncModule" command="module-sync">模块同步管理</el-dropdown-item>
+              <el-dropdown-item v-if="syncModule && canSync" command="module-sync">模块同步管理</el-dropdown-item>
               <el-dropdown-item v-if="auth.hasMenu('mcp')" command="workbuddy">WorkBuddy 接入</el-dropdown-item>
               <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
       </header>
-      <PersonalSync v-if="enabled" :key="profile?.permission_revision" ref="personal" />
-      <Organizer v-if="assistant.available" :key="'organizer-' + profile?.permission_revision" ref="organizer" :module-key="syncModule" />
+      <PersonalSync v-if="enabled && canSync" :key="profile?.permission_revision" ref="personal" />
+      <Organizer v-if="canOrganize" :key="'organizer-' + profile?.permission_revision" ref="organizer" :module-key="syncModule" />
       <main class="content">
         <RecordRouteOutlet />
       </main>
@@ -186,6 +186,8 @@ const syncModule = computed(() => {
 })
 const syncTarget = computed(() => ({ name: 'wecom-sync', params: { module: syncModule.value } }))
 const assistant = useAssistant()
+const canSync = computed(() => auth.hasSection('workspace', 'wecom_sync'))
+const canOrganize = computed(() => assistant.available && auth.hasSection('workspace', 'organizer'))
 const profile = computed(() => auth.profile)
 const enabled = computed(() => profile.value && profile.value.workbench_enabled !== false)
 const personal = ref()
@@ -207,7 +209,7 @@ const today = dayjs().format('YYYY年M月D日') + ' 星期' + W[dayjs().day()]
 // 能查看才显示入口，调用失败不显示、不影响其它菜单（技术方案 6.1）
 const alarmEntry = ref(null)
 async function loadAlarmEntry() {
-  if (!auth.hasMenu('service')) { alarmEntry.value = null; return }
+  if (!auth.hasSection('service', 'tickets')) { alarmEntry.value = null; return }
   try { alarmEntry.value = await api.get('/cs-workbench/alarm-entry', null, { silent: true }) }
   catch { alarmEntry.value = null }
 }

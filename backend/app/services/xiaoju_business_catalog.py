@@ -249,6 +249,11 @@ LABELS = {
 }
 
 ROUTE_LABELS = {
+    "admin.get_gpcg_config": "查看阳江政府采购日报配置",
+    "admin.update_gpcg_config": "调整阳江政府采购日报配置",
+    "hikvision_monitor.schools": "查看学校点位与设备在线状态",
+    "hikvision_monitor.workflow_batch": "批量更新巡检处理状态",
+    "hikvision_monitor.workflow_record": "更新巡检处理状态",
     "wecom_sync.modules": "查询已授权的企微同步模块",
     "wecom_sync.records": "查询企微已同步记录", "wecom_sync.related": "查询企微同步记录的关联数据",
     "wecom_approval.records": "查询审批台账", "wecom_approval.record_detail": "查看审批单详情",
@@ -447,6 +452,11 @@ class Operation:
     connection_id: str = ""
 
     def allowed(self, p, mcp_rows):
+        if self.route:
+            for dep in self.route.dependant.dependencies:
+                grant = getattr(dep.call, "section_grant", None)
+                if grant and not any(p.has_section(grant[0], key) for key in grant[1]):
+                    return False
         if self.module == "receivables" and p.data_scope != "all": return False
         if any(not any(p.has_menu(menu) for menu in group) for group in self.groups): return False
         if any(not p.can(button) for button in self.buttons): return False
@@ -948,7 +958,7 @@ def permission_revision(db, p: Principal) -> str:
     if p.has_menu("kb"):
         rows = db.execute(select(KbCategory.name, KbCategory.reviewer_roles).where(KbCategory.parent_id.is_(None)).order_by(KbCategory.name)).all()
         kb_sig = [(name, sorted(codes or [])) for name, codes in rows]
-    hik_member = bool(p.has_menu("technical_orders") and db.get(HikvisionParticipant, p.id) is not None)
+    hik_member = bool(p.has_section("technical_orders", "hikvision") and db.get(HikvisionParticipant, p.id) is not None)
     payload = {
         "grants": grants,
         "menus": sorted(p.menus),
