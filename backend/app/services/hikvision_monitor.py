@@ -124,16 +124,21 @@ def _query_records(records):
             raise ValueError("duplicate or missing asset code")
         stamp = row.get("collectedAt")
         duration = row.get("statusDurationTime")
+        changed = row.get("chgTimeStr") or row.get("statusUpdateTime")
         if isinstance(stamp, str) and "|" in stamp:
             # Compatibility with the original Windows forwarder's fixed schema.
             stamp, _, embedded = stamp.partition("|")
-            duration = duration or embedded
+            embedded_duration, _, embedded_change = embedded.partition("|")
+            duration = duration or embedded_duration
+            changed = changed or embedded_change
+        duration = str(duration or "").strip()[:64]
         valid[code] = {
             "asset_code": code, "name": str(row.get("name") or code)[:300],
             "region": str(row.get("region") or "")[:400], "ip": str(row.get("ip") or "")[:100],
             "online": str(row.get("online", "")), "recording": str(row.get("recording", "")),
             "platform_at": clean_time(stamp),
-            "platform_duration": str(duration or "").strip()[:64],
+            "platform_changed_at": clean_time(changed),
+            "platform_duration": duration if duration not in ("--", "—", "-") else "",
         }
     return valid
 
@@ -183,6 +188,17 @@ def encoder_subtypes(feed):
     return feed_subtypes(feed, "encoder")
 
 
+def _save_platform_times(incident, item):
+    if incident.recovery_confirmed_at:
+        return
+    changed = item["platform_changed_at"]
+    if incident.ip != item["ip"] or (changed and changed != incident.platform_changed_at):
+        incident.platform_changed_at = changed
+        incident.platform_duration = None
+    if item["platform_duration"]:
+        incident.platform_duration = item["platform_duration"]
+
+
 def _record_offline(db, kind, batch, seen_at, initial):
     incidents = {row.asset_code: row for row in db.scalars(select(HikvisionIncident).where(
         HikvisionIncident.kind == kind, HikvisionIncident.recovered_at.is_(None)))}
@@ -199,6 +215,7 @@ def _record_offline(db, kind, batch, seen_at, initial):
             incident = HikvisionIncident(kind=kind, asset_code=code, found_at=seen_at, initial=initial, in_scope=True)
             db.add(incident)
             new_count += 1
+        _save_platform_times(incident, item)
         incident.name, incident.region, incident.ip = item["name"], item["region"], item["ip"]
         incident.last_offline_at, incident.platform_at = seen_at, item["platform_at"]
     return new_count
@@ -209,11 +226,17 @@ def _snapshot(kind, row, previous, seen_at):
     result["platform_at"] = row["platform_at"].isoformat() if row["platform_at"] else None
     if kind in OFFLINE_KINDS:
         result["subtype"] = device_subtype(kind, row["name"])
-    if row["platform_duration"] and row["platform_duration"] not in ("--", "—", "-"):
+    changed = row["platform_changed_at"]
+    same_state = (previous and previous.get("online") == row["online"] and previous.get("ip") == row["ip"]
+                  and (not changed or changed == clean_time(previous.get("platform_changed_at"))))
+    if changed:
+        result["platform_changed_at"] = changed.isoformat()
+    elif same_state and previous.get("platform_changed_at"):
+        result["platform_changed_at"] = previous["platform_changed_at"]
+    if row["platform_duration"]:
         result["platform_duration"] = row["platform_duration"]
         result["duration_at"] = seen_at.isoformat()
-    elif (previous and previous.get("platform_duration") and previous.get("online") == row["online"]
-          and previous.get("ip") == row["ip"]):
+    elif same_state and previous.get("platform_duration"):
         # Older clients omit duration. Preserve only the last platform reading
         # for the very same state, including its original acquisition time.
         result["platform_duration"] = previous["platform_duration"]
@@ -223,8 +246,9 @@ def _snapshot(kind, row, previous, seen_at):
 
 
 def supplement_platform_readings(db, result, captured_at):
-    """Fill missing platform fields without changing incidents, counters or the collector sequence."""
+    """Enrich the matching snapshot without changing workflow, counts or sequence."""
     _lock(db)
+    active = {(r.kind, r.asset_code): r for r in db.scalars(open_incidents().with_for_update())}
     updated = {}
     for kind in LABELS:
         feed = db.get(HikvisionFeed, kind)
@@ -239,11 +263,14 @@ def supplement_platform_readings(db, result, captured_at):
             platform_at = clean_time(item.get("platform_at"))
             online = item.get("online", "1" if kind == "unrecorded" else "")
             if (row and in_target_platform(row) and row["ip"] == item["ip"]
-                    and row["online"] == online and row["platform_duration"]
+                    and row["online"] == online and (row["platform_duration"] or row["platform_changed_at"])
                     and (not previous_at or previous_at < captured_at)
                     and (not platform_at or row["platform_at"] and row["platform_at"] >= platform_at)):
-                item = {**item, "platform_duration": row["platform_duration"], "duration_at": captured_at.isoformat(),
-                        "duration_cached": False, "recording": row["recording"], "online": online}
+                incident = active.get((kind, item["asset_code"]))
+                if incident and incident.ip == item["ip"] and online == "0":
+                    _save_platform_times(incident, row)
+                item = _snapshot(kind, {**row, "name": item["name"], "region": item["region"],
+                                        "recording": row["recording"] or item.get("recording", "")}, item, captured_at)
                 updated[kind] += 1
             records.append(item)
         if updated[kind]:
@@ -633,13 +660,13 @@ def _claim_matches(row, status):
 def _incident_item(row, feeds, claim=None, workflow=None, platform_duration=None):
     return {
         "id": row.id, "kind": row.kind, "asset_code": row.asset_code, "name": row.name, "region": row.region,
-        "ip": row.ip, "found_at": row.found_at, "last_offline_at": row.last_offline_at,
+        "ip": row.ip, "found_at": row.platform_changed_at, "last_offline_at": row.last_offline_at,
         "platform_at": row.platform_at, "recovered_at": row.recovered_at, "initial": row.initial,
         "status": incident_status(row, feeds.get(row.kind)),
         "subtype": device_subtype(row.kind, row.name),
         "subtype_label": DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)],
         "source_label": SOURCE_LABELS[row.kind],
-        "platform_duration": platform_duration,
+        "platform_duration": row.platform_duration or platform_duration,
         "workflow": workflow,
         "category": "current" if row.recovered_at is None else "history",
         "category_label": "当前离线" if row.recovered_at is None else "离线历史",
@@ -701,7 +728,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
                     items.append({
                         "id": f"unrecorded:{row['asset_code']}", "kind": "unrecorded",
                         "asset_code": row["asset_code"], "name": row["name"], "region": row["region"],
-                        "ip": row["ip"], "found_at": None, "last_offline_at": None,
+                        "ip": row["ip"], "found_at": clean_time(row.get("platform_changed_at")), "last_offline_at": None,
+                        "platform_duration": row.get("platform_duration"),
                         "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                         "initial": False, "status": "unrecorded", "category": "unrecorded",
                         "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头",
@@ -721,7 +749,8 @@ def detail(db, p, tab, kind, keyword, page, size, claim_status="", device_type="
                 items.append({
                     "id": f"unrecorded:{row['asset_code']}", "kind": "unrecorded",
                     "asset_code": row["asset_code"], "name": row["name"], "region": row["region"],
-                    "ip": row["ip"], "found_at": None, "last_offline_at": None,
+                    "ip": row["ip"], "found_at": clean_time(row.get("platform_changed_at")), "last_offline_at": None,
+                    "platform_duration": row.get("platform_duration"),
                     "platform_at": clean_time(row["platform_at"]), "recovered_at": None,
                     "initial": False, "status": "unrecorded", "category": "unrecorded",
                     "category_label": "未录制", "subtype": "camera", "subtype_label": "摄像头",

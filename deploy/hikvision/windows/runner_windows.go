@@ -20,6 +20,7 @@ func readPortal(root string, cfg configuration, state *patrolState) results {
 	}
 	input, err := json.Marshal(map[string]any{
 		"supportsStatusDurationTime": true,
+		"supportsStatusChangeTime":   true,
 		"settings": map[string]any{
 			"portal_url": cfg.PortalURL, "account": cfg.Account, "password": cfg.Password,
 			"allow_http": true, "web_headers": cfg.WebHeaders,

@@ -23,8 +23,8 @@ FEED_STATUS = {"ok": "采集成功", "archive": "历史快照", "waiting": "等�
                "failed": "采集失败", "stale": "等待更新"}
 INCIDENT_HEADERS = ["类型", "数据来源", "状态", "名称", "所在区域", "资源编码", "IP 地址", "首次发现",
                     "最近离线", "平台采集时间", "发现批次", "下单状态", "接单状态", "恢复状态",
-                    "接单人", "接单时间", "撤回状态"]
-INCIDENT_WIDTHS = [15, 18, 13, 38, 38, 31, 21, 22, 22, 22, 15, 15, 15, 15, 18, 22, 15]
+                    "接单人", "接单时间", "撤回状态", "持续时间"]
+INCIDENT_WIDTHS = [15, 18, 13, 38, 38, 31, 21, 22, 22, 22, 15, 15, 15, 15, 18, 22, 15, 21]
 EXCEL_ROWS = 1_048_576
 SCHOOL_COLUMNS = (
     ("region", "所在区域", 16), ("school_name", "学校名称（底表）", 40), ("platform_name", "学校名称（平台）", 40),
@@ -119,8 +119,8 @@ def build_workbook(db, **filters):
     current = _sheet(workbook, "当前离线", INCIDENT_HEADERS, INCIDENT_WIDTHS)
     history = _sheet(workbook, "离线历史", ["事件编号", *INCIDENT_HEADERS, "确认恢复"], [15, *INCIDENT_WIDTHS, 22])
     recording = _sheet(workbook, "未录制", ["监控点名称", "所在区域", "资源编码", "IP 地址",
-                                              "状态", "录制状态", "平台巡检时间（北京时间）"],
-                       [38, 38, 31, 21, 14, 14, 33])
+                                              "状态", "录制状态", "平台巡检时间（北京时间）", "首次发现时间", "持续时间"],
+                       [38, 38, 31, 21, 14, 14, 33, 24, 21])
     as_of = utcnow()
     for kind in LABELS:
         label = DISPLAY_LABELS[kind]
@@ -145,33 +145,34 @@ def build_workbook(db, **filters):
         claim_active = row.claimed_at is not None and row.claim_withdrawn_at is None
         kind_label = DEVICE_SUBTYPE_LABELS[device_subtype(row.kind, row.name)]
         data = [kind_label, SOURCE_LABELS[row.kind], STATUS[incident_status(row, feeds.get(row.kind))],
-                row.name, row.region, row.asset_code, row.ip, row.found_at, row.last_offline_at, row.platform_at,
+                row.name, row.region, row.asset_code, row.ip, row.platform_changed_at, row.last_offline_at, row.platform_at,
                 "首次巡检" if row.initial else "后续巡检",
                 "已下单" if row.ordered_at else "未下单",
                 "已接单" if claim_active else "未接单",
                 "已恢复" if (row.recovered_at or row.recovery_confirmed_at) else "未恢复",
                 claimant_names.get(row.claimed_by_id, ""), row.claimed_at,
-                "已撤回" if row.claim_withdrawn_at else "未撤回"]
+                "已撤回" if row.claim_withdrawn_at else "未撤回", row.platform_duration]
         restored_at = row.recovery_confirmed_at or row.recovered_at
         if restored_at is None:
             _append(current, data)
             current_rows += 1
             continue
         if history_rows == EXCEL_ROWS:
-            _filter(history, 19, history_rows)
+            _filter(history, len(INCIDENT_HEADERS) + 2, history_rows)
             part += 1
             history = _sheet(workbook, f"离线历史 {part}", ["事件编号", *INCIDENT_HEADERS, "确认恢复"],
                              [15, *INCIDENT_WIDTHS, 22])
             history_rows = 1
         _append(history, (row.id, *data, restored_at))
         history_rows += 1
-    _filter(current, 17, current_rows)
-    _filter(history, 19, history_rows)
+    _filter(current, len(INCIDENT_HEADERS), current_rows)
+    _filter(history, len(INCIDENT_HEADERS) + 2, history_rows)
     records = feeds["unrecorded"].records if "unrecorded" in feeds else []
     for row in sorted(records, key=lambda r: (r["region"], r["name"], r["asset_code"])):
         _append(recording, (row["name"], row["region"], row["asset_code"], row["ip"],
-                            "在线", "未录制", clean_time(row["platform_at"])))
-    _filter(recording, 7, len(records) + 1)
+                            "在线", "未录制", clean_time(row["platform_at"]),
+                            clean_time(row.get("platform_changed_at")), row.get("platform_duration")))
+    _filter(recording, 9, len(records) + 1)
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()

@@ -73,7 +73,7 @@ def test_manual_claim_withdrawal_and_concurrent_updates(client, db, login, hikvi
         book = load_workbook(BytesIO(client.get(BASE + "/report.xlsx", headers=headers[winner]).content), read_only=True)
         try:
             header = next(book["当前离线"].iter_rows(max_row=1, values_only=True))
-            assert list(header[11:]) == ["下单状态", "接单状态", "恢复状态", "接单人", "接单时间", "撤回状态"]
+            assert list(header[11:]) == ["下单状态", "接单状态", "恢复状态", "接单人", "接单时间", "撤回状态", "持续时间"]
             row = next(row for row in book["当前离线"].iter_rows(min_row=2, values_only=True) if row[5] == code)
             assert row[11:17] == ("未下单", "未接单", "未恢复", people[winner].name, row[15], "已撤回")
         finally:

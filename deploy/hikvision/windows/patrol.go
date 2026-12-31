@@ -65,6 +65,7 @@ type device struct {
 	Recording          string `json:"recording"`
 	CollectedAt        string `json:"collectedAt"`
 	StatusDurationTime string `json:"statusDurationTime,omitempty"`
+	ChangedAt          string `json:"chgTimeStr,omitempty"`
 }
 
 type feed struct {

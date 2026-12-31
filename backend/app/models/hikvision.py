@@ -34,6 +34,8 @@ class HikvisionIncident(TimestampMixin, Base):
     region: Mapped[str] = mapped_column(String(400))
     ip: Mapped[str] = mapped_column(String(100))
     found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    platform_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    platform_duration: Mapped[str | None] = mapped_column(String(64))
     last_offline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     platform_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

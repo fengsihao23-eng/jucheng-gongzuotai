@@ -121,6 +121,11 @@ def _event_groups(db, index):
     return pending, history
 
 
+def _platform_first(incidents):
+    """Use a reported change of state; upload times are not state changes."""
+    return min((r.platform_changed_at for _, r in incidents if r.platform_changed_at), default=None)
+
+
 def _site_workflow(incidents):
     if not incidents:
         return None
@@ -200,14 +205,17 @@ def _history_rows(db, index, history, p, claim, device_type, keyword):
     for (i, closed), group in selected.items():
         school = index.schools[i]
         group.sort(key=lambda entry: (DEVICES.index(entry[0]), entry[1].id))
-        first = min(r.found_at for _, r in group)
+        first = _platform_first(group)
         role, primary = group[0]
         platform_name = primary.name if role == "camera" else _ENCODER_SUFFIX.sub("", primary.name)
         manual = all(r.recovery_confirmed_at is not None for _, r in group)
         can_undo = bool(may_change and manual and all(
             r.recovered_at is None and (manager or r.recovery_confirmed_by_id == p.id) for _, r in group))
         steps = logs[i, closed]
-        steps.add((first, "首次发现", "工作台"))
+        if first:
+            steps.add((first, "首次发现", "海康平台"))
+        else:
+            steps.add((min(r.found_at for _, r in group), "工作台登记", "工作台"))
         if manual and not any(label == "人工恢复" for _, label, _ in steps):
             steps.add((closed, "人工恢复", "原操作人"))
         for _, r in group:
@@ -287,7 +295,10 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             if not any(search in term.casefold() for term in terms):
                 continue
         visible.sort(key=lambda pair: (-pair[1].found_at.timestamp(), pair[1].id))
-        found_at = min((r.found_at for _, r in visible), default=None)
+        # A site keeps its timestamp when the user changes the device filter.
+        found_at = _platform_first(incidents)
+        if missing_recording and (not incidents or category == "unrecorded"):
+            found_at = monitor.clean_time(camera.get("platform_changed_at"))
         roles = offline or (["camera"] if missing_recording else [])
         if missing_recording and (category == "unrecorded" or device_type == "camera"):
             roles = ["camera"]
@@ -299,6 +310,7 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             **{f"{k}_ip": ips[k] for k in DEVICES},
             **{f"{k}_status": STATUS.get(devices.get(k, {}).get("online"), MISSING) for k in DEVICES},
             "offline_count": len(offline), "recording_status": recording, "found_at": found_at,
+            "device_durations": {k: devices.get(k, {}).get("platform_duration") or MISSING for k in DEVICES},
             "duration": _duration(devices, roles), "duration_at": min(filter(None, times), default=None),
             "duration_cached": any(devices[k].get("duration_cached") for k in roles if k in devices),
         }
@@ -317,7 +329,7 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
                 ))
             row["workflow"] = workflow
             row["events"] = [
-                {"id": r.id, "label": LABELS[k], "ip": r.ip, "found_at": r.found_at,
+                {"id": r.id, "label": LABELS[k], "ip": r.ip, "found_at": r.platform_changed_at,
                  "status": monitor.incident_status(r, feeds.get(r.kind)),
                  "workflow": monitor._workflow_state(r, p, manager, may_change, names.get(r.claimed_by_id))}
                 for k, r in visible

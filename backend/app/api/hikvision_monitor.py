@@ -64,6 +64,7 @@ class DeviceReading(BaseModel):
     recording: str = Field(default="", max_length=16)
     collectedAt: str = Field(default="", max_length=80)
     statusDurationTime: str = Field(default="", max_length=64)
+    chgTimeStr: str = Field(default="", max_length=48)
 
 
 class FeedReading(BaseModel):

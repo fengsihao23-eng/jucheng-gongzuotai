@@ -16,6 +16,7 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
     admin = login("admin")
     now = utcnow().replace(microsecond=0)
     start = now - timedelta(days=2, hours=6)
+    changed = start.astimezone(monitor.TZ) - timedelta(hours=1, seconds=14)
     for model in (HikvisionFeed, HikvisionIncident, HikvisionSchoolScope):
         db.execute(delete(model))
     active, _ = scope.publish(db, ledger(), "全量.xlsx", "demo")
@@ -27,7 +28,8 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
     assert updated and len(active.identities["schools"]) == 1
     records = {
         "camera": {"records": [
-            {**item("c", "0", "金龙学校后门", "192.0.2.2/192.0.2.22"), "statusDurationTime": "2天6.65小时"},
+            {**item("c", "0", "金龙学校后门", "192.0.2.2/192.0.2.22"), "statusDurationTime": "2天6.65小时",
+             "chgTimeStr": changed.strftime("%Y-%m-%d %H:%M:%S")},
             item("closed", "0", "江城区金龙学校", "192.0.2.1"),
         ]},
         "encoder": {"records": [
@@ -58,9 +60,11 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         assert row["region"] == "江城区" and row["offline_count"] == 3
         assert row["camera_ip"] == "192.0.2.2" and row["recording_status"] == "—"
         assert row["duration"] == "摄像头 2天6.65小时\n录像机 2天6.65小时\n报警盒 2天6.67小时"
-        assert row["found_at"] == start.astimezone(monitor.TZ).isoformat()
+        assert row["found_at"] == changed.isoformat()
+        assert row["device_durations"] == {"camera": "2天6.65小时", "recorder": "2天6.65小时", "alarm_box": "2天6.67小时"}
         assert len(row["events"]) == 3
         recorder = page(device_type="recorder", category="current")["items"][0]
+        assert recorder["found_at"] == row["found_at"]
         assert len(recorder["events"]) == 1 and recorder["duration"] == "2天6.65小时"
         assert page(keyword="金龙学校后门")["total"] == 1
         resp = client.get(BASE + "/report.xlsx", headers=admin)
@@ -75,7 +79,7 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
             assert [c.value for c in sheet[2]][3:11] == [
                 "192.0.2.2", "192.0.2.22", "192.0.2.42", "离线", "离线", "离线", 3, "—"]
             assert sheet["M2"].value == row["duration"]
-            assert sheet["L2"].value == start.astimezone(monitor.TZ).replace(tzinfo=None)
+            assert sheet["L2"].value == changed.replace(tzinfo=None)
             book.close()
         ids = recorder["workflow"]["incident_ids"]
         assert len(ids) == 3 and ids == sorted(event["id"] for event in row["events"])
@@ -130,8 +134,10 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         response = client.get(BASE + "/report.xlsx", params={"keyword": "不存在的学校"}, headers=admin)
         assert load_workbook(BytesIO(response.content)).active.max_row == 1
         records["camera"]["records"][0].pop("statusDurationTime")
+        records["camera"]["records"][0].pop("chgTimeStr")
         poll(now + timedelta(minutes=2))
         assert page()["duration_notice"]
+        assert page()["items"][0]["found_at"] == changed.isoformat()
         assert page(device_type="camera")["items"][0]["duration"] == "2天6.65小时"
         assert monitor.supplement_platform_readings(db, {
             "camera": {"records": [{**records["camera"]["records"][0], "statusDurationTime": "2天6.72小时"}]}
@@ -146,6 +152,7 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         assert update("ordered").status_code == 409
         assert update("ordered", still_open["incident_ids"]).json()["data"]["updated"] == 2
         unrecorded = page(category="unrecorded")["items"][0]
+        assert unrecorded["found_at"] is None
         assert unrecorded["duration"] == "—" and unrecorded["offline_count"] == 2
         assert unrecorded["camera_status"] == "在线" and unrecorded["recording_status"] == "未录制"
         assert not page(category="current", device_type="camera")["items"]
@@ -194,3 +201,26 @@ def test_no_ambiguous_name_or_cross_device_fallback():
     assert index.match("camera", school["name"], "192.0.2.99") is None
     assert index.match("camera", school["name"], "192.0.2.22") is None
     assert index.match("camera", school["name"], "无") is None
+
+
+def test_platform_times_use_their_own_fields_across_windows_versions():
+    t = "2026-12-31T17:45:11+08:00"
+    changed = "2026-12-31 09:39:14"
+    device = item("c1", "0", "示例幼儿园", "192.0.2.2")
+    native = dict(device, collectedAt=t, statusDurationTime="8.09小时", chgTimeStr=changed)
+    legacy = dict(device, collectedAt=f"{t}|8.09小时|{changed}")
+    row = monitor._query_records([native])["c1"]
+    assert row == monitor._query_records([legacy])["c1"]
+    assert row["platform_changed_at"].isoformat() == "2026-12-31T09:39:14+08:00"
+    assert row["platform_at"].isoformat() == t
+    assert row["platform_duration"] == "8.09小时"
+    early = monitor._snapshot("camera", row, None, utcnow())
+    old = monitor._query_records([dict(device, collectedAt=t)])["c1"]
+    preserved = monitor._snapshot("camera", old, early, utcnow())
+    assert preserved["platform_changed_at"] == early["platform_changed_at"]
+    assert preserved["platform_duration"] == early["platform_duration"] and preserved["duration_cached"]
+    new_state = monitor._snapshot("camera", dict(old, online="1"), preserved, utcnow())
+    assert not new_state.get("platform_changed_at") and not new_state.get("platform_duration")
+    changed_again = monitor._snapshot("camera", dict(old, platform_changed_at=utcnow()), preserved, utcnow())
+    assert not changed_again.get("platform_duration")
+    assert monitor._query_records([dict(device, collectedAt=t + "|8.09小时")])["c1"]["platform_changed_at"] is None

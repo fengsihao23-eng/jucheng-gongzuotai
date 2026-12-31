@@ -68,7 +68,7 @@
               <p>“摄像头”沿用视频监控点口径，包含该接口返回的摄像头和录像机。“录像机”和“报警盒”分别统计编码设备接口中对应的设备。在线分布只计算已明确在线或离线的设备。</p>
               <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
               <p>巡检明细按点位显示当前待处理的离线和未录制记录。离线数量只计三类设备中明确离线的台数。缺少平台数据时显示“—”。</p>
-              <p>首次发现时间取该点位本次异常最早的离线事件。持续时间直接取海康的状态持续时长，设备时长不同则分别列出。仅未录制时显示摄像头的在线时长。</p>
+              <p>首次发现时间取海康返回的状态变更时间。同一点位多台设备离线时取最早的有效值，缺失时显示“—”。持续时间直接取平台的状态持续时长。仅未录制时显示摄像头的在线状态变更时间和时长。</p>
               <p>每个点位统一处理，设备筛选不拆分工单。恢复后自动归档，同一时间恢复的同一处点位计一次。人工恢复可由操作人或管理员撤回，平台确认恢复后锁定。上方设备数量仍按平台实际状态统计。</p>
             </div>
           </el-popover>
@@ -113,7 +113,7 @@
                   </div>
                 </div>
                 <div>离线数量 {{ row.offline_count }}　录制状态 {{ row.recording_status }}</div>
-                <div>首次发现时间　{{ time(row.found_at) }}</div>
+                <div>首次发现时间　{{ fullTime(row.found_at) }}</div>
                 <div class="site-duration">持续时间 <span class="platform-duration">{{ row.duration }}</span></div>
                 <HikvisionWorkflow :row="row" :pairs="workflowPairs" :busy="isBusy(row)" @choose="chooseWorkflow" />
               </div>
@@ -150,7 +150,7 @@
               </template>
             </el-table-column>
             <el-table-column label="首次发现时间" :width="columns.time">
-              <template #default="{ row }">{{ time(row.found_at) }}</template>
+              <template #default="{ row }"><span class="site-time">{{ fullTime(row.found_at) }}</span></template>
             </el-table-column>
             <el-table-column label="持续时间" :width="columns.duration">
               <template #default="{ row }">
@@ -429,6 +429,26 @@ async function loadRecords() {
 function isBusy(row) {
   return batchBusy.value || loading.value || recordsLoading.value || workflowRequests.has(row.id)
 }
+function faultNumber(n) {
+  const digits = '零一二三四五六七八九'
+  if (n < 10) return digits[n]
+  return (n < 20 ? '' : digits[Math.floor(n / 10)]) + '十' + (n % 10 ? digits[n % 10] : '')
+}
+function showOrderCard(sites) {
+  const faults = sites.map((row, index) => [
+    '故障' + faultNumber(index + 1) + '：',
+    '所在区域：' + row.region,
+    '学校名称：' + row.school_name,
+    ...devices.map(d => d.label + 'IP：' + row[d.key + '_ip'] + '　状态：' + row[d.key + '_status']),
+    '持续时间：',
+    ...devices.map(d => d.label + ' ' + (row.device_durations?.[d.key] || '—')),
+  ].join('\n'))
+  claimCards.value = [{
+    ordered: true, count: sites.length, cached: sites.some(row => row.duration_cached),
+    school_name: sites.length === 1 ? sites[0].school_name : '共 ' + sites.length + ' 条故障',
+    text: faults.join('\n\n'),
+  }]
+}
 function makeClaimCard(row, result) {
   const lines = [
     '一键报警 · 已接单',
@@ -443,7 +463,7 @@ function makeClaimCard(row, result) {
     '接单人　' + result.operator,
     '接单时间　' + fullTime(result.at),
   ]
-  return { school_name: row.school_name, text: lines.filter(Boolean).join('\n') }
+  return { school_name: row.school_name, text: lines.filter(Boolean).join('\n'), cached: row.duration_cached }
 }
 function canSelectRow(row) {
   return !!row.workflow?.can_change
@@ -456,7 +476,9 @@ async function updateSites(sites, status, expectedRecoveryAt) {
     const result = await api.patch(url + '/records/workflow/batch', {
       incident_ids: ids, status, expected_recovery_at: expectedRecoveryAt,
     })
-    if (status === 'claimed' && result.updated) {
+    if (status === 'ordered') {
+      showOrderCard(sites)
+    } else if (status === 'claimed' && result.updated) {
       const updated = new Set(result.updated_ids)
       claimCards.value = sites.filter(row => row.workflow.incident_ids.some(id => updated.has(id)))
         .map(row => makeClaimCard(row, result))
@@ -472,6 +494,7 @@ async function updateSites(sites, status, expectedRecoveryAt) {
   }
 }
 function chooseWorkflow(row, status) {
+  if (status === 'ordered' && row.workflow.ordered) return showOrderCard([row])
   if (status === 'claimed' && row.workflow.claimed) {
     claimCards.value = [makeClaimCard(row, { operator: row.workflow.claimed_by || '—', at: row.workflow.claimed_at })]
     return
@@ -703,6 +726,7 @@ onUnmounted(() => {
 .details :deep(.el-table.dense .cell) { padding-inline: 4px; font-size: 12px; }
 .details :deep(.el-table.dense .el-button) { font-size: 12px; }
 .site-ip { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.site-time { display: block; word-break: keep-all; overflow-wrap: normal; font-variant-numeric: tabular-nums; font-size: 12px; }
 .compact-site { display: grid; gap: 4px; line-height: 1.6; container-type: inline-size; }
 .site-source { color: var(--jc-ink-3); }
 .site-devices { display: grid; gap: 5px; margin-block: 4px; }

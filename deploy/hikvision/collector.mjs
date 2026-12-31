@@ -58,6 +58,7 @@ function asset(row) {
     ip: (scalar(row.resourceIp) || scalar(row.complexIp)).slice(0, 100), online: scalar(row.status).slice(0, 16),
     recording: scalar(row.recordStatus).slice(0, 16), collectedAt: scalar(row.collectTime).slice(0, 80),
     statusDurationTime: scalar(row.statusDurationTime).slice(0, 64),
+    chgTimeStr: (scalar(row.chgTimeStr) || scalar(row.statusUpdateTime)).slice(0, 48),
   };
 }
 
@@ -276,13 +277,15 @@ if (process.argv[2] === "--stdio-state") {
       write: async (name, value) => { state[name] = value; },
     };
     result = await collect(payload.settings, storage);
-    // Previously installed Windows hosts only forward the original seven fields.
-    // Keep their timestamp intact as the first part of the 80-character field.
-    if (!payload.supportsStatusDurationTime) {
+    // Older Windows hosts drop unknown fields. Keep the timestamp first and
+    // preserve the original collector's 80-character limit on the wire.
+    if (!payload.supportsStatusChangeTime) {
       for (const feed of Object.values(result)) {
         for (const device of feed.records || []) {
-          const stamp = device.collectedAt + "|" + device.statusDurationTime;
-          if (device.statusDurationTime && stamp.length <= 80) device.collectedAt = stamp;
+          if (!device.statusDurationTime && !device.chgTimeStr) continue;
+          const values = [device.collectedAt, device.statusDurationTime, device.chgTimeStr];
+          if (values.join("|").length > 80) values.pop();
+          if (values.join("|").length <= 80) device.collectedAt = values.join("|");
         }
       }
     }

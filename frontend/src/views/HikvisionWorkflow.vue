@@ -22,7 +22,7 @@ const props = defineProps({ row: { type: Object, required: true }, pairs: { type
 const emit = defineEmits(['choose', 'process', 'undo'])
 function choose(pair, option) {
   const { row, busy } = props
-  if (!busy && row.workflow.can_change && (option.status === 'claimed' || row.workflow[pair.field] !== option.value)) {
+  if (!busy && row.workflow.can_change && (['ordered', 'claimed'].includes(option.status) || row.workflow[pair.field] !== option.value)) {
     emit('choose', row, option.status)
   }
 }

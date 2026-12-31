@@ -43,6 +43,6 @@ systemctl start jucheng-hikvision.service
 
 工作台按「全量」已安装点位的三类 IP 归并巡检事件，同名点位分开。Excel 第一张「巡检明细」与页面共用查询条件，导出所有匹配页。其余工作表保留逐设备记录及工单信息。
 
-持续时间使用平台返回的 `statusDurationTime` 原文。同一设备状态发生变化后不沿用原时长。旧客户端没有上报时长时，仅保留同 IP、同资源编码、同状态的最后一次平台原值及其采集时间，缺失时留空。
+首次发现时间使用平台状态变更时间 `chgTimeStr`，同一点位取本次离线设备中最早的有效值。平台没有返回时显示“—”。工作台本地登记时间只用于审计。持续时间使用平台返回的 `statusDurationTime` 原文。同一设备状态发生变化后不沿用原时长。旧客户端没有上报时长时，仅保留同 IP、同资源编码、同状态的最后一次平台原值及其采集时间，缺失时留空。
 
-已安装的 Windows 采集器无需重装。在现场电脑上先备份正在使用的 `%LOCALAPPDATA%\Jucheng\Hikvision\runtime-*\collector.mjs`，用本目录下的 `collector.mjs` 替换。下次巡检自动读取新脚本，保留现有工作台绑定。原版 Windows 主程序只转发固定字段，脚本使用兼容格式 `collectedAt|statusDurationTime`，新主程序分字段上报。先更新工作台后端再替换脚本。
+已安装的 Windows 采集器无需重装。在现场电脑上先备份正在使用的 `%LOCALAPPDATA%\Jucheng\Hikvision\runtime-*\collector.mjs`，用本目录下的 `collector.mjs` 替换。下次巡检自动读取新脚本，保留现有工作台绑定。原版 Windows 主程序只转发固定字段，脚本使用兼容格式 `collectedAt|statusDurationTime|chgTimeStr`，新主程序分字段上报。先更新工作台后端再替换脚本。
