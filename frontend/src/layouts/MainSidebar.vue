@@ -8,6 +8,7 @@
       <button v-if="mobile" type="button" class="close" aria-label="关闭导航菜单" @click="emit('close')">
         <el-icon :size="22"><Close /></el-icon>
       </button>
+      <div v-else id="sidebar-toggle-slot" />
     </div>
     <div v-if="mobile && searchable" class="search">
       <el-input v-model="query" :prefix-icon="Search" clearable placeholder="搜索菜单" aria-label="搜索菜单" />
@@ -111,7 +112,9 @@ onMounted(() => {
   width: var(--jc-sidebar-w); flex-shrink: 0; background: var(--jc-surface); border-right: 1px solid var(--jc-line);
   position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column;
 }
-.brand { display: block; padding: 16px 18px 12px; border-bottom: 1px solid var(--jc-line-2); text-decoration: none; }
+.brand-row { display: flex; align-items: center; justify-content: space-between; }
+.side:not(.mobile) .brand-row { border-bottom: 1px solid var(--jc-line-2); padding-right: 12px; }
+.brand { display: block; padding: 16px 18px 12px; text-decoration: none; }
 nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
 .gt { font-size: 11px; color: var(--jc-ink-4); letter-spacing: 0.12em; padding: 16px 10px 6px; }
 .item {
@@ -134,8 +137,8 @@ nav { flex: 1; overflow-y: auto; padding: 8px 10px 16px; }
   position: static; width: 100%; height: 100%; border: 0;
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.mobile .brand-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 6px 18px; }
-.mobile .brand { padding: 4px 0; border: 0; }
+.mobile .brand-row { padding: 8px 8px 6px 18px; }
+.mobile .brand { padding: 4px 0; }
 .close {
   display: grid; place-items: center; width: 44px; height: 44px; background: none;
   border: 0; border-radius: 50%; cursor: pointer; color: var(--jc-ink-2);

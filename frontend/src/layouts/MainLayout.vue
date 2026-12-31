@@ -18,10 +18,19 @@
         </div>
       </MainSidebar>
     </el-drawer>
-    <MainSidebar v-else :mode="mode" :alarm-entry="alarmEntry" />
+    <MainSidebar v-else v-show="!sidebarHidden" id="workspace-sidebar" :mode="mode" :alarm-entry="alarmEntry" />
 
-    <div class="main">
+    <div class="main" :class="{ 'sidebar-hidden': !mobile && sidebarHidden }">
       <header class="top jc-noprint">
+        <Teleport v-if="!mobile" to="#sidebar-toggle-slot" :disabled="sidebarHidden" defer>
+          <button ref="sidebarToggle" type="button" class="sidebar-toggle" aria-controls="workspace-sidebar"
+            :aria-expanded="!sidebarHidden" :aria-label="toggleLabel" :title="toggleLabel" @click="toggleSidebar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <rect x="2.5" y="3.75" width="19" height="16.5" rx="3.5" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+        </Teleport>
         <button v-if="mobile" type="button" class="menu-trigger" aria-haspopup="dialog" aria-controls="workspace-menu"
                 :aria-expanded="menuOpen" :aria-label="'打开导航菜单，当前页面' + route.meta.title" @click="menuOpen = true">
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -121,7 +130,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { Connection, FullScreen, MagicStick } from '@element-plus/icons-vue'
@@ -147,6 +156,24 @@ watch([mobile, () => route.fullPath], () => {
   notificationPopover.value?.hide()
 })
 const auth = useAuth()
+const sidebarHidden = ref(false)
+const sidebarToggle = ref(null)
+const toggleLabel = computed(() => sidebarHidden.value ? '显示侧边栏' : '隐藏侧边栏')
+const sidebarKey = computed(() => auth.profile?.id ? 'jc_sidebar_hidden:' + auth.profile.id : '')
+watch(sidebarKey, key => {
+  try { sidebarHidden.value = !!key && localStorage.getItem(key) === '1' }
+  catch { sidebarHidden.value = false }
+}, { immediate: true })
+
+async function toggleSidebar() {
+  sidebarHidden.value = !sidebarHidden.value
+  try {
+    if (sidebarKey.value) localStorage.setItem(sidebarKey.value, sidebarHidden.value ? '1' : '0')
+  } catch { /* 禁用本地存储时，仍可在当前页面切换。 */ }
+  await nextTick()
+  sidebarToggle.value?.focus({ preventScroll: true })
+}
+
 const syncModule = computed(() => {
   if (route.name === 'wecom-sync') return ''
   if (route.name === 'tender-projects') {
@@ -239,6 +266,15 @@ onBeforeUnmount(() => {
 <style scoped>
 .shell { display: flex; min-height: 100vh; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.main.sidebar-hidden { --jc-page-max: 100%; }
+.sidebar-toggle {
+  display: grid; place-items: center; flex: none; width: 36px; height: 36px;
+  border: 0; border-radius: 7px; background: transparent; padding: 0;
+  color: var(--jc-ink-3); cursor: pointer;
+}
+.sidebar-toggle:hover { color: var(--jc-brand); background: var(--jc-brand-50); }
+.sidebar-toggle:focus-visible { outline: 2px solid var(--jc-brand); outline-offset: 1px; }
+.top > .sidebar-toggle { margin-left: -8px; }
 .top {
   height: var(--jc-header-h); display: flex; align-items: center; gap: 16px;
   /* 左右内边距跟随 .jc-page 内容列：宽屏时内容居中于 1600px，顶栏同步内缩，面包屑与页面标题左边缘保持对齐 */
