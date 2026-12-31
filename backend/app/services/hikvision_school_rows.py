@@ -1,5 +1,5 @@
 """School-level patrol rows shared by the workbench and its Excel download."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 
 from app.core.timeutil import TZ
@@ -101,6 +101,44 @@ def duration_notice(rows):
     return ""
 
 
+def _group_incidents(db, index):
+    groups = defaultdict(list)
+    for incident in db.scalars(monitor.visible_incidents()):
+        match = index.match(incident.kind, incident.name, incident.ip)
+        if match:
+            i, role = match
+            groups[i].append((role, incident))
+    return groups
+
+
+def _site_workflow(incidents):
+    if not incidents:
+        return None
+    # Prior outages must not make a newly offline site look claimed or recovered.
+    active = [r for _, r in incidents if r.recovered_at is None]
+    current = active or [max((r for _, r in incidents), key=lambda r: (r.recovered_at, r.id))]
+    return {
+        "ordered": any(monitor._workflow_matches(r, "ordered") for r in current),
+        "claimed": any(monitor._workflow_matches(r, "claimed") for r in current),
+        "recovered": all(monitor._workflow_matches(r, "recovered") for r in current),
+        "incident_ids": sorted(r.id for r in active),
+    }
+
+
+def _site_statuses(workflow):
+    return ("ordered" if workflow["ordered"] else "un_ordered",
+            "claimed" if workflow["claimed"] else "unclaimed",
+            "recovered" if workflow["recovered"] else "unrecovered")
+
+
+def workflow_counts(db, ledger):
+    index = SchoolIndex(ledger.identities.get("schools", []) if ledger else [])
+    counts = Counter()
+    for incidents in _group_incidents(db, index).values():
+        counts.update(_site_statuses(_site_workflow(incidents)))
+    return {key: counts[key] for key in ("ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered")}
+
+
 def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="all"):
     ledger = scope.current(db)
     if not ledger or not ledger.identities.get("schools"):
@@ -108,12 +146,7 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
     index = SchoolIndex(ledger.identities["schools"])
     feeds = monitor.feed_map(db)
     snapshots = _status_snapshot(feeds, ledger.identities, index)
-    events = defaultdict(list)
-    for incident in db.scalars(monitor.visible_incidents()):
-        match = index.match(incident.kind, incident.name, incident.ip)
-        if match:
-            i, role = match
-            events[i].append((role, incident))
+    events = _group_incidents(db, index)
     if p is not None:
         manager, may_change = monitor._workflow_permissions(db, p)
     search = keyword.strip().casefold()
@@ -134,10 +167,13 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             continue
         if category == "history" and not incidents:
             continue
+        # Filtering the display by device must not split a site's workflow.
+        workflow = _site_workflow(incidents)
+        if claim and (not workflow or claim not in _site_statuses(workflow)):
+            continue
         visible = [(k, r) for k, r in incidents if (not device_type or device_type == k)
-                   and monitor._workflow_matches(r, claim)
                    and (category != "current" or (k in offline and r.recovered_at is None))]
-        if not visible and (claim or device_type and not (device_type == "camera" and missing_recording)):
+        if not visible and device_type and not (device_type == "camera" and missing_recording):
             continue
         if category == "unrecorded" and device_type not in ("", "camera"):
             continue
@@ -178,6 +214,14 @@ def school_rows(db, *, p=None, device_type="", claim="", keyword="", category="a
             "duration_cached": any(devices[k].get("duration_cached") for k in roles if k in devices),
         }
         if p is not None:
+            if workflow:
+                editable = may_change and bool(workflow["incident_ids"])
+                workflow["can_change"] = editable
+                workflow["can_withdraw"] = editable and (manager or all(
+                    r.claimed_by_id == p.id for _, r in incidents
+                    if r.recovered_at is None and monitor._workflow_matches(r, "claimed")
+                ))
+            row["workflow"] = workflow
             row["events"] = [
                 {"id": r.id, "label": LABELS[k], "ip": r.ip, "found_at": r.found_at,
                  "status": monitor.incident_status(r, feeds.get(r.kind)),

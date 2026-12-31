@@ -77,11 +77,25 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
             assert sheet["M2"].value == row["duration"]
             assert sheet["L2"].value == start.astimezone(monitor.TZ).replace(tzinfo=None)
             book.close()
-        ids = [event["id"] for event in recorder["events"]]
-        assert client.patch(BASE + "/records/workflow/batch", headers=admin,
-                            json={"incident_ids": ids, "status": "claimed"}).status_code == 200
-        assert [e["id"] for e in page(claim="claimed")["items"][0]["events"]] == ids
-        assert len(page(claim="unclaimed")["items"][0]["events"]) == 2
+        ids = recorder["workflow"]["incident_ids"]
+        assert len(ids) == 3 and ids == sorted(event["id"] for event in row["events"])
+        assert recorder["workflow"]["can_change"]
+
+        def update(status, targets=ids):
+            return client.patch(BASE + "/records/workflow/batch", headers=admin,
+                                json={"incident_ids": targets, "status": status})
+
+        for status in ("ordered", "claimed", "recovered", "unrecovered", "unclaimed", "un_ordered"):
+            assert update(status).json()["data"]["updated"] == 3
+            assert update(status).json()["data"]["updated"] == 0
+            assert page(claim=status)["total"] == 1
+            counts = client.get(BASE, headers=admin).json()["data"]["workflow_status_counts"]
+            assert counts[status] == 1
+        # A claim made before the grouping change represents the point once.
+        assert update("claimed", ids[:1]).status_code == 200
+        assert page(claim="claimed")["items"][0]["workflow"]["claimed"]
+        assert page(claim="unclaimed")["total"] == 0
+        assert update("unclaimed").json()["data"]["updated"] == 1
         response = client.get(BASE + "/report.xlsx", params={"keyword": "不存在的学校"}, headers=admin)
         assert load_workbook(BytesIO(response.content)).active.max_row == 1
         records["camera"]["records"][0].pop("statusDurationTime")
@@ -96,6 +110,10 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         records["camera"]["records"][0].update(online="1", recording="0")
         records["unrecorded"]["records"] = [records["camera"]["records"][0]]
         poll(now + timedelta(minutes=4))
+        still_open = page()["items"][0]["workflow"]
+        assert len(still_open["incident_ids"]) == 2 and not still_open["recovered"]
+        assert update("ordered").status_code == 409
+        assert update("ordered", still_open["incident_ids"]).json()["data"]["updated"] == 2
         unrecorded = page(category="unrecorded")["items"][0]
         assert unrecorded["duration"] == "—" and unrecorded["offline_count"] == 2
         assert unrecorded["camera_status"] == "在线" and unrecorded["recording_status"] == "未录制"
@@ -107,6 +125,15 @@ def test_school_summary_download_and_legacy_duration(client, db, login):
         row = school_rows(db)[0]
         assert row["offline_count"] == 2 and row["alarm_box_status"] == "—"
         assert "2天6.72小时" not in row["duration"]
+        for item_reading in (*records["camera"]["records"], *records["encoder"]["records"]):
+            item_reading["online"] = "1"
+        poll(now + timedelta(minutes=8))
+        history = page()["items"][0]["workflow"]
+        assert history["recovered"] and not history["can_change"] and not history["incident_ids"]
+        records["camera"]["records"][0]["online"] = "0"
+        poll(now + timedelta(minutes=10))
+        new = page()["items"][0]["workflow"]
+        assert len(new["incident_ids"]) == 1 and not new["ordered"] and not new["recovered"]
     finally:
         db.rollback()
         for model in (HikvisionFeed, HikvisionIncident, HikvisionSchoolScope):

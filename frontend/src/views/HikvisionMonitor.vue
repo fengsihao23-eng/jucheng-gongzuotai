@@ -69,7 +69,7 @@
               <p>监控点和录像机以最近一次成功巡检返回的资源编码为准。在线状态为 0 记为离线，后续返回 1 记为已恢复。查询失败时保留上一次成功结果。</p>
               <p>每个底表点位一行，汇总当前离线、未录制及历史事件。离线数量只计三类设备中明确离线的台数。缺少平台数据时显示“—”。</p>
               <p>首次发现时间取该点位本次异常最早的离线事件。仅有历史事件时显示最近一次的发现时间。持续时间直接取海康的状态持续时长，设备时长不同则分别列出。仅未录制时显示摄像头的在线时长。</p>
-              <p>点击处理状态可分别操作各设备。批量处理仅作用于勾选点位中符合当前筛选的可处理事件。撤回保留接单人和接单时间。下载的首张表按当前筛选导出所有页，其余表保留完整记录。</p>
+              <p>每个点位只计一次处理状态。筛选设备类型后，操作仍对该点位当前全部离线设备生效。平台已确认恢复的历史记录不变。撤回保留接单人和接单时间。下载的首张表按当前筛选导出所有页，其余表保留完整记录。</p>
             </div>
           </el-popover>
         </div>
@@ -80,10 +80,8 @@
             <el-option label="录像机" value="recorder" /><el-option label="报警盒" value="alarm_box" />
           </el-select>
           <el-select v-model="workflowFilter" placeholder="全部处理状态" aria-label="处理状态" @change="resetPage">
-            <el-option label="全部处理状态" value="" /><el-option label="已下单" value="ordered" />
-            <el-option label="未下单" value="un_ordered" /><el-option label="已接单" value="claimed" />
-            <el-option label="未接单" value="unclaimed" /><el-option label="未恢复" value="unrecovered" />
-            <el-option label="已恢复" value="recovered" />
+            <el-option label="全部处理状态" value="" />
+            <el-option v-for="option in workflowOptions" :key="option.status" :label="option.label" :value="option.status" />
           </el-select>
           <el-input v-model.trim="keyword" clearable maxlength="100" placeholder="搜索学校、区域、IP 或编号"
                     aria-label="搜索巡检明细" @keyup.enter="resetPage" @clear="resetPage">
@@ -91,67 +89,93 @@
           </el-input>
         </div>
         <div v-if="selectedRows.length" class="batch-controls">
-          <span>已选 {{ selectedRows.length }} 个点位，共 {{ selectedIds.length }} 条事件</span>
+          <span>已选 {{ selectedRows.length }} 个点位</span>
           <el-select v-model="batchStatus" aria-label="批量处理状态" placeholder="批量处理状态">
-            <el-option label="已下单" value="ordered" /><el-option label="未下单" value="un_ordered" />
-            <el-option label="已接单" value="claimed" /><el-option label="未接单" value="unclaimed" />
-            <el-option label="未恢复" value="unrecovered" /><el-option label="已恢复" value="recovered" />
+            <el-option v-for="option in workflowOptions" :key="option.status" :label="option.label" :value="option.status" />
           </el-select>
-          <el-button type="primary" :loading="batchBusy" :disabled="!batchStatus" @click="applyBatchStatus">应用到选中</el-button>
+          <el-button type="primary" :loading="batchBusy" :disabled="!batchStatus || workflowRequests.size > 0" @click="applyBatchStatus">应用到选中</el-button>
         </div>
         <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}</div>
         <p v-if="records.duration_notice" class="duration-notice">{{ records.duration_notice }}</p>
-        <el-table scrollbar-always-on v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
+        <el-table :class="{ dense: tableWidth < 1400 }" v-loading="recordsLoading" :data="records.items" :empty-text="latest ? '该条件下没有记录' : '等待巡检数据'"
                   @selection-change="selectedRows = $event">
-          <el-table-column type="selection" width="38" :selectable="canSelectRow" />
-          <el-table-column prop="region" label="所在区域" min-width="72" show-overflow-tooltip />
-          <el-table-column prop="school_name" label="学校名称（底表）" min-width="156" show-overflow-tooltip />
-          <el-table-column prop="platform_name" label="学校名称（平台）" min-width="156" show-overflow-tooltip />
-          <el-table-column v-for="d in devices" :key="d.key + '_ip'" :prop="d.key + '_ip'" :label="d.label + 'IP'" min-width="115" />
-          <el-table-column v-for="d in devices" :key="d.key" :label="d.label + '状态'" width="84" align="center">
+          <el-table-column type="selection" width="34" :selectable="canSelectRow" />
+          <el-table-column v-if="columns.compact" label="点位明细">
             <template #default="{ row }">
-              <span :class="['status', stateClass[row[d.key + '_status']]]">{{ row[d.key + '_status'] }}</span>
+              <div class="compact-site">
+                <strong>{{ row.region }} · {{ row.school_name }}</strong>
+                <div class="site-source">平台名称　{{ row.platform_name }}</div>
+                <div class="site-devices">
+                  <div v-for="d in devices" :key="d.key">
+                    <span>{{ d.label }}</span>
+                    <span>{{ row[d.key + '_ip'] }}</span>
+                    <span :class="['status', stateClass[row[d.key + '_status']]]">{{ row[d.key + '_status'] }}</span>
+                  </div>
+                </div>
+                <div>离线数量 {{ row.offline_count }}　录制状态 {{ row.recording_status }}</div>
+                <div>首次发现时间　{{ time(row.found_at) }}</div>
+                <div class="site-duration">持续时间 <span class="platform-duration">{{ row.duration }}</span></div>
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="离线数量" width="70" align="center">
-            <template #default="{ row }"><b :class="{ 'offline-count': row.offline_count }">{{ row.offline_count }}</b></template>
-          </el-table-column>
-          <el-table-column label="录制状态" width="74" align="center">
-            <template #default="{ row }">
-              <span :class="['status', stateClass[row.recording_status]]">{{ row.recording_status }}</span>
+          <template v-else>
+            <el-table-column prop="region" label="所在区域" :width="columns.region" />
+            <el-table-column prop="school_name" min-width="80">
+              <template #header>学校名称<wbr>（底表）</template>
+            </el-table-column>
+            <el-table-column prop="platform_name" min-width="80">
+              <template #header>学校名称<wbr>（平台）</template>
+            </el-table-column>
+            <el-table-column v-for="d in devices" :key="d.key + '_ip'" :label="d.label + (columns.paired ? 'IP / 状态' : 'IP')" :width="columns.ip">
+              <template #default="{ row }">
+                <span class="site-ip">{{ row[d.key + '_ip'] }}</span>
+                <span v-if="columns.paired" :class="['status', stateClass[row[d.key + '_status']]]">{{ row[d.key + '_status'] }}</span>
+              </template>
+            </el-table-column>
+            <template v-if="!columns.paired">
+              <el-table-column v-for="d in devices" :key="d.key" :width="columns.state" align="center">
+                <template #header>{{ d.label }}<wbr>状态</template>
+                <template #default="{ row }">
+                  <span :class="['status', stateClass[row[d.key + '_status']]]">{{ row[d.key + '_status'] }}</span>
+                </template>
+              </el-table-column>
             </template>
-          </el-table-column>
-          <el-table-column label="首次发现时间" min-width="111">
-            <template #default="{ row }">{{ time(row.found_at) }}</template>
-          </el-table-column>
-          <el-table-column label="持续时间" min-width="162">
+            <el-table-column label="离线数量" :width="columns.count" align="center">
+              <template #default="{ row }"><b :class="{ 'offline-count': row.offline_count }">{{ row.offline_count }}</b></template>
+            </el-table-column>
+            <el-table-column label="录制状态" :width="columns.record" align="center">
+              <template #default="{ row }">
+                <span :class="['status', stateClass[row.recording_status]]">{{ row.recording_status }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="首次发现时间" :width="columns.time">
+              <template #default="{ row }">{{ time(row.found_at) }}</template>
+            </el-table-column>
+            <el-table-column label="持续时间" :width="columns.duration">
+              <template #default="{ row }">
+                <span class="platform-duration" :title="row.duration_at ? '平台时长采集于 ' + time(row.duration_at) : ''">{{ row.duration }}</span>
+              </template>
+            </el-table-column>
+          </template>
+          <el-table-column label="处理状态" :width="columns.action" align="center">
             <template #default="{ row }">
-              <span class="platform-duration" :title="row.duration_at ? '平台时长采集于 ' + time(row.duration_at) : ''">{{ row.duration }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="处理状态" width="94" fixed="right">
-            <template #default="{ row }">
-              <el-popover v-if="row.events.length" trigger="click" placement="left" width="min(480px, 90vw)">
+              <el-popover v-if="row.workflow?.can_change" trigger="click" placement="left" width="min(450px, 90vw)">
                 <template #reference>
-                  <el-button link type="primary" :aria-label="row.school_name + '处理状态'">
-                    {{ eventLabel(row) }} · {{ row.events.length }}
+                  <el-button link type="primary" :aria-label="row.school_name + '处理状态 ' + workflowLabel(row.workflow)">
+                    {{ workflowLabel(row.workflow) }}
                   </el-button>
                 </template>
                 <strong>{{ row.school_name }}</strong>
-                <div class="event-list">
-                  <div v-for="event in row.events" :key="event.id" class="event-item">
-                    <div>{{ event.label }} · {{ event.ip }} · {{ statusLabels[event.status] }} · {{ time(event.found_at) }}</div>
-                    <div class="workflow-cell">
-                      <div v-for="pair in workflowPairs" :key="pair.field" class="workflow-pair">
-                        <el-checkbox v-for="option in pair.options" :key="option.label"
-                                     :model-value="event.workflow[pair.field] === option.value"
-                                     :disabled="!event.workflow[option.permission] || workflowRequests.has(event.id)"
-                                     @change="chooseWorkflow(event, pair.field, option.value)">{{ option.label }}</el-checkbox>
-                      </div>
-                    </div>
+                <div class="workflow-cell" role="group" aria-label="点位处理状态">
+                  <div v-for="pair in workflowPairs" :key="pair.field" class="workflow-pair">
+                    <el-checkbox v-for="option in pair.options" :key="option.status"
+                                 :model-value="row.workflow[pair.field] === option.value"
+                                 :disabled="batchBusy || workflowRequests.has(row.id) || (option.status === 'unclaimed' && !row.workflow.can_withdraw)"
+                                 @change="chooseWorkflow(row, pair.field, option)">{{ option.label }}</el-checkbox>
                   </div>
                 </div>
               </el-popover>
+              <span v-else-if="row.workflow" class="claim-readonly">{{ workflowLabel(row.workflow) }}</span>
               <span v-else class="claim-readonly">—</span>
             </template>
           </el-table-column>
@@ -218,7 +242,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Bell, Camera, Download, Files, Monitor, Plus, Refresh, Search, UserFilled, VideoCamera } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/client'
@@ -227,11 +251,11 @@ const url = '/technical-orders/hikvision'
 const devices = [{ key: 'camera', label: '摄像头' }, { key: 'recorder', label: '录像机' }, { key: 'alarm_box', label: '报警盒' }]
 const stateClass = { '在线': 'recovered', '离线': 'offline', '录制中': 'recovered', '未录制': 'unrecorded' }
 const workflowPairs = [
-  { field: 'ordered', options: [{ label: '已下单', value: true, permission: 'can_order' }, { label: '未下单', value: false, permission: 'can_order' }] },
-  { field: 'claimed', options: [{ label: '已接单', value: true, permission: 'can_claim' }, { label: '未接单', value: false, permission: 'can_withdraw' }] },
-  { field: 'recovered', options: [{ label: '已恢复', value: true, permission: 'can_recover' }, { label: '未恢复', value: false, permission: 'can_unrecover' }] },
+  { field: 'ordered', options: [{ label: '已下单', value: true, status: 'ordered' }, { label: '未下单', value: false, status: 'un_ordered' }] },
+  { field: 'claimed', options: [{ label: '已接单', value: true, status: 'claimed' }, { label: '未接单', value: false, status: 'unclaimed' }] },
+  { field: 'recovered', options: [{ label: '已恢复', value: true, status: 'recovered' }, { label: '未恢复', value: false, status: 'unrecovered' }] },
 ]
-const statusLabels = { offline: '离线', unverified: '待复核', recovered: '已恢复' }
+const workflowOptions = workflowPairs.flatMap(pair => pair.options)
 const pageSize = 20
 const format = new Intl.NumberFormat('zh-CN')
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -247,6 +271,27 @@ const deviceTypeFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
 const detailsPanel = ref(null)
+const tableWidth = ref(0)
+watch(detailsPanel, (panel, _, onCleanup) => {
+  if (!panel) return
+  const resize = () => { tableWidth.value = panel.clientWidth }
+  resize()
+  const observer = new ResizeObserver(resize)
+  observer.observe(panel)
+  onCleanup(() => observer.disconnect())
+})
+const columns = computed(() => {
+  // Scale the short fields first. The two school names share every remaining pixel.
+  const width = tableWidth.value
+  const paired = width < 1210
+  const fraction = Math.max(0, Math.min(1, (width - (paired ? 990 : 1210)) / (paired ? 350 : 390)))
+  const fit = (min, max) => Math.round(min + fraction * (max - min))
+  return {
+    compact: width < 990, paired, region: fit(58, 80), ip: fit(105, 118),
+    state: fit(70, 84), count: fit(60, 74), record: fit(58, 80),
+    time: fit(92, 114), duration: fit(139, 162), action: fit(68, 90),
+  }
+})
 const loading = ref(false)
 const recordsLoading = ref(false)
 const downloading = ref(false)
@@ -254,7 +299,6 @@ const error = ref('')
 const detailError = ref('')
 const workflowRequests = reactive(new Set())
 const selectedRows = ref([])
-const selectedIds = computed(() => selectedRows.value.flatMap(row => row.events.filter(e => e.workflow.can_change).map(e => e.id)))
 const batchStatus = ref('')
 const batchBusy = ref(false)
 let detailAbort
@@ -333,45 +377,38 @@ async function loadRecords() {
     if (detailAbort === task) recordsLoading.value = false
   }
 }
-async function changeWorkflow(row, field, value) {
-  if (workflowRequests.has(row.id)) return
-  workflowRequests.add(row.id)
-  try {
-    await api.patch(url + '/records/' + row.id + '/workflow', { field, value })
-  } catch { /* API reports the error */ }
-  finally {
-    await refresh()
-    workflowRequests.delete(row.id)
-  }
-}
-function chooseWorkflow(event, field, value) {
-  if (event.workflow[field] !== value) changeWorkflow(event, field, value)
+function workflowLabel(state) {
+  return state.recovered ? '已恢复' : state.claimed ? '已接单' : state.ordered ? '已下单' : '未接单'
 }
 function canSelectRow(row) {
-  return row.events.some(e => e.workflow.can_change)
+  return !!row.workflow?.can_change
 }
-function eventLabel(row) {
-  const states = new Set(row.events.map(({ workflow: w }) =>
-    w.recovered ? '已恢复' : w.claimed ? '已接单' : w.ordered ? '已下单' : '未接单'))
-  return states.size === 1 ? [...states][0] : '分项处理'
+async function updateSites(sites, status) {
+  const ids = [...new Set(sites.flatMap(row => row.workflow.incident_ids))]
+  if (!ids.length || sites.some(row => workflowRequests.has(row.id))) return
+  sites.forEach(row => workflowRequests.add(row.id))
+  try {
+    await api.patch(url + '/records/workflow/batch', { incident_ids: ids, status })
+    if (sites.length > 1) ElMessage.success('批量状态已更新')
+  } catch { /* API reports errors, including a concurrent recovery. */ }
+  finally {
+    sites.forEach(row => workflowRequests.delete(row.id))
+    await refresh()
+  }
+}
+function chooseWorkflow(row, field, option) {
+  if (row.workflow[field] !== option.value) return updateSites([row], option.status)
 }
 async function applyBatchStatus() {
-  const ids = [...selectedIds.value]
-  const status = batchStatus.value
-  if (!ids.length || !status || batchBusy.value) return
+  const sites = [...selectedRows.value]
+  const option = workflowOptions.find(o => o.status === batchStatus.value)
+  if (!sites.length || !option || batchBusy.value || workflowRequests.size) return
+  batchBusy.value = true
   try {
-    await ElMessageBox.confirm(`将把选中的 ${selectedRows.value.length} 个点位中 ${ids.length} 条可处理事件设置为“${{
-      ordered: '已下单', un_ordered: '未下单', claimed: '已接单', unclaimed: '未接单',
-      recovered: '已恢复', unrecovered: '未恢复',
-    }[status]}”，是否继续？`, '批量处理状态', { type: 'warning' })
-    batchBusy.value = true
-    await api.patch(url + '/records/workflow/batch', {
-      incident_ids: ids, status,
-    })
-    selectedRows.value = []
-    await refresh()
-    ElMessage.success('批量状态已更新')
-  } catch { /* API reports the error and cancellation has no side effect */ }
+    await ElMessageBox.confirm(`将选中的 ${sites.length} 个点位统一设置为“${option.label}”，是否继续？`,
+      '批量处理状态', { type: 'warning' })
+    await updateSites(sites, option.status)
+  } catch { /* Cancel leaves the selection unchanged. */ }
   finally { batchBusy.value = false }
 }
 function resetPage() {
@@ -491,7 +528,7 @@ async function removePerson(person) {
 
 onMounted(() => {
   refresh()
-  timer = window.setInterval(() => { if (!document.hidden) refresh() }, 120_000)
+  timer = window.setInterval(() => { if (!document.hidden && !batchBusy.value && !workflowRequests.size) refresh() }, 120_000)
 })
 onUnmounted(() => {
   clearInterval(timer)
@@ -502,7 +539,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.patrol { display: grid; gap: 20px; }
+.patrol { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: none; }
 .patrol-header { display: flex; justify-content: space-between; gap: 16px; align-items: end; }
 .parent-link { color: var(--jc-ink-3); font-size: 13px; text-decoration: none; }
 .parent-link:hover { color: var(--jc-brand, #213b76); text-decoration: underline; }
@@ -552,14 +589,28 @@ onUnmounted(() => {
 .rules-button { flex: none; color: var(--jc-brand, #29477f); }
 .detail-controls { align-items: center; padding: 0 20px 14px; }
 .detail-controls > .el-select { width: 128px; }.detail-controls > .el-input { width: min(100%, 250px); }
-.batch-controls { display: flex; align-items: center; gap: 8px; padding: 0 20px 12px; color: var(--jc-ink-3); font-size: 13px; }
+.batch-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 20px 12px; color: var(--jc-ink-3); font-size: 13px; }
 .batch-controls .el-select { width: 140px; }
 .detail-tabs { display: flex; gap: 2px; background: #edf1f7; border-radius: 8px; padding: 3px; }
 .detail-tabs button { background: transparent; border: 0; border-radius: 5px; padding: 6px 10px; cursor: pointer; color: #46546a; font: inherit; font-size: 13px; white-space: nowrap; }
 .detail-tabs [aria-pressed="true"] { background: #253f79; color: #fff; }
 .detail-error { padding: 8px 20px; color: #a8343e; }
-.details :deep(.el-table .cell) { padding-inline: 6px; }
+.details :deep(.el-table .cell) { padding-inline: 6px; overflow-wrap: anywhere; }
+.details :deep(.el-table th .cell) { word-break: keep-all; text-wrap: balance; }
+.details :deep(.el-table.dense .cell) { padding-inline: 4px; font-size: 12px; }
+.details :deep(.el-table.dense .el-button) { font-size: 12px; }
+.site-ip { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.compact-site { display: grid; gap: 4px; line-height: 1.6; container-type: inline-size; }
+.site-source { color: var(--jc-ink-3); }
+.site-devices { display: grid; gap: 5px; margin-block: 4px; }
+.site-devices > div { display: flex; gap: 5px; align-items: center; justify-content: space-between; }
+.site-duration { display: flex; flex-wrap: wrap; gap: 0 12px; }
+@container (min-width: 410px) {
+  .site-devices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .site-devices > div { flex-direction: column; align-items: start; gap: 1px; }
+}
 .details :deep(.el-table th.el-table__cell) { color: #526176; background: #f3f6fa; }
+.details .el-table.dense .status { padding-inline: 5px; }
 .status { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; }
 .status.offline { color: #a12939; background: #fff0ef; }
 .status.unverified, .status.unrecorded { color: #875615; background: #fff5df; }
@@ -570,10 +621,7 @@ onUnmounted(() => {
 .platform-duration { display: block; white-space: pre-line; font-variant-numeric: tabular-nums; font-size: 12px; line-height: 1.6; }
 .duration-notice { margin: 0 20px 12px; color: #875615; font-size: 12px; }
 .offline-count { color: #a12939; }
-.event-list { max-height: min(52vh, 360px); overflow-y: auto; }
-.event-item { padding: 10px 0 4px; font-size: 13px; }
-.event-item + .event-item { border-top: 1px solid var(--el-border-color-lighter); }
-.workflow-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
+.workflow-cell { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; margin-top: 8px; }
 .workflow-pair { display: inline-flex; gap: 6px; white-space: nowrap; }
 .workflow-cell :deep(.el-checkbox) { margin-right: 0; }
 .workflow-cell :deep(.el-checkbox__label) { padding-left: 3px; font-size: 12px; }

@@ -495,11 +495,25 @@ def change_incident_workflow_batch(db, p, incident_ids, status, ip):
     if not may_change:
         raise forbidden("仅巡检参与人和巡检管理员可修改巡检状态")
     ids = list(dict.fromkeys(incident_ids))
-    rows = db.scalars(visible_incidents().where(HikvisionIncident.id.in_(ids)).with_for_update()).all()
+    rows = db.scalars(visible_incidents().where(HikvisionIncident.id.in_(ids))
+                      .order_by(HikvisionIncident.id).with_for_update()).all()
     if len(rows) != len(ids):
         raise not_found("部分巡检记录已不存在")
+    if any(row.recovered_at is not None for row in rows):
+        raise conflict("设备已由平台确认恢复，请刷新点位后重试")
+    if status not in ("ordered", "un_ordered", "claimed", "unclaimed", "recovered", "unrecovered"):
+        raise bad_request("不支持的巡检状态")
+    if status in ("claimed", "unclaimed") and not manager and any(
+        _workflow_matches(row, "claimed") and row.claimed_by_id != p.id for row in rows
+    ):
+        if status == "unclaimed":
+            raise forbidden("仅接单人或巡检管理员可撤回接单")
+        raise conflict("选中的点位已有其他人接单")
     now = utcnow()
+    updated = 0
     for row in rows:
+        if _workflow_matches(row, status):
+            continue
         if status == "ordered":
             row.ordered_by_id, row.ordered_at = p.id, now
             action = "hikvision_incident_order"
@@ -507,31 +521,20 @@ def change_incident_workflow_batch(db, p, incident_ids, status, ip):
             row.ordered_by_id = row.ordered_at = None
             action = "hikvision_incident_unorder"
         elif status == "claimed":
-            active = row.claimed_at is not None and row.claim_withdrawn_at is None
-            if active and row.claimed_by_id != p.id and not manager:
-                raise conflict("选中的记录中有其他人已接单的记录")
             row.claimed_by_id, row.claimed_at, row.claim_withdrawn_at = p.id, now, None
             action = "hikvision_incident_claim"
         elif status == "unclaimed":
-            active = row.claimed_at is not None and row.claim_withdrawn_at is None
-            if active and not (manager or row.claimed_by_id == p.id):
-                raise forbidden("选中的记录中有其他人接单的记录")
-            if active:
-                row.claim_withdrawn_at = now
+            row.claim_withdrawn_at = now
             action = "hikvision_incident_withdraw"
         elif status == "recovered":
-            if row.recovered_at is None:
-                row.recovery_confirmed_by_id, row.recovery_confirmed_at = p.id, now
+            row.recovery_confirmed_by_id, row.recovery_confirmed_at = p.id, now
             action = "hikvision_incident_confirm_recovery"
         elif status == "unrecovered":
-            if row.recovered_at is not None:
-                raise bad_request("选中的记录中有平台已确认恢复的记录")
             row.recovery_confirmed_by_id = row.recovery_confirmed_at = None
             action = "hikvision_incident_unconfirm_recovery"
-        else:
-            raise bad_request("不支持的巡检状态")
         log_op(db, p.id, action, "hikvision_incident", row.id, ip=ip)
-    return {"updated": len(rows)}
+        updated += 1
+    return {"updated": updated}
 
 
 def _feed_status(feed, as_of):
@@ -582,17 +585,8 @@ def overview(db, p):
     regions = [{"name": region, **{kind: counts[kind] for kind in LABELS}}
                for region, counts in sorted(by_region.items(), key=lambda entry: (-sum(entry[1].values()), entry[0]))[:8]]
     history_count = db.scalar(select(func.count()).select_from(visible.subquery()))
-    workflow_status_counts = {
-        "ordered": 0, "un_ordered": 0, "claimed": 0, "unclaimed": 0,
-        "recovered": 0, "unrecovered": 0,
-    }
-    for row in db.scalars(visible):
-        ordered = row.ordered_at is not None
-        claimed = row.claimed_at is not None and row.claim_withdrawn_at is None
-        recovered = row.recovered_at is not None or row.recovery_confirmed_at is not None
-        workflow_status_counts["ordered" if ordered else "un_ordered"] += 1
-        workflow_status_counts["claimed" if claimed else "unclaimed"] += 1
-        workflow_status_counts["recovered" if recovered else "unrecovered"] += 1
+    from app.services.hikvision_school_rows import workflow_counts
+    workflow_status_counts = workflow_counts(db, scope)
     may_manage = can_manage(db, p)
     return {
         "feeds": {kind: read_status(feeds.get(kind), as_of) for kind in LABELS},
