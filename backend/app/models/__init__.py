@@ -45,3 +45,4 @@ from app.models.ext_xiaoju_wiki_memory import KbWikiLinkCache, XiaoJuUserMemory 
 from app.models.ext_xiaoju_personas_proactive import XiaojuPromptTemplate, XiaojuProactiveSubscription  # noqa: F401
 from app.models.ext_xiaoju_governance import AuditHashChain, XiaojuTelemetryEvent  # noqa: F401
 from app.models.ext_meetings import MeetingRecord  # noqa: F401
+from app.models.ext_profit_review import FinOperatingReview, FinProfitPosition  # noqa: F401

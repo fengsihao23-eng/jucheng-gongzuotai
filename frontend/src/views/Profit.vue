@@ -19,12 +19,13 @@
     </div>
 
     <OperatingReports ref="operating" />
+    <ProfitActions ref="profitActions" :week="res?.period" />
 
     <Panel class="mt-16" :padding="false" :loading="loading">
       <el-tabs v-model="tableTab" class="profit-tabs">
         <el-tab-pane name="profit" :label="rows.length ? `项目利润表 · ${rows.length} 个项目` : '项目利润表'">
           <div class="pane-tools">
-            <span class="jc-muted jc-small">点击项目查看明细卡片：归集报销、采购成本、合同{{ hasLemon ? '、柠檬云辅助核算' : '' }}</span>
+            <span class="jc-muted jc-small">点击项目查看业务详情{{ res?.can_manage ? ' · 右键选择归档或删除，操作需验证密码' : '' }}</span>
             <span class="jc-spacer" />
             <el-select v-model="lineFilter" placeholder="业务线" clearable size="small" style="width: 130px">
               <el-option v-for="(n, k2) in BUSINESS_LINES" :key="k2" :label="n" :value="k2" />
@@ -32,13 +33,17 @@
             <el-checkbox v-model="onlyLow" size="small">只看低毛利</el-checkbox>
           </div>
       <el-table :data="rows" row-key="project_code" :row-class-name="({ row }) => (row.low_margin ? 'is-alert' : '')"
-        show-summary :summary-method="summary" @row-click="openDetail">
-        <el-table-column label="项目" min-width="230" fixed>
+        show-summary :summary-method="summary" @row-click="openDetail"
+        @row-contextmenu="(row, column, event) => profitActions.show(row, event)">
+        <el-table-column label="项目" min-width="285" fixed>
           <template #default="{ row }">
-            <div class="pn">{{ row.name }}<StatusPill v-if="row.is_key" text="重点" tone="brand" />
-              <el-button size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
-            </div>
+            <div class="pn">{{ row.name }}<StatusPill v-if="row.is_key" text="重点" tone="brand" /></div>
             <div class="jc-small jc-muted jc-mono">{{ row.project_code }} · {{ row.line_name }} · {{ row.status_name }}</div>
+            <div class="row-tools">
+              <el-button size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
+              <el-button v-if="row.can_manage" size="small" link type="primary" @click.stop="operating.open('review', row.project_code)">财务核对</el-button>
+              <el-button v-if="row.can_manage" size="small" link @click.stop="profitActions.show(row, $event)">更多</el-button>
+            </div>
             <div v-if="row.group_note" class="jc-small jc-muted">{{ row.group_note }}</div>
           </template>
         </el-table-column>
@@ -59,19 +64,21 @@
         <el-table-column label="本周费用" min-width="100" align="right" prop="period_expense"><template #default="{ row }"><span class="jc-num">{{ money(row.period_expense, 0) }}</span></template></el-table-column>
       </el-table>
         </el-tab-pane>
-        <el-tab-pane label="历史项目报表" name="sources">
-          <ProjectReportSources bare />
+        <el-tab-pane label="历史项目报表" name="sources" lazy>
+          <ProfitHistory v-if="res && tableTab === 'sources'" :archived="res.archived || []" :removed="res.removed || []" :can-manage="res.can_manage"
+            @detail="openDetail" @operating="row => operating.open('card', row.project_code)"
+            @restore="row => profitActions.choose(row, 'restore')" />
         </el-tab-pane>
       </el-tabs>
     </Panel>
 
-    <RecordDetailDialog v-model="drawer" dialog-title="项目利润详情" :heading="current?.name" full-width-content
+    <RecordDetailDialog v-model="drawer" dialog-title="项目利润详情" :heading="current?.name" full-width-content workspace-first
       :target="{ kind: 'project-profit', id: current?.project_code }"
       :facts="current ? [{ label: '累计收入', value: money(current.income, 0) }, { label: '累计成本', value: money(current.cost, 0) }, { label: '毛利', value: money(current.gross_profit, 0) }] : []"
       progress-hint="记录成本、回款或利润差异的核对进展。">
       <div v-loading="detailLoading" class="dd">
         <div class="dd-sub">
-          <span class="jc-small jc-muted jc-mono">{{ current?.project_code }} · {{ current?.line_name }} · {{ current?.status_name }}</span>
+          <span class="jc-small jc-muted jc-mono">{{ current?.project_code }} · {{ current?.line_name || BUSINESS_LINES[current?.business_line] }} · {{ current?.archive_week ? current.archive_week + ' 归档快照' : current?.status_name }}</span>
           <router-link v-if="auth.hasMenu('projects')" :to="`/projects/${current?.project_code}`" @click="drawer = false">查看项目流程 →</router-link>
         </div>
         <div class="dstats">
@@ -186,7 +193,8 @@ import dayjs from 'dayjs'
 import isoWeek from 'dayjs/plugin/isoWeek'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
-import ProjectReportSources from '@/components/ProjectReportSources.vue'
+import ProfitActions from '@/components/operating/ProfitActions.vue'
+import ProfitHistory from '@/components/operating/ProfitHistory.vue'
 import OperatingReports from '@/components/operating/OperatingReports.vue'
 import { useAuth } from '@/store/auth'
 import { BUSINESS_LINES, date, money, percent, wan, wanNum } from '@/utils/format'
@@ -197,6 +205,7 @@ const INCOME = { contract: '已签合同额', payment: '已到账回款' }
 const SOURCES = { expense: '归集报销', project_cost: '采购成本', report_payable: '报表待支付', lemon_aux: '柠檬云辅助核算' }
 const auth = useAuth()
 const operating = ref(null)
+const profitActions = ref(null)
 const loading = ref(false)
 const trendLoading = ref(false)
 const genLoading = ref(false)
@@ -284,7 +293,7 @@ async function openDetail(row) {
   detailLoading.value = true
   try {
     const [profit, project] = await Promise.all([
-      api.get(`/reports/profit/${row.project_code}`, { week: week.value }),
+      api.get(`/reports/profit/${row.project_code}`, { week: row.archive_week || week.value }),
       api.get(`/projects/${row.project_code}`, null, { silent: true }).catch(() => null),
     ])
     detailData.value = profit.detail
@@ -316,6 +325,8 @@ onMounted(async () => {
 .profit-tabs :deep(.el-tabs__item) { height: 46px; font-size: 14px; }
 .pane-tools { display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-bottom: 1px solid var(--jc-line-2); flex-wrap: wrap; }
 .pn { font-weight: 600; color: var(--jc-ink); display: flex; align-items: center; gap: 6px; }
+.row-tools { display: flex; gap: 12px; margin-top: 4px; }
+.row-tools .el-button { margin: 0; }
 .dd-sub { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .dcols { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; align-items: start; }
 .dleft { display: flex; flex-direction: column; gap: 12px; }
@@ -341,4 +352,9 @@ onMounted(async () => {
 .cal-t { font-weight: 600; margin-right: 12px; color: var(--jc-ink); }
 .cal-list { margin: 0; padding-left: 18px; color: var(--jc-ink-2); font-size: 12.5px; line-height: 1.75; }
 :deep(.el-table__row) { cursor: pointer; }
+@media (max-width: 850px) {
+  .dcols { grid-template-columns: minmax(0, 1fr); }
+  .dstats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dstats b { font-size: 16px; overflow-wrap: anywhere; }
+}
 </style>

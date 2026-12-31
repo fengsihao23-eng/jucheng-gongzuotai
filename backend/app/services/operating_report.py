@@ -11,6 +11,7 @@ from app.models import (BizContract, BizExpenseReport, BizPayment, BizProjectCos
                         FinOperatingAmount, FinProjectReportEntry, FinSalesInvoice, OpsDailyReceipt,
                         SyncWecomApproval)
 from app.services import operating_approvals as approvals, operations_daily_income as daily
+from app.services import operating_review
 from app.services.finance_ledger_fields import can_read
 from app.services.operating_approvals import clean
 
@@ -24,6 +25,10 @@ LABELS = {
 DEDUCTIONS = ("equipment", "other_cost", "payroll", "traffic", "meals", "courier",
               "entertainment", "project_expense", "tax")
 UPLOAD = ("payroll", "tax")
+
+
+def cash_profit(row):
+    return row["received"] - sum((row[key] for key in (*DEDUCTIONS, "tea_wine", "bonus")), ZERO)
 
 
 def permission(metric):
@@ -196,29 +201,38 @@ def report(db, p, directory, project, year, *, details=False):
     _expenses(db, directory, project, start, end, add, review, unmatched)
     for row in saved:
         if row.kind in {"manual", "upload"}:
-            add(row.entry_date, row.metric, row.amount, "财务上传" if row.kind == "upload" else "手工新增",
+            add(row.entry_date, row.metric, row.amount, "Excel 导入" if row.kind == "upload" else "手工新增",
                 f"local:{row.id}:{row.updated_at.isoformat()}", row.note, row.kind, row.id)
 
+    versions = operating_review.history(db, project, year)
+    opening += operating_review.prior_balance(versions, year)
     balance = opening
+    reconciliation = []
     total = dict.fromkeys([*LABELS, "profit"], ZERO)
     for month, row in enumerate(rows, 1):
+        period = f"{year}-{month:02d}"
+        review_info = operating_review.apply_month(project, period, row, supplied, balance, versions.get(period, []))
+        reconciliation.append(review_info)
+        row["profit_adjustment"] = Decimal(review_info["adjustments"].get("profit", 0))
+        row["profit"] = cash_profit(row) + row["profit_adjustment"]
         row["month"] = month
         balance += row["invoiced"] - row["received"]
         row["unreceived"] = balance
         row["entertainment"] += row["tea_wine"] + row["bonus"]
-        row["profit"] = row["received"] - sum((row[key] for key in DEDUCTIONS), ZERO)
         for key in total:
             total[key] += row[key]
         for key in UPLOAD:
             if (month, key) not in supplied:
                 row[key] = None
     total["unreceived"] = balance
+    total["profit_adjustment"] = sum((r["profit_adjustment"] for r in rows), ZERO)
     for key in UPLOAD:
         if all(row[key] is None for row in rows):
             total[key] = None
     result = {"project": project.brief(), "year": year, "rows": rows, "total": total, "opening": opening,
               "review": review, "counts": counts, "generated_at": now(), "daily": bool(project.operation),
-              "ledger": can_read(p, "invoice"), "has_data": bool(counts or opening)}
+              "reconciliation": reconciliation, "ledger": can_read(p, "invoice"),
+              "has_data": bool(counts or opening or any(r["adjustments"] for r in reconciliation))}
     if details:
         result["entries"] = sorted(entries, key=lambda row: (row["date"], row["source"], row["key"]), reverse=True)
         if unmatched is not None:

@@ -4,31 +4,31 @@
     <div class="tools">
       <el-button type="primary" :icon="DataAnalysis" @click="open('card')">生成经营报表</el-button>
       <el-button @click="open('manage')">数据管理</el-button>
-      <el-button v-if="canUpload" :icon="Upload" @click="open('upload')">财务上传</el-button>
+      <el-button v-if="canReview" :icon="Checked" @click="open('review')">财务核对</el-button>
       <el-button link type="primary" @click="open('source')">数据来源说明</el-button>
     </div>
   </section>
   <el-dialog v-model="visible" title="项目经营报表" width="min(1680px, 97vw)" top="3vh" append-to-body
-             destroy-on-close :close-on-click-modal="false" class="operating-dialog" @close="cancel">
+             destroy-on-close :before-close="beforeClose" :close-on-click-modal="false" class="operating-dialog" @close="cancel">
     <div v-loading="catalogLoading" class="workspace">
       <div class="tools">
         <el-select v-model="selected" filterable placeholder="搜索项目或编号" aria-label="经营报表项目"
-                   class="project-picker" :disabled="busy" @change="load">
+                   class="project-picker" :disabled="busy || dirty" @change="load">
           <el-option-group v-for="group in groups" :key="group.name" :label="group.name">
             <el-option v-for="item in group.items" :key="item.key" :value="item.key" :label="projectName(item)" />
           </el-option-group>
         </el-select>
         <el-date-picker v-model="year" type="year" format="YYYY 年" value-format="YYYY" aria-label="经营年度"
-                        :clearable="false" :disabled="busy" :disabled-date="d => d.getFullYear() < 2000 || d.getFullYear() > 2099"
+                        :clearable="false" :disabled="busy || dirty" :disabled-date="d => d.getFullYear() < 2000 || d.getFullYear() > 2099"
                         style="width: 126px" @change="load" />
-        <el-button :icon="Refresh" :disabled="busy || !selected" :loading="loading" @click="load">重新生成</el-button>
+        <el-button :icon="Refresh" :disabled="busy || dirty || !selected" :loading="loading" @click="load">重新生成</el-button>
         <span class="jc-spacer" />
         <el-button v-if="tab === 'card' && report" :icon="Download" @click="card?.save()">保存卡片图片</el-button>
       </div>
-      <el-tabs :model-value="tab" @update:model-value="switchTab">
+      <el-tabs :model-value="tab" :before-leave="() => !busy && !dirty" @update:model-value="switchTab">
         <el-tab-pane label="经营分析表" name="card" />
         <el-tab-pane label="数据管理" name="manage" />
-        <el-tab-pane v-if="canUpload" label="财务上传" name="upload" />
+        <el-tab-pane v-if="canReview" label="财务核对" name="review" />
         <el-tab-pane label="数据来源说明" name="source" />
       </el-tabs>
       <div v-loading="loading" class="content">
@@ -38,6 +38,8 @@
           <template v-if="tab === 'card'">
             <StatementCard ref="card" :report="report" :metrics="catalog.metrics" />
             <div class="under">
+              <span v-if="report.reconciliation?.some(m => m.revision)">已含财务核对差额 · {{ report.reconciliation.filter(m => m.revision).length }} 个月已核对</span>
+              <span v-if="report.reconciliation?.some(m => m.stale)" class="jc-warn">来源有变化，请进入财务核对复核。</span>
               <span>单位为元 · {{ datetime(report.generated_at) }} 生成</span>
               <span v-if="!report.has_data" class="jc-warn">本年暂无已归集金额</span>
               <span v-if="incomplete" class="jc-warn">工资社保或税费尚未填齐，利润暂按已登记金额计算</span>
@@ -46,7 +48,7 @@
               <span v-if="report.review.excluded">{{ report.review.excluded }} 条已移除</span>
             </div>
           </template>
-          <FinanceUpload v-else-if="tab === 'upload'" :report="report" :catalog="catalog" :params="params"
+          <FinanceReview v-model:month="reviewMonth" @dirty="dirty = $event" v-else-if="tab === 'review'" :report="report" :catalog="catalog" :params="params"
                          @busy="busy = $event" @saved="saved" />
           <StatementEntries v-else-if="tab === 'manage'" :report="report" :params="params" :catalog="catalog"
                             @busy="busy = $event" @saved="saved" />
@@ -58,7 +60,7 @@
               <span v-if="!Object.keys(report.counts).length">暂无计入本年的明细</span>
             </div>
             <p>审批中 {{ report.review.pending }} 条，缺少费用类型、有效金额、日期或施工付款方式等待核对 {{ report.review.invalid }} 条，已移除 {{ report.review.excluded }} 条。以上均未计入。</p>
-            <h3>工作台与财务上传</h3>
+            <h3>工作台与财务核对</h3>
             <dl>
               <dt>合同金额</dt><dd>按合同签订日汇总关联的有效合同，剔除已删除、已终止记录。合并核算项目仅在有完整权限时合并。</dd>
               <dt>已开票金额</dt><dd>按开票日统计已确认的发票净额，扣除红冲，剔除作废发票。{{ report.ledger ? '同时读取开票台账，按发票号、审批号或无票号时的同日同额笔数防重。' : '当前账号无独立开票回款台账读取权限。' }}</dd>
@@ -77,8 +79,8 @@
               <dt>招待费</dt><dd>含茶叶/酒/其他和奖金池，两列只展示其中金额。审批单独选择的“其他”仍按其模板归类。</dd>
             </dl>
             <h3>利润与更正</h3>
-            <p>利润 = 当月已收 − 设备 − 其他成本 − 工资社保 − 交通费 − 外出餐费 − 快递费 − 招待费 − 项目费用 − 税费。未收金额及招待费的其中项不再扣减。</p>
-            <p>数据管理可补录、删除或恢复已移除的来源明细。操作只影响本项目经营表，原始审批、台账和周利润表保持不变。来源金额、日期或科目变化后要重新核对。</p>
+            <p>利润 = 当月已收 − 设备 − 其他成本 − 工资社保 − 交通费 − 外出餐费 − 快递费 − 招待费 − 项目费用 − 税费 ＋ 利润调整。未收金额及招待费的其中项不再扣减。</p>
+            <p>财务核对按月保存与来源的差额，其他招待费、茶酒和奖金分别计入一次。利润可单独调整并保留原因。数据管理可补录、删除或恢复已移除的来源明细。操作只影响本项目经营表，原始审批、台账和周利润表保持不变。来源金额、日期或科目变化后要重新核对。</p>
           </div>
         </template>
       </div>
@@ -88,28 +90,30 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { DataAnalysis, Download, Refresh, Upload } from '@element-plus/icons-vue'
+import { DataAnalysis, Download, Refresh, Checked } from '@element-plus/icons-vue'
 import api from '@/api/client'
 import { useAuth } from '@/store/auth'
 import { datetime, yuanAmount } from '@/utils/format'
 import { AUTO_REFRESH_MS, useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import StatementCard from './StatementCard.vue'
 import StatementEntries from './StatementEntries.vue'
-import FinanceUpload from './FinanceUpload.vue'
+import FinanceReview from './FinanceReview.vue'
+import { ElMessageBox } from 'element-plus'
 
 const auth = useAuth()
-const canUpload = computed(() => auth.can('cost:write') || auth.can('tax:upload'))
+const canReview = computed(() => auth.can('cost:write') || auth.can('tax:upload'))
 const url = '/reports/profit/operating'
 const visible = ref(false), busy = ref(false), loading = ref(false), catalogLoading = ref(false)
+const dirty = ref(false), reviewMonth = ref(new Date().getMonth() + 1)
 const selected = ref(''), year = ref(''), tab = ref('card'), error = ref('')
 const report = ref(null), card = ref(null), catalog = ref(null)
 const params = computed(() => ({ project: selected.value, year: year.value }))
-const groups = computed(() => ['运营项目', '企微项目', '项目台账', '独立合同'].map(name => ({
+const groups = computed(() => ['运营项目', '企微项目', '项目台账', '独立合同', '已归档项目'].map(name => ({
   name, items: catalog.value?.projects.filter(item => item.group === name) || [],
 })).filter(group => group.items.length))
 const projectName = item => {
   const id = item.codes[0] || (item.group === '独立合同' ? item.number : '')
-  return item.name + (id ? ' · ' + id : '') + (item.codes.length > 1 ? '（合并核算）' : '')
+  return item.name + (id ? ' · ' + (item.codes.length > 1 ? item.codes.join(' / ') : id) : '') + (item.codes.length > 1 ? '（合并核算）' : '')
 }
 const incomplete = computed(() => {
   const current = new Date(report.value.generated_at)
@@ -117,7 +121,16 @@ const incomplete = computed(() => {
   return report.value.rows.slice(0, limit).some(row => row.payroll === null || row.tax === null)
 })
 let version = 0
+async function beforeClose(done) {
+  if (busy.value) return
+  if (dirty.value) {
+    try { await ElMessageBox.confirm('本次核对尚未保存，确定放弃修改并关闭？', '放弃本次修改', { type: 'warning' }) }
+    catch { return }
+  }
+  done()
+}
 function cancel() {
+  dirty.value = false
   version++
   report.value = null
   busy.value = false
@@ -160,13 +173,13 @@ async function load() {
   }
 }
 function switchTab(next) {
-  if (!busy.value && next !== tab.value) {
+  if (!busy.value && !dirty.value && next !== tab.value) {
     tab.value = next
     if (next === 'manage' || !report.value) load()
   }
 }
 function saved() {
-  if (tab.value === 'upload') tab.value = 'card'
+  dirty.value = false
   load()
 }
 useBusinessRefresh(load, { interval: AUTO_REFRESH_MS, enabled: () => visible.value && !busy.value && tab.value === 'card' })

@@ -170,7 +170,7 @@ def create(db, p, project, body, ip):
         key = monthly_key(body.date.strftime("%Y-%m"), body.metric)
         if db.scalar(select(FinOperatingAmount.id).where(
                 FinOperatingAmount.project_key == project.key, FinOperatingAmount.entry_key == key)):
-            raise conflict("该月已有该科目合计，请用财务上传核对替换，或删除原值后新增")
+            raise conflict("该月已有该科目合计，请在财务核对中修改，或删除原值后新增")
     elif not body.amount:
         raise bad_request("明细金额不能为零")
     row = FinOperatingAmount(project_key=project.key, entry_key=key, entry_date=body.date, metric=body.metric,

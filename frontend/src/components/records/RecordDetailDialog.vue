@@ -29,6 +29,10 @@
           <el-button link type="primary" @click="load()">重试</el-button>
         </el-alert>
         <slot name="notice" />
+        <details v-if="workspaceFirst && fullWidthContent" class="record-section record-workspace" open>
+          <summary>业务详情</summary>
+          <slot />
+        </details>
         <div class="record-grid">
           <div class="record-stack">
             <slot name="details" />
@@ -142,7 +146,7 @@
             </section>
           </div>
         </div>
-        <details v-if="$slots.workspace || fullWidthContent" class="record-section record-workspace" open>
+        <details v-if="(!workspaceFirst || !fullWidthContent) && ($slots.workspace || fullWidthContent)" class="record-section record-workspace" open>
           <summary>业务详情</summary>
           <slot v-if="fullWidthContent" /><slot v-else name="workspace" />
         </details>
@@ -199,7 +203,7 @@ import FeedbackAttachmentPicker from './FeedbackAttachmentPicker.vue'
 const props = defineProps({ modelValue: Boolean, title: String, dialogTitle: String, heading: String, subtitle: String,
   status: String, statusTone: { type: String, default: 'brand' }, facts: Array, fixedFacts: Boolean, historyEntries: Array,
   target: Object, initial: Object, linked: Boolean, progressHint: String, feedbackTitle: String, contextTitle: String,
-  closeLocked: Boolean, fullWidthContent: Boolean, archiveOnOpen: Boolean, taskFeedback: Boolean,
+  closeLocked: Boolean, fullWidthContent: Boolean, workspaceFirst: Boolean, archiveOnOpen: Boolean, taskFeedback: Boolean,
   removal: Object, historyRemoval: Function })
 const emit = defineEmits(['update:modelValue', 'close', 'closed', 'saved'])
 const visible = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })

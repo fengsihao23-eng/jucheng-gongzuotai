@@ -8,6 +8,7 @@
             <th v-for="text in first" :key="text" rowspan="2" scope="col">{{ text }}</th>
             <th colspan="3" scope="colgroup">成本</th>
             <th colspan="8" scope="colgroup">费用</th>
+            <th v-if="hasAdjustment" rowspan="2" scope="col">利润调整</th>
             <th rowspan="2" scope="col">利润</th>
           </tr>
           <tr>
@@ -44,7 +45,9 @@ const title = computed(() => {
 })
 const first = ['月份', '合同金额', '已开票金额', '已收金额', '未收金额']
 const breakdown = ['equipment', 'other_cost', 'payroll', 'traffic', 'meals', 'courier', 'entertainment', 'tea_wine', 'project_expense', 'bonus', 'tax']
-const columns = ['contract', 'invoiced', 'received', 'unreceived', ...breakdown, 'profit']
+const hasAdjustment = computed(() => props.report.rows.some(row => Number(row.profit_adjustment || 0) !== 0))
+const columns = computed(() => ['contract', 'invoiced', 'received', 'unreceived', ...breakdown,
+  ...(hasAdjustment.value ? ['profit_adjustment'] : []), 'profit'])
 
 // The exported card uses the full table, even when a narrow screen shows only part of it.
 function save() {

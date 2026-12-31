@@ -13,7 +13,7 @@ from app.core.deletion import DeletionIn, NO_STORE, verify_deletion
 from app.core.deps import Principal, client_ip, require_menu
 from app.core.response import ok
 from app.core.timeutil import today
-from app.services import operating_entries as entries, operating_report as service
+from app.services import operating_entries as entries, operating_report as service, operating_review
 from app.services.operating_projects import Directory
 
 router = APIRouter(prefix="/reports/profit/operating", tags=["项目经营报表"])
@@ -53,6 +53,14 @@ def template(project: ProjectKey, year: Year, p: PrincipalDep, db: DB):
     return Response(entries.template(selected, year), headers={**NO_STORE,
                     "Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@router.post("/reconcile")
+def reconcile(request: Request, project: ProjectKey, year: Year, body: operating_review.ReviewIn,
+              p: PrincipalDep, db: DB):
+    directory = Directory(db, p)
+    result = operating_review.reconcile(db, p, directory, directory.require(project), year, body, client_ip(request))
+    return ok(result, headers=NO_STORE)
 
 
 @router.post("/upload")

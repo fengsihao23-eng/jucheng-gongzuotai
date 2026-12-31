@@ -1156,6 +1156,9 @@ def generate(db: Session, report_type: str, period: str | None = None, trigger: 
              user_id: int | None = None, project_codes: list[str] | None = None) -> RptReport:
     """生成一份报表（取数 → 渲染 → 归档 → 快照）。同 type+period 再生成 version+1。只 flush 不 commit。"""
     t0 = time.perf_counter()
+    if report_type == "weekly_profit":
+        from app.services.profit_positions import active_scope
+        project_codes = active_scope(db, project_codes)
     ctx = normalize_period(report_type, period, project_codes)
     collect, render, snap = ENGINES[report_type]
     lines = caliber_lines(db, report_type)

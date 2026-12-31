@@ -56,6 +56,7 @@ MODULES = {
 # Identity, credentials and sign-off stay in their dedicated UI. The rest of the
 # registered business routes are covered automatically, using their actual guards.
 ROUTE_EXCLUSIONS = {
+    "reports.change_profit_position", "operating.reconcile",
     "operations.sports_report_feed", "operations.sync_sports_report",  # 双站只读接口及绑定人手动同步
     "kb.direct",
     "kb_sharing.policy", "kb_sharing.update_policy", "kb_sharing.requests", "kb_sharing.create",

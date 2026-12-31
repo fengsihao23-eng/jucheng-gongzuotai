@@ -6,7 +6,7 @@ from hashlib import sha256
 from sqlalchemy import select
 
 from app.core.response import forbidden
-from app.models import BizContract, BizProject, OpsProject, OpsProjectControl, SyncWecomApproval
+from app.models import BizContract, BizProject, FinProfitPosition, OpsProject, OpsProjectControl, SyncWecomApproval
 from app.services import operating_approvals as approvals, operations_service as ops, profit_service, project_service
 from app.services.operating_approvals import clean
 from app.services.technical_order_source import PROJECT_CATEGORIES
@@ -87,6 +87,17 @@ class Directory:
                     a.sp_name.in_(approvals.TEMPLATES), a.apply_time >= approvals.START,
                     values.is_not(None)).distinct().order_by(values)):
                 self._unlinked(label)
+
+        # Preserve aliases for matching, even when a project no longer appears in the picker.
+        positions = {code: state for codes, state in db.execute(
+            select(FinProfitPosition.members, FinProfitPosition.state).where(FinProfitPosition.state != "active"))
+            for code in codes}
+        for key, project in list(self.projects.items()):
+            states = {positions.get(code) for code in project.codes}
+            if "removed" in states:
+                del self.projects[key]
+            elif "archived" in states:
+                project.group = "已归档项目"
 
     def _alias(self, name, key):
         if label := clean(name):

@@ -18,7 +18,7 @@ from app.core.storage import file_brief
 from app.core.timeutil import last_week, week_no, week_range
 from app.models import (BizContract, BizExpenseReport, BizPayment, BizProject, BizProjectCost, FinVoucher, RptReport,
                         SysUser)
-from app.services import profit_service
+from app.services import profit_positions, profit_service
 from app.services import report_service as rs
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -222,7 +222,8 @@ def profit(week: str | None = None, start: date | None = None, end: date | None 
            p: Principal = ProfitMenu, db: Session = Depends(get_db)):
     _profit_principal(p)
     s, e, label = _range(week, start, end)
-    scope = _scope_codes(p, db)
+    visible = _scope_codes(p, db)
+    scope = profit_positions.active_scope(db, visible)
     codes = profit_service.scoped_project_codes(db, project_code, scope) if project_code else scope
     if project_code and scope is not None and project_code not in scope:
         raise forbidden("无权查看该项目")
@@ -250,14 +251,23 @@ def profit(week: str | None = None, start: date | None = None, end: date | None 
                    "public_expense": pr["public_expense"], "low_margin_count": sum(1 for r in rows if r["low_margin"])},
            "report": None}
     if not (start and end) and not project_code:
+        out.update(profit_positions.sections(db, p, visible, rows))
         candidates = select(RptReport).where(RptReport.report_type == "weekly_profit",
             or_(RptReport.period == label, RptReport.period.startswith(f"{label}:"))).order_by(RptReport.id.desc())
         r = next((row for row in db.scalars(candidates) if _can_read_report(db, p, row) and
-            (row.metrics or {}).get("_meta", {}).get("project_codes") in (None, sorted(scope))), None)
+            (row.metrics or {}).get("_meta", {}).get("project_codes") in
+            ([None, sorted(scope)] if visible == scope else [sorted(scope)])), None)
         if r:
             out["report"] = {"id": r.id, "version": r.version, "created_at": r.created_at,
                              "files": [file_brief(f) for f in rs.report_files(db, r)]}
-    return ok(rs._keep_precision(out))
+    return ok(rs._keep_precision(out), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/profit/{project_code}/position")
+def change_profit_position(project_code: str, body: profit_positions.PositionChange, request: Request,
+                           p: Principal = Depends(require_menu("profit")), db: Session = Depends(get_db)):
+    return ok(profit_positions.change(db, p, project_code, body, client_ip(request)),
+              headers={"Cache-Control": "no-store"})
 
 
 @router.get("/profit/trend")
@@ -265,7 +275,7 @@ def profit_trend(week: str | None = None, weeks: int = Query(12, ge=2, le=26), p
                  db: Session = Depends(get_db)):
     _profit_principal(p)
     s0, _ = _range(week, None, None)[:2]
-    scope = _scope_codes(p, db)
+    scope = profit_positions.active_scope(db, _scope_codes(p, db))
     out = []
     for i in range(weeks - 1, -1, -1):
         ws = s0 - timedelta(weeks=i)
