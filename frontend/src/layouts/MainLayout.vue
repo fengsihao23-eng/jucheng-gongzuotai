@@ -272,10 +272,11 @@ onBeforeUnmount(() => {
 .sidebar-toggle {
   display: grid; place-items: center; flex: none; width: 36px; height: 36px;
   border: 0; border-radius: 7px; background: transparent; padding: 0;
-  color: var(--jc-ink-3); cursor: pointer;
+  color: var(--jc-ink-3); cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
-.sidebar-toggle:hover { color: var(--jc-brand); background: var(--jc-brand-50); }
-.sidebar-toggle:focus-visible { outline: 2px solid var(--jc-brand); outline-offset: 1px; }
+.sidebar-toggle:focus { outline: none; }
+.sidebar-toggle:hover { color: var(--jc-ink); background: var(--jc-surface-2); }
+.sidebar-toggle:focus-visible { color: var(--jc-ink); background: var(--jc-line); }
 .top > .sidebar-toggle { margin-left: -8px; }
 .top {
   height: var(--jc-header-h); display: flex; align-items: center; gap: 16px;

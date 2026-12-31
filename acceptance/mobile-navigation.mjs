@@ -170,12 +170,16 @@ try {
 
   const hideSidebar = page.getByRole('button', { name: '隐藏侧边栏' })
   const showSidebar = page.getByRole('button', { name: '显示侧边栏' })
+  const checkToggle = async button => {
+    assert.equal(await button.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+  }
   const mainWidth = () => page.locator('main.content').evaluate(el => el.clientWidth)
   const expandedWidth = await mainWidth()
   assert.equal(await hideSidebar.getAttribute('aria-expanded'), 'true')
   await hideSidebar.click()
   await menu.waitFor({ state: 'hidden' })
   assert.equal(await showSidebar.getAttribute('aria-expanded'), 'false')
+  await checkToggle(showSidebar)
   assert.ok(await mainWidth() > expandedWidth)
   await shot('desktop-hidden')
   await page.reload()
@@ -188,6 +192,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 940 })
   await showSidebar.press('Enter')
   await menu.waitFor()
+  await checkToggle(hideSidebar)
   assert.equal(await mainWidth(), expandedWidth)
   assert.equal((await menu.locator('.active').innerText()).trim(), '运营项目')
   await hideSidebar.press('Space')
