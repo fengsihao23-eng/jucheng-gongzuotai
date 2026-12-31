@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (BizContract, BizExpenseReport, BizPayment, BizProject, BizProjectCost, FinProjectReport,
                         FinProjectReportEntry, FinVoucher)
-from app.services import dict_service
+from app.services import dict_service, profit_approvals
 
 ZERO = Decimal("0")
 DEFAULT_CALIBER = {"income_basis": "contract", "public_expense": "exclude",
@@ -166,6 +166,11 @@ def project_profit(db: Session, start: date, end: date, project_codes: list[str]
     projects = db.scalars(q.order_by(BizProject.project_code)).all()
     inc_all, inc_per = _income(db, cal["income_basis"], None, end), _income(db, cal["income_basis"], start, end)
     cost_all, cost_per = _costs(db, cal["cost_sources"], None, end), _costs(db, cal["cost_sources"], start, end)
+    # Resolve once at the cutoff for both totals and movement. Never book again on the sync date.
+    for entry in profit_approvals.supplements(db, end, cal["cost_sources"], project_codes or None):
+        for totals in (cost_all, cost_per) if entry["day"] >= start else (cost_all,):
+            bucket = totals.setdefault(entry["code"], {})
+            bucket[entry["kind"]] = bucket.get(entry["kind"], ZERO) + entry["amount"]
     payables = _report_payables(db, end) if "report_payable" in cal["cost_sources"] else {}
     rows = []
     for p in projects:

@@ -25,6 +25,7 @@
           </div>
           <p v-if="group.key === 'operations'" class="jc-muted jc-small group-hint">项目查看按团队和「允许查看所有项目」授权。项目团队成员默认可反馈其可见的任务，可单独取消反馈权限。</p>
           <p v-if="group.sections.funds" class="jc-muted jc-small group-hint">经费与审批还需「报销归集」和「项目台账」查看权限。</p>
+          <p v-if="group.key === 'profit'" class="jc-muted jc-small group-hint">查看智慧校园等全部运营项目，请勾选「生成经营报表」和「查看全部运营项目经营报表」。新增范围只读，运营项目菜单和编辑权限保持不变。</p>
           <div v-if="Object.keys(group.buttons).length" class="group-options actions">
             <el-checkbox v-for="(label, key) in group.buttons" :key="key"
                          :model-value="(!group.key || menuChecked(group)) && modelValue.buttons.includes(key)"
@@ -146,7 +147,8 @@ function toggleMenu(group, value) {
   const buttons = catalog.value.get(group.key).buttons
   value ? menus.add(group.key) : menus.delete(group.key)
   const sections = { ...props.modelValue.sections }
-  delete sections[group.key]
+  if (value && group.key === 'profit') sections.profit = ['operating']
+  else delete sections[group.key]
   change({ menus: [...menus], sections: Object.keys(sections).length ? sections : null,
     buttons: props.modelValue.buttons.filter(key => value || !Object.hasOwn(buttons, key) || sharedWithEnabledMenu(group, key, menus)) })
 }
@@ -168,11 +170,17 @@ function toggleSection(group, key, value) {
   const menus = new Set(props.modelValue.menus)
   if (group.key && value) menus.add(group.key)
   if (!selected.size && ['service', 'technical_orders'].includes(group.key)) return toggleMenu(group, false)
-  change({ menus: [...menus], sections: { ...props.modelValue.sections, [parent]: [...selected] } })
+  const buttons = parent === 'profit' && key === 'operating' && !value
+    ? props.modelValue.buttons.filter(item => item !== 'profit:operations_read') : props.modelValue.buttons
+  change({ menus: [...menus], buttons, sections: { ...props.modelValue.sections, [parent]: [...selected] } })
 }
 function toggleButton(key, value) {
   const selected = new Set(props.modelValue.buttons)
   value ? selected.add(key) : selected.delete(key)
+  if (key === 'profit:operations_read' && value && props.modelValue.sections?.profit) {
+    const profit = [...new Set([...props.modelValue.sections.profit, 'operating'])]
+    return change({ buttons: [...selected], sections: { ...props.modelValue.sections, profit } })
+  }
   change({ buttons: [...selected] })
 }
 </script>

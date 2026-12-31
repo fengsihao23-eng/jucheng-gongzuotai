@@ -21,14 +21,15 @@ class Project:
     contracts: set = field(default_factory=set)
     operation: OpsProject | None = None
     number: str | None = None
+    report_only: bool = False
 
     def brief(self):
         return {"key": self.key, "name": self.name, "group": self.group, "codes": sorted(self.codes),
-                "number": self.number}
+                "number": self.number, "report_only": self.report_only}
 
 
 class Directory:
-    def __init__(self, db, p):
+    def __init__(self, db, p, *, reading=False):
         self.projects = {}
         self.aliases = defaultdict(set)
         self.codes = {}
@@ -52,16 +53,22 @@ class Directory:
         visible_ops = {r.id: r for r in db.scalars(ops.visible_projects(p))
                        if ops.content_scope.can(db, p, r, "income")}
         links = dict(db.execute(select(OpsProjectControl.project_id, OpsProjectControl.business_project_code)).all())
-        for ident, name in db.execute(select(OpsProject.id, OpsProject.name).where(
-                OpsProject.status != "deleted").order_by(OpsProject.id)):
+        # A financial read grant never enters the directories used by edits, review or exports.
+        all_statements = reading and p.has_section("profit", "operating") and p.can("profit:operations_read")
+        for operation in db.scalars(select(OpsProject).where(OpsProject.status != "deleted").order_by(OpsProject.id)):
+            ident, name = operation.id, operation.name
             linked = self.codes.get(clean(links.get(ident)))
-            key = linked or f"ops:{ident}"
+            native = ident in visible_ops and (not linked or linked in self.projects)
+            # Keep the independent business ledger and any restricted contracts out of a read-only view.
+            separate = all_statements and not native
+            key = f"ops:{ident}" if separate else linked or f"ops:{ident}"
             self._alias(name, key)
             if name == "学科运营":
                 self._alias("学科项目", key)
-            if ident in visible_ops and (not linked or linked in self.projects):
+            if native or separate:
                 project = self.projects.setdefault(key, Project(key, name, "运营项目"))
-                project.operation = visible_ops[ident]
+                project.operation = operation
+                project.report_only = separate
 
         for ident, number, name, code in db.execute(select(
                 BizContract.id, BizContract.contract_no, BizContract.name, BizContract.project_code

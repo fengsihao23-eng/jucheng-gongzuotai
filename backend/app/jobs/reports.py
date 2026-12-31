@@ -8,7 +8,7 @@ from datetime import timedelta
 from app.core.deps import build_principal
 from app.core.response import encode
 from app.core.timeutil import last_week, prev_month, today
-from app.jobs.registry import job
+from app.jobs.registry import data_sync_job, job
 from app.services import dict_service, notify_service
 from app.services import report_service as rs
 from app.services.report_render import pct, yuan
@@ -21,6 +21,12 @@ NOTIFY_DEFAULTS = {
     "company_monthly": ["ZB-01", "ZB-02", "CW-01"],
     "project_operation": ["CW-01", "ZB-01"],
 }
+
+
+@data_sync_job("profit_source_sync", "项目利润及经营报表收支同步", 33)
+def sync_profit_sources(db, params):
+    from app.services import profit_mirror
+    return profit_mirror.sync(db)
 
 
 def _default_period(report_type: str) -> str:

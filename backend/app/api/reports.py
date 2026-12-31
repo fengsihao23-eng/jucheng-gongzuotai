@@ -18,7 +18,7 @@ from app.core.storage import file_brief
 from app.core.timeutil import last_week, week_no, week_range
 from app.models import (BizContract, BizExpenseReport, BizPayment, BizProject, BizProjectCost, FinVoucher, RptReport,
                         SysUser)
-from app.services import profit_positions, profit_service
+from app.services import profit_approvals, profit_positions, profit_service
 from app.services import report_service as rs
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -199,7 +199,7 @@ def project_detail(db: Session, code: str, start: date, end: date, cal: dict, co
                                                     FinVoucher.subject_code.like("5%"), FinVoucher.voucher_date <= end)
                            .order_by(FinVoucher.voucher_date.desc())).all()
     inp = lambda d: start <= d <= end  # noqa: E731
-    return {
+    detail = {
         "expenses": [{"approval_no": e.approval_no, "expense_date": e.expense_date, "approved_at": e.approved_at,
                       "applicant": e.applicant.name if e.applicant else "", "dept_code": e.dept_code,
                       "category": e.category, "reason": e.reason, "amount": e.amount, "in_period": inp(e.expense_date)}
@@ -214,6 +214,16 @@ def project_detail(db: Session, code: str, start: date, end: date, cal: dict, co
         "lemon": [{"voucher_no": v.voucher_no, "voucher_date": v.voucher_date, "subject": f"{v.subject_code} {v.subject_name}",
                    "summary": v.summary, "amount": v.amount, "in_period": inp(v.voucher_date)} for v in lemon],
     }
+    for entry in profit_approvals.supplements(db, end, cal.get("cost_sources", []), codes):
+        note = f"企微{entry['template']} · {entry['number']} · 第 {entry['index'] + 1} 项"
+        common = {"approval_no": entry["number"], "amount": entry["amount"],
+                  "source": "wecom", "in_period": inp(entry["day"])}
+        if entry["kind"] == "expense":
+            detail["expenses"].append({**common, "expense_date": entry["day"], "category": entry["category"],
+                                       "applicant": "", "reason": note})
+        else:
+            detail["costs"].append({**common, "cost_date": entry["day"], "cost_type": "设备", "summary": note})
+    return detail
 
 
 @router.get("/profit")

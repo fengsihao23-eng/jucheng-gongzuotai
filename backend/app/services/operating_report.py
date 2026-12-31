@@ -41,7 +41,7 @@ def stored_amounts(db, project, end):
     ).execution_options(populate_existing=True)).all()
 
 
-def _income(db, p, directory, project, end, add):
+def _income(db, p, directory, project, end, add, *, mirrored=False):
     ids = project.contracts
     for c in db.scalars(select(BizContract).where(BizContract.id.in_(ids), BizContract.sign_date <= end)):
         add(c.sign_date, "contract", c.amount, "合同台账", f"contract:{c.id}", c.contract_no)
@@ -60,19 +60,19 @@ def _income(db, p, directory, project, end, add):
             add(inv.issued_on, "invoiced", net, "确认开票", f"issued:{inv.id}")
 
     received = Counter()
-    if project.operation:
+    if project.operation and not mirrored:
         op = project.operation
         for row in db.scalars(select(OpsDailyReceipt).where(
                 OpsDailyReceipt.project_id == op.id, OpsDailyReceipt.received_on <= end,
                 OpsDailyReceipt.source.in_(daily.receipt_sources(op)), daily.included_receipts(db, {op.id: op}))):
             add(row.received_on, "received", row.amount, "运营项目日收入",
                 f"daily:{row.source}:{row.sheet_id}:{row.fingerprint}", f"{row.sheet_name} · 第 {row.source_row} 行")
-    else:
+    elif not project.operation:
         for pay in db.scalars(select(BizPayment).where(BizPayment.contract_id.in_(ids), BizPayment.payment_date <= end)):
             received[pay.payment_date, pay.amount] += 1
             add(pay.payment_date, "received", pay.amount, "合同回款", f"payment:{pay.id}")
 
-    if not can_read(p, "invoice"):
+    if mirrored or not can_read(p, "invoice"):
         return
     ledger = FinLedgerEntry
     kinds = ["invoice"] if project.operation else ["invoice", "collection_receipt"]
@@ -113,7 +113,7 @@ def can_assign(p, directory):
     return directory.full and p.has_menu("expenses") and p.can("expense:allocate") and p.can("cost:write")
 
 
-def _expenses(db, directory, project, start, end, add, review, unmatched):
+def _expenses(db, directory, project, start, end, add, review, unmatched, *, mirrored=False):
     candidates = []
     booked = defaultdict(list)
 
@@ -133,6 +133,9 @@ def _expenses(db, directory, project, start, end, add, review, unmatched):
             cost.project_code.in_(project.codes), cost.cost_date.between(start, end))):
         add(row.cost_date, _workbench_cost(row.cost_type, account or ""), row.amount,
             "项目成本", f"cost:{row.id}", row.cost_type)
+
+    if mirrored:
+        return candidates, booked
 
     # Explicit workbench allocation wins. A bank posting or an allocated copy of
     # a source approval is not another expense. A void approval cannot re-enter via that copy.
@@ -178,7 +181,8 @@ def _expenses(db, directory, project, start, end, add, review, unmatched):
     return candidates, booked
 
 
-def report(db, p, directory, project, year, *, details=False):
+def report(db, p, directory, project, year, *, details=False, collect_source=None):
+    from app.services import profit_mirror
     start, end = date(year, 1, 1), date(year, 12, 31)
     rows = [dict.fromkeys(LABELS, ZERO) for _ in range(12)]
     supplied = set()
@@ -216,7 +220,9 @@ def report(db, p, directory, project, year, *, details=False):
             return False
         if withheld:
             return False
-        elif on < start:
+        if collect_source is not None and source in profit_mirror.SOURCES:
+            collect_source(on, metric, amount, source, identity, note, fallback)
+        if on < start:
             opening += amount if metric == "invoiced" else -amount
         else:
             rows[on.month - 1][metric] += amount
@@ -224,15 +230,18 @@ def report(db, p, directory, project, year, *, details=False):
             counts[source] += 1
         return True
 
-    _income(db, p, directory, project, end, add)
+    mirror = profit_mirror.for_report(db, project, year)
+    _income(db, p, directory, project, end, add, mirrored=mirror is not None)
     unmatched = [] if details and can_assign(p, directory) else None
-    payments = _expenses(db, directory, project, start, end, add, review, unmatched)
+    payments = _expenses(db, directory, project, start, end, add, review, unmatched, mirrored=mirror is not None)
     for row in saved:
         if row.kind in {"manual", "upload"}:
             add(row.entry_date, row.metric, row.amount, "Excel 导入" if row.kind == "upload" else "手工新增",
                 f"local:{row.id}:{row.updated_at.isoformat()}", row.note, row.kind, row.id)
 
     versions = operating_review.history(db, project, year)
+    if mirror is not None:
+        profit_mirror.replay(mirror, year, p, add, payments, review)
     fallback, equipment_basis = operating_equipment.resolve(payments, primary_equipment, versions, add)
     opening += operating_review.prior_balance(versions, year)
     balance = opening

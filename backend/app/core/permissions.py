@@ -43,6 +43,7 @@ BUTTONS = {
     "expense:allocate": "归集项目报销", "flows:import": "导入银行流水", "flows:match": "核对银行流水",
     "journal:write": "登记出纳日记账", "finance:sync": "同步财务数据", "tax:upload": "上传税务资料",
     "cost:write": "登记项目成本", "report:generate": "生成报表", "board:target": "设置经营目标",
+    "profit:operations_read": "查看全部运营项目经营报表",
     "opp:write": "维护商机", "submissions:remind": "催交汇报", "clean:import": "导入清洗数据",
     "imports:handle": "处理待整理资料", "tender:write": "编辑标书资料", "kb:manage": "管理知识库",
     "hr:write": "维护人事资料", "hr:attendance": "维护考勤", "ticket:write": "处理客服工单",

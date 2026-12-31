@@ -14,6 +14,7 @@ from app.core.deps import Principal, client_ip, require_section
 from app.core.response import forbidden, ok
 from app.core.timeutil import today
 from app.services import operating_entries as entries, operating_report as service, operating_review
+from app.services import profit_mirror
 from app.services.operating_projects import Directory
 
 router = APIRouter(prefix="/reports/profit/operating", tags=["项目经营报表"])
@@ -33,9 +34,14 @@ class Entry(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
+@router.get("/source-feed", include_in_schema=False)
+def source_feed(request: Request, db: DB):
+    return ok(profit_mirror.feed(db, request.headers.get("X-Profit-Feed-Key", "")), headers=NO_STORE)
+
+
 @router.get("/projects")
 def projects(p: PrincipalDep, db: DB):
-    directory = Directory(db, p)
+    directory = Directory(db, p, reading=True)
     return ok({"projects": [proj.brief() for proj in directory.projects.values()], "year": today().year,
                "metrics": service.LABELS, "writable": [k for k in service.LABELS if p.can(service.permission(k))],
                "deletable": [k for k in service.LABELS if p.can_delete(service.permission(k))]}, headers=NO_STORE)
@@ -47,9 +53,10 @@ def statement(project: ProjectKey, year: Year, p: PrincipalDep, db: DB, details:
     section = "management" if details else view
     if not p.has_section("profit", section):
         raise forbidden("未开通对应的项目经营功能")
-    directory = Directory(db, p)
-    result = service.report(db, p, directory, directory.require(project), year, details=details)
-    if not p.has_section("profit", "review"):
+    directory = Directory(db, p, reading=section == "operating")
+    selected = directory.require(project)
+    result = service.report(db, p, directory, selected, year, details=details)
+    if selected.report_only or not p.has_section("profit", "review"):
         result["reconciliation"] = [{k: entry[k] for k in ("revision", "stale")} for entry in result["reconciliation"]]
     return ok(result, headers=NO_STORE)
 

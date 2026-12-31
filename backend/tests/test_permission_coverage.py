@@ -101,6 +101,39 @@ def test_workspace_pages_same_session_and_no_admin_elevation(employee, client, d
     assert "organizer.summary" not in available and "wecom_sync.records" not in available
 
 
+def test_operating_statement_read_only_grant(employee, client, db):
+    from app.models import OpsProject
+    headers, save, user = employee
+    base = BASE + "/reports/profit/operating"
+    ops = OpsProject(owner_id=user.id, name="经营查看权限测试")
+    db.add(ops)
+    db.commit()
+    params = {"project": f"ops:{ops.id}", "year": 2026}
+    try:
+        def visible():
+            return {r["key"]: r for r in data(client.get(base + "/projects", headers=headers))["projects"]}
+
+        sections = {"profit": ["operating", "review", "management"]}
+        save(["profit"], sections, ["cost:write"])
+        assert params["project"] not in visible()
+        save(["profit"], sections, ["profit:operations_read", "cost:write"])
+        assert visible()[params["project"]]["report_only"]
+        statement = data(client.get(base, params=params, headers=headers))
+        assert len(statement["rows"]) == 12 and "history" not in statement["reconciliation"][0]
+        for extra in [{"details": True}, {"view": "review"}]:
+            assert client.get(base, params={**params, **extra}, headers=headers).status_code == 403
+        assert client.post(base + "/entries", headers=headers, params=params,
+                           json={"date":"2026-12-03","metric":"traffic","amount":1}).status_code == 403
+        assert client.get(base + "/template", headers=headers, params=params).status_code == 403
+        assert client.get(BASE + f"/operations/{ops.id}", headers=headers).status_code == 403
+        save(["profit"], {"profit": ["management"]}, ["profit:operations_read"])
+        assert params["project"] not in visible()
+        assert client.get(base, params=params, headers=headers).status_code == 403
+    finally:
+        db.delete(ops)
+        db.commit()
+
+
 def test_profit_subpages_are_enforced_on_requests(employee, client, db):
     headers, save, user = employee
     base = BASE + "/reports/profit"

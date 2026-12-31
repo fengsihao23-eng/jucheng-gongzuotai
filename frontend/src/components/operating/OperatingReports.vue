@@ -13,9 +13,11 @@
     <div v-loading="catalogLoading" class="workspace">
       <div class="tools">
         <el-select v-model="selected" filterable placeholder="搜索项目或编号" aria-label="经营报表项目"
-                   class="project-picker" :disabled="busy || dirty" @change="load">
+                   class="project-picker" popper-class="operating-project-options" :disabled="busy || dirty" @change="load">
           <el-option-group v-for="group in groups" :key="group.name" :label="group.name">
-            <el-option v-for="item in group.items" :key="item.key" :value="item.key" :label="projectName(item)" />
+            <el-option v-for="item in group.items" :key="item.key" :value="item.key" :label="projectName(item)">
+              <span>{{ projectName(item) }}</span><small v-if="item.report_only">只读</small>
+            </el-option>
           </el-option-group>
         </el-select>
         <el-date-picker v-model="year" type="year" format="YYYY 年" value-format="YYYY" aria-label="经营年度"
@@ -23,14 +25,15 @@
                         style="width: 126px" @change="load" />
         <el-button :icon="Refresh" :disabled="busy || dirty || !selected" :loading="loading" @click="load">重新生成</el-button>
         <span class="jc-spacer" />
-        <el-button v-if="tab === 'card' && report" :icon="Download" @click="card?.save()">保存卡片图片</el-button>
+        <el-button v-if="tab === 'card' && report" :icon="Download" aria-label="保存卡片图片" class="save-card" @click="card?.save()"><span>保存卡片图片</span></el-button>
       </div>
       <el-tabs :model-value="tab" :before-leave="() => !busy && !dirty" @update:model-value="switchTab">
         <el-tab-pane v-if="canReport" label="经营分析表" name="card" />
-        <el-tab-pane v-if="canManage" label="数据管理" name="manage" />
-        <el-tab-pane v-if="canReview" label="财务核对" name="review" />
+        <el-tab-pane v-if="canManage" :disabled="readOnly" label="数据管理" name="manage" />
+        <el-tab-pane v-if="canReview" :disabled="readOnly" label="财务核对" name="review" />
         <el-tab-pane v-if="canReport" label="数据来源说明" name="source" />
       </el-tabs>
+      <p v-if="readOnly" class="jc-muted jc-small readonly-note">此运营项目的经营报表仅供查看。</p>
       <div v-loading="loading" class="content">
         <el-empty v-if="error" :description="error"><el-button @click="open(tab)">重试</el-button></el-empty>
         <el-empty v-else-if="!selected && !catalogLoading" description="暂无可查看的项目，请核对项目团队和可见范围" />
@@ -39,10 +42,10 @@
             <StatementCard ref="card" :report="report" :metrics="catalog.metrics" />
             <div class="under">
               <span v-if="report.reconciliation?.some(m => m.revision)">已含财务核对差额 · {{ report.reconciliation.filter(m => m.revision).length }} 个月已核对</span>
-              <span v-if="report.reconciliation?.some(m => m.stale)" class="jc-warn">来源有变化，请进入财务核对复核。</span>
+              <span v-if="report.reconciliation?.some(m => m.stale)" class="jc-warn">来源有变化，待财务复核。</span>
               <span>单位为元 · {{ datetime(report.generated_at) }} 生成</span>
               <span v-if="report.equipment_fallback?.count">设备成本中有 {{ report.equipment_fallback.count }} 条企微审批补充，共 {{ yuanAmount(report.equipment_fallback.amount) }} 元</span>
-              <span v-if="report.equipment_fallback?.skipped" class="jc-warn">{{ report.equipment_fallback.skipped }} 条设备审批未重复计入，可在数据管理核对</span>
+              <span v-if="report.equipment_fallback?.skipped" class="jc-warn">{{ report.equipment_fallback.skipped }} 条设备审批未重复计入{{ !readOnly && canManage ? '，可在数据管理核对' : '' }}</span>
               <span v-if="!report.has_data" class="jc-warn">本年暂无已归集金额</span>
               <span v-if="incomplete" class="jc-warn">工资社保或税费尚未填齐，利润暂按已登记金额计算</span>
               <span v-if="report.review.invalid" class="jc-warn">{{ report.review.invalid }} 条费用明细待核对</span>
@@ -69,6 +72,7 @@
               <dt>已收金额</dt><dd>{{ report.daily ? '按运营项目的日收入汇总，沿用已核对的排除记录和渠道设置，同一笔不再叠加合同回款。' : '按到账日汇总合同回款。' + (report.ledger ? '收款记录明细按项目唯一名称匹配，同日同额按笔数去重。' : '') }}</dd>
               <dt>未收金额</dt><dd>月末余额 = 上月余额 + 本月已开票 − 本月已收。年初余额 {{ yuanAmount(report.opening) }} 元，合计取年末余额。先收后票可能为负。</dd>
               <dt>项目成本</dt><dd>工作台按成本日期计入。采购计入设备，分包及其他成本计入其他，人工计入项目费用。历史报销按凭证科目区分。待支付快照不计入当月。</dd>
+              <dt>周利润表</dt><dd>经确认纳入周利润表的企微明细按实际发生日期补计，原账优先。可在项目利润详情的「归集报销」和「采购成本」核对审批单号。</dd>
               <dt>工资社保与税费</dt><dd>财务按项目和月份上传或补录，空白保留原值，填 0 表示确认金额为零。表中“—”表示未填，合计只汇总已填金额。</dd>
             </dl>
             <h3>企业微信审批</h3>
@@ -113,8 +117,10 @@ const dirty = ref(false), reviewMonth = ref(new Date().getMonth() + 1)
 const selected = ref(''), year = ref(''), tab = ref('card'), error = ref('')
 const report = ref(null), card = ref(null), catalog = ref(null)
 const params = computed(() => ({ project: selected.value, year: year.value }))
+const editing = computed(() => ['manage', 'review'].includes(tab.value))
+const readOnly = computed(() => !!catalog.value?.projects.find(item => item.key === selected.value)?.report_only)
 const groups = computed(() => ['运营项目', '企微项目', '项目台账', '独立合同', '已归档项目'].map(name => ({
-  name, items: catalog.value?.projects.filter(item => item.group === name) || [],
+  name, items: catalog.value?.projects.filter(item => item.group === name && !(item.report_only && editing.value)) || [],
 })).filter(group => group.items.length))
 const projectName = item => {
   const id = item.codes[0] || (item.group === '独立合同' ? item.number : '')
@@ -153,7 +159,8 @@ async function open(mode, code) {
     if (ticket !== version) return
     catalog.value = data
     year.value ||= String(data.year)
-    const preferred = data.projects.find(item => code ? item.codes.includes(code) : item.key === selected.value)
+    const preferred = data.projects.find(item => !(editing.value && item.report_only) &&
+      (code ? item.codes.includes(code) : item.key === selected.value))
     selected.value = preferred?.key || (code ? '' : groups.value[0]?.items[0]?.key || '')
     if (code && !preferred) error.value = '项目范围已变化，请重新选择项目'
     catalogLoading.value = false
@@ -199,7 +206,12 @@ defineExpose({ open })
 .bar-title b { font-size: 15px; color: var(--jc-ink); }
 .tools :deep(.el-button + .el-button) { margin-left: 0; }
 .project-picker { width: min(430px, 100%); }
-.workspace { min-height: 230px; }
+:global(.operating-project-options.el-popper) { max-width: min(560px, 96vw); }
+:global(.operating-project-options .el-select-dropdown__item) { height: auto; white-space: normal; line-height: 1.5; padding-block: 8px; overflow-wrap: anywhere; }
+:global(.operating-project-options small) { margin-left: 8px; color: var(--jc-ink-3); }
+.workspace { min-height: 230px; max-height: calc(94dvh - 80px); display: flex; flex-direction: column; }
+.workspace > :not(.content) { flex-shrink: 0; }
+.readonly-note { margin: 0 0 6px; }
 .workspace :deep(.el-tabs__header) { margin: 8px 0; }
 .content { min-height: 150px; max-height: calc(92vh - 155px); overflow: auto; }
 .under { margin: 12px 2px 3px; font-size: 12px; color: var(--jc-ink-3); gap: 6px 20px; }
@@ -212,6 +224,10 @@ defineExpose({ open })
 .source-counts span { border: 1px solid var(--jc-line); padding: 3px 11px; border-radius: 5px; font-size: 13px; }
 @media (max-width: 680px) {
   .project-picker { width: 100%; }
+  :global(.operating-project-options.el-popper) { max-width: calc(100vw - 56px); }
+  .workspace > .tools { gap: 6px; }
+  .save-card { width: 32px; padding: 0; }
+  .save-card :deep(span) { display: none; }
   .content { max-height: 62vh; }
   .sources dl { grid-template-columns: 98px 1fr; }
   .sources dt { font-size: 13px; }
