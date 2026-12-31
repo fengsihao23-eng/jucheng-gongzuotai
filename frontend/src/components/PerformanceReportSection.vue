@@ -1,5 +1,5 @@
 <template>
-  <Panel title="报表生成" sub="以文字方式提问，直接根据企微原表数据输出统计报表或合同清单" class="report-builder-panel mb-16">
+  <Panel title="报表生成" sub="输入问题，按当前可见的合同数据生成统计报表或合同清单" class="report-builder-panel mb-16">
     <form class="query-bar" @submit.prevent="submit()">
       <el-input
         v-model="question"
@@ -81,6 +81,7 @@
 
 <script setup>
 import { ref, watch } from 'vue'
+import { useBusinessRefresh } from '@/composables/useBusinessRefresh'
 import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 
@@ -105,6 +106,7 @@ const error = ref('')
 const result = ref(null)
 let reqSeq = 0
 watch(() => [props.year, props.start, props.end], clearResult)
+useBusinessRefresh(clearResult)
 
 function formatMoney(val, fallbackText) {
   if (val == null || val === '') return fallbackText || '—'

@@ -159,7 +159,13 @@
             <el-table v-else-if="view === 'contracts'" :data="data.items" row-key="id" class="clickable performance-contracts" @row-click="openRow" @row-contextmenu="sourceMenu">
               <el-table-column label="合同编号" width="130"><template #default="{ row }"><span class="jc-mono">{{ row.contract_no || '—' }}</span></template></el-table-column>
               <el-table-column label="合同名称 / 客户" min-width="260">
-                <template #default="{ row }"><el-button link type="primary" class="contract-name" :title="row.name" @click.stop="openRow(row)">{{ row.name }}</el-button><div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div></template>
+                <template #default="{ row }">
+                  <el-button link type="primary" class="contract-name" :title="row.name" @click.stop="openRow(row)">{{ row.name }}</el-button>
+                  <el-tag v-if="row.edited_fields?.length" size="small" :type="row.source_changed ? 'warning' : 'info'">
+                    {{ row.source_changed ? '已修改 · 原表有更新' : '已修改' }}
+                  </el-tag>
+                  <div class="jc-muted jc-small jc-ellipsis">{{ row.customer || '—' }}</div>
+                </template>
               </el-table-column>
               <el-table-column label="区域" width="90"><template #default="{ row }">{{ row.region || '—' }}</template></el-table-column>
               <el-table-column label="金额（元）" min-width="145" align="right"><template #default="{ row }"><span class="jc-num">{{ row.amount == null ? (row.amount_text || '—') : amount(row.amount) }}</span></template></el-table-column>
@@ -170,7 +176,13 @@
               </template></el-table-column>
               <el-table-column label="负责人" width="90"><template #default="{ row }">{{ row.owner || '—' }}</template></el-table-column>
               <el-table-column label="来源" width="125"><template #default="{ row }"><StatusPill :text="row.source_name" tone="info" /></template></el-table-column>
-              <el-table-column label="操作" width="95" fixed="right"><template #default="{ row }"><el-button link type="primary" @click.stop="openRow(row)">查看详情</el-button></template></el-table-column>
+              <el-table-column label="操作" width="95" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click.stop="openRow(row)">查看详情</el-button>
+                  <el-button v-if="canEdit && row.edit" link type="primary" class="touch-edit" aria-haspopup="dialog"
+                    @click.stop="editProject(row)">修改项目</el-button>
+                </template>
+              </el-table-column>
             </el-table>
             <el-table v-else :data="data.items" row-key="id" class="clickable" @row-click="openRow">
               <el-table-column prop="row" label="原表行" width="80" />
@@ -198,7 +210,7 @@
               {{ control.cell }} 原表合计 {{ amount(control.source) }} 元 · {{ control.matches ? '明细合计一致' : '差额 ' + amount(control.difference) + ' 元' }}
             </span>
           </div>
-          <p class="jc-muted jc-small source-note">{{ view === 'contracts' ? data.period?.source_rule : '所有子表原文均保留；缺日期、框架合同和文字金额也会显示。合计仅包含当前筛选中有独立数值的明细。' }}新增、修改、移行和删除在下一次完整同步后反映。</p>
+          <p class="jc-muted jc-small source-note">{{ view === 'contracts' ? data.period?.source_rule : '所有子表原文均保留；缺日期、框架合同和文字金额也会显示。合计仅包含当前筛选中有独立数值的明细。' }}企微原表变化在下次完整同步后反映。{{ canEdit ? '右键点击合同可修改工作台数据。' : '' }}</p>
         </template>
         <el-empty v-else :description="data.note || '原表当前没有此类子表'" />
       </template>
@@ -225,11 +237,14 @@
         </template>
       </div>
     </el-drawer>
+    <WorkbookProjectEditor v-if="editing && canEdit" view="contracts" :row="editing.row" :revision="editing.revision"
+      :owners="data?.filter_options?.owners || []" :regions="data?.filter_options?.regions || []"
+      @close="editing = null" @refresh="load()" />
   </div>
 </template>
 
 <script setup>
-import { recordRemoval, rowDeletion } from '@/composables/useRecordDeletion'
+import { deleteMenu, recordRemoval } from '@/composables/useRecordDeletion'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -243,11 +258,24 @@ import { datetime, percent } from '@/utils/format'
 
 const route = useRoute(), router = useRouter()
 const auth = useAuth()
-const sourceMenu = rowDeletion(row => auth.canDelete('contracts:write') && recordRemoval('workbook-contracts', row.row, row.name, () => load(), {
-  query: { sheet: row.sheet_id, revision: data.value?.source.revision }, title: '删除工作台合同记录',
-  description: `确认从工作台移除「${row.name}」？企微原表及历史记录保留供核对。`,
-}))
 const view = computed(() => route.meta.workbookView || 'board')
+const WorkbookProjectEditor = defineAsyncComponent(() => import('@/components/CollectionProjectEditor.vue'))
+const editing = ref(null)
+const canEdit = computed(() => view.value === 'contracts' && auth.can('contracts:edit_project'))
+function editProject(row, revision = data.value?.source.revision) {
+  if (canEdit.value && row.edit) editing.value = { row, revision }
+}
+function sourceMenu(row, _column, event) {
+  const revision = data.value?.source.revision
+  const removal = auth.canDelete('contracts:write') && recordRemoval('workbook-contracts', row.row, row.name, () => load(), {
+    query: { sheet: row.sheet_id, revision }, title: '删除工作台合同记录',
+    description: `确认从工作台移除「${row.name}」？企微原表及历史记录保留供核对。`,
+  })
+  const actions = canEdit.value && row.edit
+    ? [{ label: '修改项目数据', open: () => editProject(row, revision) }] : []
+  deleteMenu(event, removal, actions)
+}
+watch(() => auth.profile?.permission_revision, () => { editing.value = null })
 const titles = { contracts: '经营业绩', tender: '招标与在建', board: '经营看板' }
 const oldPages = {
   contracts: defineAsyncComponent(() => import('./Contracts.vue')),
@@ -374,6 +402,7 @@ async function openRow(row) {
   finally { if (id === detailId) detailLoading.value = false }
 }
 function reset() {
+  editing.value = null
   requestId++; detailId++; drawer.value = false; detail.value = null; data.value = null; error.value = ''; page.value = 1
   const query = key => typeof route.query[key] === 'string' ? route.query[key] : ''
   followCurrentYear = !['year', 'start', 'end', 'sign_month'].some(query)
@@ -392,6 +421,10 @@ onBeforeUnmount(() => { requestId++; detailId++ })
 </script>
 
 <style scoped>
+.performance-contracts :deep(.touch-edit) { display: none; }
+@media (pointer: coarse), (max-width: 760px) {
+  .performance-contracts :deep(.touch-edit) { display: block; margin: 6px auto 0; }
+}
 .mb-16 { margin-bottom: 16px; }.mobile-hint { display: none; }
 .source-status { padding: 14px 18px; border: 1px solid var(--jc-line); border-radius: var(--jc-radius); background: var(--jc-surface); }
 .source-status > div:first-child { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }

@@ -8,15 +8,16 @@ from sqlalchemy import select
 
 from app.core.audit import log_op
 from app.core.deletion import verify_deletion
-from app.core.permissions import COLLECTION_PROJECT_EDIT
-from app.core.response import bad_request, conflict, forbidden, not_found
+from app.core.permissions import COLLECTION_PROJECT_EDIT, PERFORMANCE_PROJECT_EDIT
+from app.core.response import BizError, bad_request, conflict, forbidden, not_found
 from app.models import SysUser, WorkbookCollectionEdit
 from app.services import business_record_access as access, business_workbook as source
 
-TEXT_LIMITS = {"name": 500, "customer": 300, "owner": 64, "note": 2000}
+EDIT_BUTTONS = {"collections": COLLECTION_PROJECT_EDIT, "contracts": PERFORMANCE_PROJECT_EDIT}
+TEXT_LIMITS = {"name": 500, "customer": 300, "owner": 64, "note": 2000, "region": 80}
 FIELDS = {*TEXT_LIMITS, "date_value", *source.METRICS}
 LABELS = {"name": "合同名称", "customer": "客户", "owner": "负责人", "date_value": "签订日期",
-          "amount": "合同金额", "received": "已收金额", "outstanding": "未收金额", "note": "备注"}
+          "amount": "合同金额", "received": "已收金额", "outstanding": "未收金额", "note": "备注", "region": "区域"}
 
 
 def row_key(wb, sheet, number):
@@ -85,16 +86,44 @@ def _locked_money(sheet, item):
     return locked
 
 
-def controls(wb, sheet, item, p):
+def _performance_items(wb, items):
+    # Revenue uses the full contract amount. Preserve shared amount locks from the collection review.
+    from app.services import collection_amounts
+    if not wb.config.get(collection_amounts.CONFIG):
+        return items
+    try:
+        reviewed = collection_amounts.apply(wb, items)
+    except BizError:
+        # Invalid collection configuration must not interrupt reads or unlock a disputed amount.
+        return [{**item, "collection_amount_state": "review"} for item in items]
+    return [{**item, "collection_amount_state": review.get("collection_amount_state")}
+            for item, review in zip(items, reviewed, strict=True)]
+
+
+def attach_performance_controls(wb, items, p):
+    if not p.has_menu("contracts") or not p.can(PERFORMANCE_PROJECT_EDIT) or not items:
+        return
+    sheets = {s.id: s for s in source.performance_sources(wb).values()}
+    for item, reviewed in zip(items, _performance_items(wb, items), strict=True):
+        item["edit"] = controls(wb, sheets[item["sheet_id"]], reviewed, p, view="contracts")
+
+
+def controls(wb, sheet, item, p, *, view="collections"):
     key = row_key(wb, sheet, item["row"])
     if not key:
         return None
     edit = getattr(wb, "_collection_edits", {}).get(key)
     version = edit.version if edit else 0
-    token = sha256(f"{key}:{version}".encode()).hexdigest()
-    fields = edit.changes if edit else {}
+    # Both pages update one row version, but an edit request must come from the authorized page.
+    prefix = "contracts:" if view == "contracts" else ""
+    token = sha256(f"{prefix}{key}:{version}".encode()).hexdigest()
+    can_region = view == "contracts" and "region" in sheet.fields
+    fields = set(edit.changes) if edit else set()
+    if not can_region:
+        fields.discard("region")
     original = next(r for r in sheet.source_items if r["row"] == item["row"]) if fields else {}
     return {"token": token, "locked_amounts": _locked_money(sheet, item), "can_reassign": p.can_view_all_business,
+            "can_edit_region": can_region,
             "originals": {k: original.get(k) for k in fields if k != "owner" or p.can_view_all_business},
             "can_restore": bool(fields and (p.can_view_all_business or "owner" not in fields))}
 
@@ -102,6 +131,8 @@ def controls(wb, sheet, item, p):
 def _clean(db, changes, item, sheet, control):
     if not changes or changes.keys() - FIELDS:
         raise bad_request("请只提交可修改的项目字段")
+    if "region" in changes and not control["can_edit_region"]:
+        raise forbidden("只有经营业绩的区域列可以修改区域")
     values = {}
     for field, raw in changes.items():
         value = raw.strip()
@@ -146,37 +177,47 @@ def _clean(db, changes, item, sheet, control):
     return values
 
 
-def save(db, p, sheet_id, number, body, *, ip=None):
-    from app.services import collection_amounts, collection_followups
+def save(db, p, view, sheet_id, number, body, *, ip=None):
+    from app.services import collection_amounts
 
-    if not p.has_menu("collections") or not p.can(COLLECTION_PROJECT_EDIT):
-        raise forbidden("未授权修改回款项目数据")
+    if view not in EDIT_BUTTONS or not p.has_menu(view) or not p.can(EDIT_BUTTONS[view]):
+        raise forbidden("未授权修改该模块的项目数据")
     verify_deletion(db, body)
     # Serialize with sync, removal and other editors before rechecking visibility and both revisions.
-    wb = collection_followups._current(db, p, body.revision, lock=True)
-    source.load_workbook_changes(db, wb)
-    sheet = next((s for s in source.collection_sheets(wb) if s.id == sheet_id), None)
-    current = next((r for r in sheet.items if r["row"] == number), None) if sheet else None
-    if not current or not access.workbook_rows(db, p, [current]):
-        raise not_found("回款项目")
-    item = collection_amounts.apply(wb, [current])[0]
-    control = controls(wb, sheet, item, p)
+    wb = source.active_source(db, p, view, lock=True)
+    if not wb:
+        raise not_found("固定来源")
+    if wb.revision != body.revision:
+        raise conflict("表格已更新，请刷新后重新打开")
+    if view == "contracts":
+        sheets = source.performance_sources(wb).values()
+        rows = source.visible_performance_rows(db, wb, p)
+    else:
+        sheets = source.collection_sheets(wb)
+        rows = access.workbook_rows(db, p, (r for s in sheets if s.id == sheet_id for r in s.items))
+    sheet = next((s for s in sheets if s.id == sheet_id), None)
+    current = next((r for r in rows if r["sheet_id"] == sheet_id and r["row"] == number), None)
+    if not sheet or not current:
+        raise not_found("项目合同")
+    item = (_performance_items(wb, [current]) if view == "contracts" else collection_amounts.apply(wb, [current]))[0]
+    control = controls(wb, sheet, item, p, view=view)
     if not control or control["token"] != body.edit_token:
         raise conflict("项目已修改或无法唯一识别，请刷新后重新打开")
     key = row_key(wb, sheet, number)
     edit = getattr(wb, "_collection_edits", {}).get(key)
     original = next(r for r in sheet.source_items if r["row"] == number)
-    if not (edit and edit.changes) and item.get("outstanding") is not None and Decimal(item["outstanding"]) == 0:
+    if (view == "collections" and not (edit and edit.changes) and item.get("outstanding") is not None
+            and Decimal(item["outstanding"]) == 0):
         raise conflict("项目已结清，请刷新未收项目清单")
     if body.restore:
         if body.changes or not control["can_restore"]:
             raise forbidden("当前项目无法恢复原表值")
-        values = {k: original.get(k) for k in edit.changes}
-        patch = {}
+        values = control["originals"]
+        patch = {k: v for k, v in edit.changes.items() if k not in values}
     else:
         values = _clean(db, body.changes, item, sheet, control)
         patch = {**(edit.changes if edit else {}), **values}
-        patch = {k: v for k, v in patch.items() if v != original.get(k)}
+        patch = {k: v for k, v in patch.items() if k not in values or v != original.get(k)}
         if patch == (edit.changes if edit else {}):
             raise bad_request("项目数据没有变化")
     if not edit:
@@ -188,7 +229,7 @@ def save(db, p, sheet_id, number, body, *, ip=None):
     edit.original = {k: original.get(k) if k in values else baseline.get(k) for k in patch}
     edit.updated_by = p.id
     edit.version += 1
-    log_op(db, p.id, "collections.project.restore" if body.restore else "collections.project.edit",
+    log_op(db, p.id, f"{view}.project.restore" if body.restore else f"{view}.project.edit",
            "workbook_collection_edit", key, before={k: current.get(k) for k in values},
            after={"workbook": wb.id, "sheet": sheet.id, "row": number, "revision": wb.revision,
                   "version": edit.version, "fields": values}, ip=ip)

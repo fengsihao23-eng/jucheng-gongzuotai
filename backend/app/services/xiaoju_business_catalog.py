@@ -84,7 +84,7 @@ ROUTE_EXCLUSIONS = {
     # Recent-login operations and reviewed external-source workflows stay in their own UI.
     "admin.set_roles", "admin.set_status", "admin.update_role", "admin.set_personal_permissions",
     "admin.deletion_password", "admin.save_deletion_password",
-    "business_workbook.edit_collection_project",  # 密码仅由本人在回款情况页面提交。
+    "business_workbook.edit_collection_project", "business_workbook.edit_performance_project",  # 密码仅在本人操作的页面提交。
     "admin.delete_user", "admin.delete_dict", "record_deletions.remove_record",
     "contracts.delete_sync_source", "finance_data.cost_delete", "imports.withdraw", "journal.delete",
     "kb.delete_category", "kb.delete_doc", "market.delete_intel", "market.delete_key_project", "market.remove_key_project_member",

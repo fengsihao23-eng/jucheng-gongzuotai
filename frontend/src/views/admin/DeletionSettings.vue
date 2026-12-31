@@ -1,5 +1,5 @@
 <template>
-  <Panel title="删除密码" sub="删除记录和修改回款项目共用此密码。两项操作的权限需分别授予。" :loading="loading">
+  <Panel title="删除密码" sub="删除记录、修改经营业绩项目和修改回款项目共用此密码，各项操作分别授权。" :loading="loading">
     <p v-if="settings?.updated_at" class="jc-small jc-muted">最近更新 {{ datetime(settings.updated_at) }}</p>
     <el-form label-position="top" @submit.prevent="save">
       <el-form-item label="当前密码">

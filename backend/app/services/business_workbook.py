@@ -291,12 +291,15 @@ def validate_snapshot(sheets, config):
     return projected
 
 
-def configured_source(db):
+def configured_source(db, *, lock=False):
     """Resolve the one source for module queries and the board aggregator."""
     config = dict_service.get(db, CONFIG, "primary")
     if not config or not config.get("enabled"):
         return None
-    wb = db.scalar(select(ContractWorkbook).where(ContractWorkbook.source_key == config.get("source_key")))
+    query = select(ContractWorkbook).where(ContractWorkbook.source_key == config.get("source_key"))
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    wb = db.scalar(query)
     # Fail closed: unavailable/unauthorized source must never fall back to the
     # old mixed-source dashboard, including while the sync itself is paused.
     if not wb or not wb.sheets:
@@ -330,10 +333,10 @@ def can_access_view(p, config, view):
     return bool(explicit and p.data_scope == "all" and any(m in explicit.menus for m in MENUS[view]))
 
 
-def active_source(db, p, view):
+def active_source(db, p, view, *, lock=False):
     if view not in VIEWS or not any(p.has_menu(m) for m in MENUS[view]):
         raise forbidden()
-    wb = configured_source(db)
+    wb = configured_source(db, lock=lock)
     if wb is not None and not can_access_view(p, wb.config, view):
         raise forbidden("当前账号尚未获得这份来源数据的查看范围，请管理员核对数据授权")
     return wb
@@ -474,7 +477,9 @@ def page(db, p, view, *, sheet_id="", keyword="", year="", page=1, size=30, raw=
         result = performance_page(wb, p, db=db, sheet_id=sheet_id, keyword=keyword, year=year, page=page, size=size,
                                 raw=raw, start=start, end=end, region=region, customer=customer, owner=owner,
                                 business_line=business_line, sign_month=sign_month, source_type=source_type, status=status)
+        from app.services import collection_project_edits
         result['items'] = decorate(db, p, wb, result['items'])
+        collection_project_edits.attach_performance_controls(wb, result["items"], p)
         return result
     if view == 'collections':
         from app.services.collection_workbook import page as collection_page

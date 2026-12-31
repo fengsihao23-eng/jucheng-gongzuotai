@@ -23,6 +23,9 @@
                          :model-value="hasSection(group, key)"
                          @change="value => toggleSection(group, key, value)">{{ label }}</el-checkbox>
           </div>
+          <p v-if="group.key === 'contracts'" class="jc-muted jc-small group-hint">
+            右键修改经营业绩项目需要输入删除密码。此项与编辑合同、修改回款项目和删除权限分别授权。
+          </p>
           <p v-if="group.key === 'collections'" class="jc-muted jc-small group-hint">
             修改回款项目数据需要输入删除密码。该权限不包含删除操作。
           </p>

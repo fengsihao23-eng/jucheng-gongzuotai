@@ -22,7 +22,13 @@
             <el-date-picker v-model="draft.date_value" :disabled="restoring" type="date" value-format="YYYY-MM-DD"
               aria-label="签订日期" :clearable="false" :placeholder="row.date || '选择日期'" />
           </el-form-item>
-          <el-form-item label="负责人" class="wide">
+          <el-form-item v-if="canEditRegion" label="区域">
+            <el-select v-model="draft.region" :disabled="restoring" aria-label="区域" filterable allow-create
+              default-first-option placeholder="选择或输入区域">
+              <el-option v-for="region in regions" :key="region" :value="region" :label="region" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="负责人" :class="{ wide: !canEditRegion }">
             <el-select v-if="row.edit.can_reassign" v-model="draft.owner" :disabled="restoring" aria-label="负责人"
               filterable allow-create default-first-option placeholder="选择负责人，或填写员工姓名或企业账号">
               <el-option v-for="name in owners" :key="name" :value="name" :label="name" />
@@ -72,10 +78,15 @@ import { ElMessage } from 'element-plus'
 import api from '@/api/client'
 import { announceBusinessChange } from '@/composables/useBusinessRefresh'
 
-const props = defineProps({ row: { type: Object, required: true }, revision: String, owners: Array })
+const props = defineProps({
+  row: { type: Object, required: true }, revision: String, owners: Array, regions: Array,
+  view: { type: String, default: 'collections', validator: value => ['collections', 'contracts'].includes(value) },
+})
+const canEditRegion = props.view === 'contracts' && props.row.edit.can_edit_region
 const emit = defineEmits(['close', 'refresh'])
 const labels = { name: '合同名称', customer: '客户', date_value: '签订日期', owner: '负责人',
   amount: '合同金额', received: '已收金额', outstanding: '未收金额', note: '备注' }
+if (canEditRegion) labels.region = '区域'
 const moneyKeys = ['amount', 'received', 'outstanding']
 const locked = props.row.edit.locked_amounts
 const originals = Object.entries(props.row.edit.originals || {})
@@ -87,7 +98,7 @@ const password = ref(''), passwordInput = ref(null), error = ref('')
 const saving = ref(false), stale = ref(false), restoring = ref(false)
 const moneyNote = computed(() => {
   if (locked.length) return '合并金额或已按核对规则排除的金额为只读，避免重复统计。'
-  if (draft.outstanding && units(draft.outstanding) === BigInt(0)) return '未收为零后，项目移出未收清单，可在「已修改（含结清）」中查看。'
+  if (props.view === 'collections' && draft.outstanding && units(draft.outstanding) === BigInt(0)) return '未收为零后，项目移出未收清单，可在「已修改（含结清）」中查看。'
   return '修改已收或未收金额时，另一项会按合同金额自动计算。'
 })
 function toggleRestore(value) {
@@ -129,7 +140,7 @@ async function submit() {
   saving.value = true
   try {
     const row = props.row
-    const url = '/business-workbook/collections/items/' + encodeURIComponent(row.sheet_id) + '/' + row.row + '/correction'
+    const url = '/business-workbook/' + props.view + '/items/' + encodeURIComponent(row.sheet_id) + '/' + row.row + '/correction'
     await api.put(url, { revision: props.revision, edit_token: row.edit.token,
       changes: restoring.value ? {} : changes.value, restore: restoring.value, password: password.value }, { silent: true })
     emit('close')
