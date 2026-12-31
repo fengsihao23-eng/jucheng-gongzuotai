@@ -140,7 +140,7 @@ def test_all_financial_statements_without_source_modules(employee, client, db, m
     from pydantic import SecretStr
     from sqlalchemy import delete
     from app.core.config import settings
-    from app.models import BizProject, FinOperatingAmount, FinOperatingReview, OpsDailyReceipt, OpsProject
+    from app.models import BizProject, FinOperatingAmount, FinOperatingReview, LogOperation, OpsDailyReceipt, OpsProject
     from app.services import operating_link as link
 
     headers, save, user = employee
@@ -157,6 +157,7 @@ def test_all_financial_statements_without_source_modules(employee, client, db, m
     db.add(receipt)
     db.commit()
     project = f"ops:{op.id}"
+    label_key = None
     args = {"project": project, "year": 2026}
     sections = {"profit": ["operating", "review", "management"]}
     grant = ["profit:all_statements"]
@@ -179,6 +180,13 @@ def test_all_financial_statements_without_source_modules(employee, client, db, m
         catalog = data(client.get(url + "/projects", headers=headers))
         assert catalog["all_statements"] and "tax" in catalog["writable"] and "received" in catalog["writable"]
         assert {project, "biz:" + other.project_code} <= {r["key"] for r in catalog["projects"] if not r["report_only"]}
+        label_key = next(r["key"] for r in catalog["projects"] if r["group"] == "企微项目")
+        label_args = {"project": label_key, "year": 2026}
+        label_data = data(client.get(url, params={**label_args, "view":"review"}, headers=headers))
+        data(client.post(url + "/reconcile", params=label_args, headers=headers, json=adjustment(label_data, "12.10")))
+        logged = db.scalar(select(LogOperation).where(LogOperation.action == "operating.reconcile",
+                           LogOperation.target_id == label_key[-64:]).order_by(LogOperation.id.desc()))
+        assert len(label_key) == 70 and logged.after["project"] == label_key
         assert client.get(url + "/template", headers=headers, params=args).status_code == 200
         orig = read()
         assert orig["rows"][11]["received"] == "111.33"
@@ -220,7 +228,8 @@ def test_all_financial_statements_without_source_modules(employee, client, db, m
         assert client.get(url, params=args, headers=headers).status_code == 403
     finally:
         db.execute(delete(FinOperatingAmount).where(FinOperatingAmount.project_key == project))
-        db.execute(delete(FinOperatingReview).where(FinOperatingReview.project_key == project))
+        db.execute(delete(FinOperatingReview).where(FinOperatingReview.project_key.in_([project, label_key]),
+                                                  FinOperatingReview.operator_id == user.id))
         db.delete(receipt)
         db.flush()
         db.delete(other)

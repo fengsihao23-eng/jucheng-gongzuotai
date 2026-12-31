@@ -109,8 +109,10 @@ def reconcile(db, p, directory, project, year, body, ip):
                               equipment_basis=month["equipment_basis"] if "equipment" in adjustments else None,
                               adjustments=adjustments, source_hash=body.source_hash, note=body.note, operator_id=p.id))
     db.flush()
-    log_op(db, p.id, "operating.reconcile", "fin_operating_review", project.key,
+    # 企微项目的 label: 前缀加上完整标识超过审计索引的 64 字符上限。
+    log_op(db, p.id, "operating.reconcile", "fin_operating_review", project.key[-64:],
            before={"period": period, "revision": body.revision, "adjustments": month["adjustments"]},
-           after={"period": period, "revision": revision, "adjustments": adjustments, "note": body.note}, ip=ip)
+           after={"project": project.key, "period": period, "revision": revision,
+                  "adjustments": adjustments, "note": body.note}, ip=ip)
     db.commit()
     return {"period": period, "revision": revision}
