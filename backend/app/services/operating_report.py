@@ -11,7 +11,7 @@ from app.models import (BizContract, BizExpenseReport, BizPayment, BizProjectCos
                         FinOperatingAmount, FinProjectReportEntry, FinSalesInvoice, OpsDailyReceipt,
                         SyncWecomApproval)
 from app.services import operating_approvals as approvals, operations_daily_income as daily
-from app.services import operating_equipment, operating_review
+from app.services import operating_access, operating_equipment, operating_review
 from app.services.finance_ledger_fields import can_read
 from app.services.operating_approvals import clean
 
@@ -72,7 +72,7 @@ def _income(db, p, directory, project, end, add, *, mirrored=False):
             received[pay.payment_date, pay.amount] += 1
             add(pay.payment_date, "received", pay.amount, "合同回款", f"payment:{pay.id}")
 
-    if mirrored or not can_read(p, "invoice"):
+    if mirrored or not (operating_access.all_statements(p) or can_read(p, "invoice")):
         return
     ledger = FinLedgerEntry
     kinds = ["invoice"] if project.operation else ["invoice", "collection_receipt"]
@@ -271,7 +271,7 @@ def report(db, p, directory, project, year, *, details=False, collect_source=Non
     result = {"project": project.brief(), "year": year, "rows": rows, "total": total, "opening": opening,
               "equipment_fallback": fallback,
               "review": review, "counts": counts, "generated_at": now(), "daily": bool(project.operation),
-              "reconciliation": reconciliation, "ledger": can_read(p, "invoice"),
+              "reconciliation": reconciliation, "ledger": operating_access.all_statements(p) or can_read(p, "invoice"),
               "has_data": bool(counts or opening or any(r["adjustments"] for r in reconciliation))}
     if details:
         result["withheld_equipment"] = withheld_entries

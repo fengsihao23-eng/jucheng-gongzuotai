@@ -20,7 +20,7 @@ export const MENU_GROUPS = [
       { key: 'flows', path: '/flows', label: '流水核对', hint: '包括核对工作台、全部流水和导入记录。' },
       { key: 'journal', path: '/journal', label: '出纳日记账', hint: '银行收入日记账、银行支出日记账和现金日记账还需全公司数据范围。' },
       { key: 'profit', path: '/profit', label: '项目利润',
-        hint: '财务核对和明细维护按项目成本、税务上传权限执行。归档、删除与恢复还需历史项目报表、项目成本权限和操作密码。生成周利润表另需报表中心与生成报表权限。' },
+        hint: '选择「全部项目经营报表」可独立授权，无需开通运营项目。按下方功能分别授权查看报表、维护明细、核对金额。' },
       { key: 'finance_data', path: '/finance-data', label: '财务数据', hint: '包括柠檬云同步、科目余额表、税务申报、项目成本登记和源表核对。' },
     ],
   },

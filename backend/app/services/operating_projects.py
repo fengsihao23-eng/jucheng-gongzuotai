@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.core.response import forbidden
 from app.models import BizContract, BizProject, FinProfitPosition, OpsProject, OpsProjectControl, SyncWecomApproval
-from app.services import operating_approvals as approvals, operations_service as ops, profit_service, project_service
+from app.services import operating_access, operating_approvals as approvals, operations_service as ops, profit_service, project_service
 from app.services.operating_approvals import clean
 from app.services.technical_order_source import PROJECT_CATEGORIES
 
@@ -35,11 +35,14 @@ class Directory:
         self.codes = {}
         self.numbers = {}
         self.full = p.can_view_all_projects and p.can_view_all_business and p.data_scope == "all"
-        visible = set(db.scalars(project_service.visible_query(p).with_only_columns(BizProject.project_code)))
-        grouped = {code: primary for primary, members in profit_service.accounting_groups(db)
-                   if primary in members and members <= visible for code in members}
+        # Keep the separate, more sensitive right to assign unallocated approvals on the original scope.
+        all_reports = operating_access.all_statements(p)
         names = dict(db.execute(select(BizProject.project_code, BizProject.name)
                                 .where(BizProject.is_deleted.is_(False)).order_by(BizProject.project_code)).all())
+        visible = set(names) if all_reports else set(db.scalars(
+            project_service.visible_query(p).with_only_columns(BizProject.project_code)))
+        grouped = {code: primary for primary, members in profit_service.accounting_groups(db)
+                   if primary in members and members <= visible for code in members}
         for code, name in names.items():
             primary = grouped.get(code, code)
             key = "biz:" + primary
@@ -50,17 +53,17 @@ class Directory:
                 project.codes.add(code)
 
         # Only use explicitly linked business projects. Never infer a contract from a short keyword.
-        visible_ops = {r.id: r for r in db.scalars(ops.visible_projects(p))
-                       if ops.content_scope.can(db, p, r, "income")}
+        visible_ops = set() if all_reports else {r.id for r in db.scalars(ops.visible_projects(p))
+                                                  if ops.content_scope.can(db, p, r, "income")}
         links = dict(db.execute(select(OpsProjectControl.project_id, OpsProjectControl.business_project_code)).all())
         # A financial read grant never enters the directories used by edits, review or exports.
-        all_statements = reading and p.has_section("profit", "operating") and p.can("profit:operations_read")
+        extra_read = reading and p.has_section("profit", "operating") and p.can("profit:operations_read")
         for operation in db.scalars(select(OpsProject).where(OpsProject.status != "deleted").order_by(OpsProject.id)):
             ident, name = operation.id, operation.name
             linked = self.codes.get(clean(links.get(ident)))
-            native = ident in visible_ops and (not linked or linked in self.projects)
+            native = all_reports or (ident in visible_ops and (not linked or linked in self.projects))
             # Keep the independent business ledger and any restricted contracts out of a read-only view.
-            separate = all_statements and not native
+            separate = extra_read and not native
             key = f"ops:{ident}" if separate else linked or f"ops:{ident}"
             self._alias(name, key)
             if name == "学科运营":
@@ -78,13 +81,13 @@ class Directory:
                 continue
             self.numbers[clean(number)] = key
             self._alias(name, key)
-            if not code and self.full and p.has_menu("contracts"):
+            if not code and (all_reports or (self.full and p.has_menu("contracts"))):
                 self.projects[key] = Project(key, name or number, "独立合同", number=number)
             if key in self.projects:
                 self.projects[key].contracts.add(ident)
 
         # Some approval choices (e.g. 无人机项目) have no business or operations record yet.
-        if self.full:
+        if all_reports or self.full:
             for name in PROJECT_CATEGORIES:
                 if name != "其他":
                     self._unlinked(name + "项目")

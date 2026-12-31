@@ -69,8 +69,8 @@ def apply_month(project, period, row, supplied, opening, versions, equipment_bas
 
 
 def reconcile(db, p, directory, project, year, body, ip):
-    from app.services import operating_entries as entries, operating_report as statement
-    if not (p.can("cost:write") or p.can("tax:upload")):
+    from app.services import operating_access, operating_entries as entries, operating_report as statement
+    if not operating_access.can_review(p):
         raise forbidden("没有财务核对权限")
     entries.lock(db, project)
     current = statement.report(db, p, directory, project, year)
@@ -81,7 +81,7 @@ def reconcile(db, p, directory, project, year, body, ip):
     adjustments = dict(month["adjustments"])
     for key, target in body.amounts.items():
         if key == "profit":
-            if not p.can("cost:write"):
+            if not operating_access.writable(p, "profit"):
                 raise forbidden("没有调整利润的权限")
             continue
         entries.writable(p, key)

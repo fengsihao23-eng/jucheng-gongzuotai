@@ -41,7 +41,7 @@
             <div class="jc-small jc-muted jc-mono">{{ row.project_code }} · {{ row.line_name }} · {{ row.status_name }}</div>
             <div class="row-tools">
               <el-button v-if="auth.hasSection('profit', 'operating')" size="small" link type="primary" @click.stop="operating.open('card', row.project_code)">经营报表</el-button>
-              <el-button v-if="auth.hasSection('profit', 'review') && (auth.can('cost:write') || auth.can('tax:upload'))" size="small" link type="primary" @click.stop="operating.open('review', row.project_code)">财务核对</el-button>
+              <el-button v-if="auth.canReviewStatements" size="small" link type="primary" @click.stop="operating.open('review', row.project_code)">财务核对</el-button>
               <el-button v-if="row.can_manage" size="small" link @click.stop="profitActions.show(row, $event)">更多</el-button>
             </div>
             <div v-if="row.group_note" class="jc-small jc-muted">{{ row.group_note }}</div>

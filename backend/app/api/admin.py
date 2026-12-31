@@ -257,7 +257,10 @@ def effective_permissions(user_id: int, p: Principal = Admin, db: Session = Depe
             hikvision_monitor.require_view(db, target)
         except BizError:
             access_notes.append("一键报警无人值守已勾选，查看数据还需巡检参与人或工单管理资格。")
-    if active and target.has_section("profit", "review") and not (target.can("cost:write") or target.can("tax:upload")):
+    from app.services import operating_access
+    if active and operating_access.all_statements(target):
+        access_notes.append("经营报表范围为全部项目，按项目利润下勾选的功能授权，不开放源业务模块。")
+    if active and target.has_section("profit", "review") and not operating_access.can_review(target):
         access_notes.append("财务核对已勾选，还需授权登记项目成本或上传税务资料，才能核对相应科目。")
     if active and target.has_section("profit", "position") and not (target.has_section("profit", "history") and target.can("cost:write")):
         access_notes.append("利润表归档、删除与恢复还需历史项目报表和登记项目成本权限。")

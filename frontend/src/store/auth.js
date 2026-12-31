@@ -10,6 +10,10 @@ export const useAuth = defineStore('auth', {
     menus: (s) => new Set(s.profile?.menus || []),
     canUseXiaoju: s => Boolean(s.profile && s.profile.workbench_enabled !== false && s.profile.xiaoju_enabled !== false),
     hasDeleteGrant: (s) => s.profile?.buttons?.includes('record:delete') === true,
+    canReviewStatements() {
+      return this.hasSection('profit', 'review') &&
+        (this.can('profit:all_statements') || this.can('cost:write') || this.can('tax:upload'))
+    },
     canAccessKeyProjects: (s) => s.profile?.menus?.includes('market') || s.profile?.key_project_team === true,
     canAccessGeneralProjects: (s) => s.profile?.menus?.includes('general_projects') || s.profile?.general_project_team === true,
     canAccessProjectLedger: (s) => s.profile?.menus?.includes('projects') || s.profile?.ledger_project_team === true,

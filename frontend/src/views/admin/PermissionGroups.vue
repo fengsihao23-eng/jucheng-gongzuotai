@@ -25,15 +25,14 @@
           </div>
           <p v-if="group.key === 'operations'" class="jc-muted jc-small group-hint">项目查看按团队和「允许查看所有项目」授权。项目团队成员默认可反馈其可见的任务，可单独取消反馈权限。</p>
           <p v-if="group.sections.funds" class="jc-muted jc-small group-hint">经费与审批还需「报销归集」和「项目台账」查看权限。</p>
-          <p v-if="group.key === 'profit'" class="jc-muted jc-small group-hint">查看智慧校园等全部运营项目，请勾选「生成经营报表」和「查看全部运营项目经营报表」。新增范围只读，运营项目菜单和编辑权限保持不变。</p>
           <div v-if="Object.keys(group.buttons).length" class="group-options actions">
-            <el-checkbox v-for="(label, key) in group.buttons" :key="key"
+            <el-checkbox v-for="(label, key) in group.buttons" :key="key" v-show="key !== 'profit:operations_read' || !modelValue.buttons.includes('profit:all_statements')"
                          :model-value="(!group.key || menuChecked(group)) && modelValue.buttons.includes(key)"
                          :disabled="Boolean(group.key) && !menuChecked(group)"
                          @change="value => toggleButton(key, value)">{{ label }}</el-checkbox>
           </div>
-          <p v-if="['profit', 'finance_data'].includes(group.key) && Object.keys(group.buttons).length" class="jc-muted jc-small group-hint">
-            项目成本登记与税务上传是两页共用的操作。直接更改操作勾选会同时影响已开通的两页。
+          <p v-if="group.key === 'profit'" class="jc-muted jc-small group-hint">
+            「财务核对」可调整收入、成本、费用、税费和利润。「经营数据管理」可增补明细。原始账目保持不变。归档、删除和恢复另需历史项目报表、登记项目成本权限与操作密码。
           </p>
           <p v-if="!childCount(group) && !group.hint" class="jc-muted jc-small group-hint">勾选后可查看此模块</p>
         </section>
@@ -130,11 +129,12 @@ function menuChecked(group) {
 }
 const menuLocked = group => (group.key === 'portal' && !props.starter) || group.key === 'xiaoju' ||
   group.key === 'admin' || group.key === 'kb' || !!group.anyMenu || !catalog.value.has(group.key)
-const childCount = group => Object.keys(group.sections).length + Object.keys(group.buttons).length
+const countedButtons = group => Object.keys(group.buttons).filter(key => key !== 'profit:operations_read')
+const childCount = group => Object.keys(group.sections).length + countedButtons(group).length
 const hasSection = (group, key) => menuChecked(group) &&
   (props.modelValue.sections?.[sectionKey(group)] || Object.keys(group.sections)).includes(key)
 const selectedCount = group => Object.keys(group.sections).filter(key => hasSection(group, key)).length +
-  Object.keys(group.buttons).filter(key => (!group.key || menuChecked(group)) && props.modelValue.buttons.includes(key)).length
+  countedButtons(group).filter(key => (!group.key || menuChecked(group)) && props.modelValue.buttons.includes(key)).length
 const someSelected = group => selectedCount(group) > 0
 const allSelected = group => selectedCount(group) === childCount(group) && (!group.key || menuChecked(group))
 const change = patch => emit('update:modelValue', { ...props.modelValue, ...patch })
@@ -157,7 +157,7 @@ function selectAll(group, value) {
   if (group.key && value) menus.add(group.key)
   else if (group.key && !['portal', 'kb', 'xiaoju'].includes(group.key)) menus.delete(group.key)
   Object.keys(group.buttons).forEach(key => {
-    if (value) buttons.add(key)
+    if (value && key !== 'profit:operations_read') buttons.add(key)
     else if (!sharedWithEnabledMenu(group, key, menus)) buttons.delete(key)
   })
   change({ menus: [...menus], buttons: [...buttons], sections: Object.keys(group.sections).length
@@ -177,7 +177,8 @@ function toggleSection(group, key, value) {
 function toggleButton(key, value) {
   const selected = new Set(props.modelValue.buttons)
   value ? selected.add(key) : selected.delete(key)
-  if (key === 'profit:operations_read' && value && props.modelValue.sections?.profit) {
+  if (key === 'profit:all_statements' && value) selected.delete('profit:operations_read')
+  if (['profit:operations_read', 'profit:all_statements'].includes(key) && value && props.modelValue.sections?.profit) {
     const profit = [...new Set([...props.modelValue.sections.profit, 'operating'])]
     return change({ buttons: [...selected], sections: { ...props.modelValue.sections, profit } })
   }

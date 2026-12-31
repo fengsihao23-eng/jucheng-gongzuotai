@@ -1,6 +1,6 @@
 <template>
   <section v-if="canReport || canManage || canReview" class="operating-bar mt-16">
-    <div class="bar-title"><b>项目经营报表</b><span>按月查看收款、成本、费用和利润</span></div>
+    <div class="bar-title"><b>项目经营报表</b><span v-if="allStatements">全部项目 · </span><span>按月查看收款、成本、费用和利润</span></div>
     <div class="tools">
       <el-button v-if="canReport" type="primary" :icon="DataAnalysis" @click="open('card')">生成经营报表</el-button>
       <el-button v-if="canManage" @click="open('manage')">数据管理</el-button>
@@ -12,7 +12,7 @@
              destroy-on-close :before-close="beforeClose" :close-on-click-modal="false" class="operating-dialog" @close="cancel">
     <div v-loading="catalogLoading" class="workspace">
       <div class="tools">
-        <el-select v-model="selected" filterable placeholder="搜索项目或编号" aria-label="经营报表项目"
+        <el-select v-model="selected" filterable :placeholder="allStatements ? '搜索全部项目或编号' : '搜索项目或编号'" aria-label="经营报表项目"
                    class="project-picker" popper-class="operating-project-options" :disabled="busy || dirty" @change="load">
           <el-option-group v-for="group in groups" :key="group.name" :label="group.name">
             <el-option v-for="item in group.items" :key="item.key" :value="item.key" :label="projectName(item)">
@@ -110,7 +110,8 @@ import { ElMessageBox } from 'element-plus'
 const auth = useAuth()
 const canReport = computed(() => auth.hasSection('profit', 'operating'))
 const canManage = computed(() => auth.hasSection('profit', 'management'))
-const canReview = computed(() => auth.hasSection('profit', 'review') && (auth.can('cost:write') || auth.can('tax:upload')))
+const allStatements = computed(() => auth.profile?.buttons?.includes('profit:all_statements'))
+const canReview = computed(() => auth.canReviewStatements)
 const url = '/reports/profit/operating'
 const visible = ref(false), busy = ref(false), loading = ref(false), catalogLoading = ref(false)
 const dirty = ref(false), reviewMonth = ref(new Date().getMonth() + 1)
@@ -186,9 +187,10 @@ async function load() {
   }
 }
 function switchTab(next) {
+  if (readOnly.value && ['manage', 'review'].includes(next)) return
   if (!busy.value && !dirty.value && next !== tab.value) {
     tab.value = next
-    if (next === 'manage' || !report.value) load()
+    if (next === 'manage' || next === 'review' || !report.value) load()
   }
 }
 function saved() {

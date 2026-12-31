@@ -134,6 +134,100 @@ def test_operating_statement_read_only_grant(employee, client, db):
         db.commit()
 
 
+def test_all_financial_statements_without_source_modules(employee, client, db, monkeypatch):
+    from datetime import date
+    from decimal import Decimal
+    from pydantic import SecretStr
+    from sqlalchemy import delete
+    from app.core.config import settings
+    from app.models import BizProject, FinOperatingAmount, FinOperatingReview, OpsDailyReceipt, OpsProject
+    from app.services import operating_link as link
+
+    headers, save, user = employee
+    url = BASE + "/reports/profit/operating"
+    admin = db.scalar(select(SysUser).where(SysUser.wecom_userid == "admin"))
+    op = OpsProject(name="财务专用范围校验", owner_id=admin.id)
+    other = BizProject(project_code="TEST-REPORT-SCOPE", name="其他团队台账测试", business_line="XY",
+                       customer_name="测试单位", owner_id=admin.id)
+    db.add_all([op, other])
+    db.flush()
+    receipt = OpsDailyReceipt(project_id=op.id, received_on=date(2026, 12, 8), amount=Decimal("111.33"),
+        source="bank", sheet_id="scope", sheet_name="2026", source_row=1, fingerprint="statement-scope",
+        project_label=op.name, memo="")
+    db.add(receipt)
+    db.commit()
+    project = f"ops:{op.id}"
+    args = {"project": project, "year": 2026}
+    sections = {"profit": ["operating", "review", "management"]}
+    grant = ["profit:all_statements"]
+    def read():
+        return data(client.get(url, headers=headers, params={**args, "view":"review"}))
+    def adjustment(statement, value):
+        check = statement["reconciliation"][11]
+        return {"month":12, "revision":check["revision"], "source_hash":check["source_hash"],
+                "note":"测试核对", "amounts":{"received":value, "equipment":"11.33", "tax":"1.00", "profit":"42.00"}}
+    try:
+        save(["profit"], {"profit":["operating"]}, grant)
+        assert client.get(url, params=args, headers=headers).status_code == 200
+        assert client.get(url, params={**args, "view":"review"}, headers=headers).status_code == 403
+        assert not data(client.get(url + "/projects", headers=headers))["writable"]
+        save(["profit"], sections, grant)
+        me = data(client.get(BASE + "/auth/me", headers=headers))
+        assert not {"operations","finance_data","receivables","contracts"} & set(me["menus"])
+        assert not {"tax:upload","cost:write","operations:manage"} & set(me["buttons"])
+        assert client.get(BASE + f"/operations/{op.id}", headers=headers).status_code == 403
+        catalog = data(client.get(url + "/projects", headers=headers))
+        assert catalog["all_statements"] and "tax" in catalog["writable"] and "received" in catalog["writable"]
+        assert {project, "biz:" + other.project_code} <= {r["key"] for r in catalog["projects"] if not r["report_only"]}
+        assert client.get(url + "/template", headers=headers, params=args).status_code == 200
+        orig = read()
+        assert orig["rows"][11]["received"] == "111.33"
+        body = adjustment(orig, "105.43")
+        data(client.post(url + "/reconcile", params=args, headers=headers, json=body))
+        assert client.post(url + "/reconcile", params=args, headers=headers, json=body).status_code == 409
+        row = read()["rows"][11]
+        assert (row["received"], row["tax"], row["profit"]) == ("105.43","1.00","42.00")
+        assert receipt.amount == Decimal("111.33")
+        monkeypatch.setattr(settings, "profit_statement_key", SecretStr("testing-finance-bridge-1234567890abcdef"))
+        sent = []
+        def deliver(endpoint, **kwargs):
+            assert endpoint == link.URL
+            sent.append(kwargs["content"])
+            with monkeypatch.context() as local:
+                local.setattr(settings, "scheduler_sync_only", False)
+                return client.post(url + "/linked", content=sent[-1], headers=kwargs["headers"])
+        monkeypatch.setattr(link.httpx, "post", deliver)
+        monkeypatch.setattr(settings, "scheduler_sync_only", True)
+        assert data(client.get(url + "/projects", headers=headers))["projects"] == catalog["projects"]
+        assert client.get(url + "/template", headers=headers, params=args).content.startswith(b"PK")
+        body = adjustment(read(), "123.45")
+        data(client.post(url + "/reconcile", params=args, headers=headers, json=body))
+        token = sent[-1]
+        assert read()["rows"][11]["received"] == "123.45"
+        data(client.post(url + "/entries", params=args, headers=headers,
+                         json={"date":"2026-12-09", "metric":"traffic", "amount":"2.35"}))
+        assert read()["rows"][11]["traffic"] == "2.35"
+        monkeypatch.setattr(settings, "scheduler_sync_only", False)
+        assert read()["reconciliation"][11]["revision"] == 2
+        def replay(raw):
+            return client.post(url + "/linked", content=raw, headers={"content-type":"application/jwt"})
+        assert replay(token).status_code == 409
+        assert replay(b"not-a-signed-request").status_code == 403
+        save(["profit"], {"profit":["operating"]}, grant)
+        assert replay(token).status_code == 403
+        save(["profit"], sections)
+        assert replay(sent[0]).status_code == 403
+        assert client.get(url, params=args, headers=headers).status_code == 403
+    finally:
+        db.execute(delete(FinOperatingAmount).where(FinOperatingAmount.project_key == project))
+        db.execute(delete(FinOperatingReview).where(FinOperatingReview.project_key == project))
+        db.delete(receipt)
+        db.flush()
+        db.delete(other)
+        db.delete(op)
+        db.commit()
+
+
 def test_profit_subpages_are_enforced_on_requests(employee, client, db):
     headers, save, user = employee
     base = BASE + "/reports/profit"

@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.response import bad_request, conflict, forbidden
 from app.models import FinOperatingAmount
 from app.services.finance_ledger_fields import parse_money
+from app.services import operating_access
 from app.services.operating_report import LABELS, UPLOAD, can_assign, permission, report, stored_amounts
 
 HEADERS = ("核算编号", "项目名称", "月份", "工资、社保", "税费")
@@ -25,12 +26,12 @@ MAX_BYTES = 2 * 1024 * 1024
 
 
 def writable(p, metric):
-    if metric not in LABELS or not p.can(permission(metric)):
+    if metric not in LABELS or not operating_access.writable(p, metric):
         raise forbidden("无权维护该科目")
 
 
 def require_upload(p):
-    if not any(p.can(permission(metric)) for metric in UPLOAD):
+    if not any(operating_access.writable(p, metric) for metric in UPLOAD):
         raise forbidden("需要项目成本登记或税务上传权限")
 
 
